@@ -7,6 +7,7 @@
 
 #include "detect_postprocess.hpp"
 #include "detect_cuda.hpp"   // CUDA zero-copy path (only active when ZM_WITH_CUDA)
+#include "infer_remote.hpp"  // RemoteInferClient: inference on the per-GPU zm-infer daemon
 
 #include <onnxruntime_cxx_api.h>
 #ifdef __APPLE__
@@ -100,6 +101,19 @@ struct DetectOnnxCtx {
     int  sharedMaxWaitUs = 2000;   // linger after first request to let a batch fill
     bool engineReady = false;
 
+    // Shared inference: with infer_endpoint set (zm-api injects it), detection
+    // runs on the per-GPU zm-infer daemon and this worker loads no detection
+    // session. The motion gate and preprocessing stay here; a down or late
+    // daemon drops that frame's detections and publishes worker_degraded.
+    std::string inferEndpoint;
+    int gpuId = 0;                     // the daemon's GPU (informational, from zm-api)
+    std::unique_ptr<zm::infer::RemoteInferClient> remote;
+    std::vector<float> remoteInput;    // CPU path tensor
+#ifdef ZMP_WITH_CUDA
+    void* remoteHost = nullptr;        // pinned staging for the CUDA path's device-to-host copy
+    int d2hFails = 0;                  // failed staging copies in a row
+#endif
+
     bool warnedUnsupportedShape = false;
     bool warnedNoCuda = false;
 };
@@ -161,12 +175,8 @@ static int detect_onnx_start(zm_plugin_t* plugin, zm_host_api_t* host, void* hos
             ctx->sharedEngine = j.value("shared_engine", false);
             ctx->sharedMaxBatch = j.value("shared_max_batch", 8);
             ctx->sharedMaxWaitUs = j.value("shared_max_wait_us", 2000);
-            // zm-api injects these for shared inference. Only decode_detect's CUDA
-            // backend speaks to the zm-infer daemon so far; say so rather than
-            // silently running a local session.
-            if (!j.value("infer_endpoint", std::string()).empty())
-                ZM_LOG_WARN("detect_onnx: infer_endpoint (gpu_id %d) is not supported here yet; using a local session",
-                            j.value("gpu_id", 0));
+            ctx->inferEndpoint = j.value("infer_endpoint", std::string());
+            ctx->gpuId = j.value("gpu_id", 0);
         } catch (const std::exception& e) {
             ZM_LOG_ERROR("detect_onnx: failed to parse config: %s", e.what());
         }
@@ -215,10 +225,27 @@ static int detect_onnx_start(zm_plugin_t* plugin, zm_host_api_t* host, void* hos
     }
 #endif
 
+    if (!ctx->inferEndpoint.empty() && !ctx->modelPath.empty()) {
+        zm::infer::RemoteInferClient::Config rc;
+        rc.endpoint = ctx->inferEndpoint;
+        rc.model_path = ctx->modelPath;
+        rc.net = ctx->net;
+        rc.on_state = [ctx](bool up, const std::string& why) {
+            if (!ctx->host || !ctx->host->publish_evt) return;
+            const std::string ev = json{{"type", "worker_degraded"}, {"component", "zm-infer"},
+                                        {"effect", "detections_dropped"}, {"degraded", !up},
+                                        {"reason", why}}.dump();
+            ctx->host->publish_evt(ctx->hostCtx, ev.c_str());
+        };
+        ctx->remote = std::make_unique<zm::infer::RemoteInferClient>(std::move(rc));
+        ZM_LOG_INFO("detect_onnx: inference on zm-infer at %s, gpu %d (no local detection session)",
+                    ctx->inferEndpoint.c_str(), ctx->gpuId);
+    }
+
 #ifdef ZMP_WITH_CUDA
     // Opt-in: route full-frame CUDA detection through the process-wide shared,
     // batched engine (one ORT session + CUDA context for all detect instances).
-    if (ctx->sharedEngine && ctx->ep == "cuda" && !ctx->modelPath.empty()) {
+    if (!ctx->remote && ctx->sharedEngine && ctx->ep == "cuda" && !ctx->modelPath.empty()) {
         try {
             zm::detect::InferenceEngine::get(ctx->modelPath, ctx->net,
                                              ctx->sharedMaxBatch, ctx->sharedMaxWaitUs);   // load shared session now
@@ -232,8 +259,8 @@ static int detect_onnx_start(zm_plugin_t* plugin, zm_host_api_t* host, void* hos
     }
 #endif
 
-    // Construct a per-instance session unless the shared engine owns inference.
-    if (!ctx->engineReady && !ctx->modelPath.empty() && ctx->env) {
+    // Construct a per-instance session unless the shared engine or zm-infer owns inference.
+    if (!ctx->engineReady && !ctx->remote && !ctx->modelPath.empty() && ctx->env) {
         try {
             ctx->session = std::make_unique<Ort::Session>(
                 *ctx->env, ctx->modelPath.c_str(), ctx->sessionOptions);
@@ -252,7 +279,7 @@ static int detect_onnx_start(zm_plugin_t* plugin, zm_host_api_t* host, void* hos
                          ctx->modelPath.c_str(), e.what());
             ctx->session.reset();
         }
-    } else if (!ctx->engineReady) {
+    } else if (!ctx->engineReady && !ctx->remote) {
         ZM_LOG_WARN("detect_onnx: no model_path configured; running as pass-through");
     }
 
@@ -287,6 +314,7 @@ static void detect_onnx_stop(zm_plugin_t* plugin) {
     if (ctx) {
 #ifdef ZMP_WITH_CUDA
         if (ctx->gpuDiff) { zm::detect::gpudiff_state_destroy(ctx->gpuDiff); ctx->gpuDiff = nullptr; }
+        if (ctx->remoteHost) { cudaFreeHost(ctx->remoteHost); ctx->remoteHost = nullptr; }
 #endif
         delete ctx;
         plugin->instance = nullptr;
@@ -455,14 +483,65 @@ static void detect_onnx_on_frame(zm_plugin_t* plugin, const void* buf, size_t si
     const uint8_t* payload = static_cast<const uint8_t*>(buf) + sizeof(zm_frame_hdr_t);
 
     // Zero-copy GPU path: a CUDA NV12 surface from NVDEC hardware decode.
-    if ((ctx->session || ctx->engineReady) && hdr->hw_type == ZM_HW_CUDA &&
+    if ((ctx->session || ctx->engineReady || ctx->remote) && hdr->hw_type == ZM_HW_CUDA &&
         size >= sizeof(zm_frame_hdr_t) + sizeof(zm_gpu_frame_t)) {
 #ifdef ZMP_WITH_CUDA
         const auto* g = reinterpret_cast<const zm_gpu_frame_t*>(payload);
         const int gw = static_cast<int>(g->width), gh = static_cast<int>(g->height);
         const int yp = static_cast<int>(g->linesize[0]), uvp = static_cast<int>(g->linesize[1]);
         try {
-            if (ctx->roiMotion) {
+            if (ctx->remote) {
+                // zm-infer. With roi_motion on, the cheap on-GPU motion check
+                // stays here and only motion (or the periodic full sweep) reaches
+                // the daemon, whole-frame: sending every frame of every camera
+                // would defeat the gate and load the shared daemon at full rate.
+                bool run = true;
+                if (ctx->roiMotion) {
+                    if (!ctx->gpuDiff) ctx->gpuDiff = zm::detect::gpudiff_state_create();
+                    const int minCells = ctx->motionMinCells > 0 ? ctx->motionMinCells
+                        : std::max(8, (gw / ctx->motionDownscale) * (gh / ctx->motionDownscale) / 400);
+                    const auto m = zm::detect::cuda_motion_bbox_gpudiff(
+                        g->plane_ptr[0], yp, gw, gh, ctx->gpuDiff,
+                        ctx->motionDownscale, ctx->motionThreshold, minCells);
+                    const bool sweep = !ctx->sweptOnce ||
+                        hdr->pts_usec >= ctx->lastSweepUsec + static_cast<uint64_t>(ctx->fullSweepSec * 1e6);
+                    if (sweep) { ctx->lastSweepUsec = hdr->pts_usec; ctx->sweptOnce = true; }
+                    run = m.active || sweep;
+                }
+                const size_t bytes = static_cast<size_t>(3) * ctx->net * ctx->net * sizeof(float);
+                if (run && !ctx->remoteHost && cudaMallocHost(&ctx->remoteHost, bytes) != cudaSuccess) {
+                    cudaGetLastError();
+                    ctx->remoteHost = nullptr;
+                    ZM_LOG_ERROR("detect_onnx: cannot allocate pinned staging for zm-infer");
+                    run = false;
+                }
+                std::vector<zm::detect::Box> boxes;
+                zm::detect::Letterbox lb;
+                const float* d = run ? zm::detect::cuda_preprocess_nv12(
+                                           g->plane_ptr[0], yp, g->plane_ptr[1], uvp, gw, gh, ctx->net, lb)
+                                     : nullptr;
+                if (d) {
+                    const cudaError_t ce = cudaMemcpy(ctx->remoteHost, d, bytes, cudaMemcpyDeviceToHost);
+                    if (ce != cudaSuccess) {
+                        // A CUDA fault, not a dropped frame, and they are sticky:
+                        // after a few in a row exit so zm-api restarts this worker
+                        // with a fresh context instead of running blind.
+                        ZM_LOG_ERROR("detect_onnx: copying the tensor for zm-infer failed: %s",
+                                     cudaGetErrorString(ce));
+                        if (++ctx->d2hFails >= 5) {
+                            ZM_LOG_ERROR("detect_onnx: %d failed copies in a row; exiting for a restart",
+                                         ctx->d2hFails);
+                            std::_Exit(70);
+                        }
+                    } else {
+                        ctx->d2hFails = 0;
+                        if (auto r = ctx->remote->infer(static_cast<const float*>(ctx->remoteHost), lb,
+                                                        ctx->confThreshold, ctx->classFilter))
+                            boxes = std::move(*r);
+                    }
+                }
+                publishBoxes(ctx, hdr, boxes);
+            } else if (ctx->roiMotion) {
                 // Motion-gated, per-region ROI cascade with a periodic full sweep.
                 const int minCells = ctx->motionMinCells > 0 ? ctx->motionMinCells
                     : std::max(8, (gw / ctx->motionDownscale) * (gh / ctx->motionDownscale) / 400);
@@ -538,7 +617,7 @@ static void detect_onnx_on_frame(zm_plugin_t* plugin, const void* buf, size_t si
     }
 
     // Bail out (pass-through) when we cannot or should not run inference.
-    if (!ctx->session || hdr->hw_type != ZM_FRAME_RGB24) {
+    if ((!ctx->session && !ctx->remote) || hdr->hw_type != ZM_FRAME_RGB24) {
         forwardFrame(ctx, buf, size);
         return;
     }
@@ -560,6 +639,19 @@ static void detect_onnx_on_frame(zm_plugin_t* plugin, const void* buf, size_t si
     try {
         const int net = ctx->net;
         zm::detect::Letterbox lb = zm::detect::compute_letterbox(w, h, net);
+
+        if (ctx->remote) {
+            // zm-infer returns decoded boxes in source pixels; a down or late
+            // daemon gives none for this frame.
+            ctx->remoteInput.resize(static_cast<size_t>(3) * net * net);
+            zm::detect::letterbox_rgb_to_chw(payload, lb, ctx->remoteInput.data());
+            std::vector<zm::detect::Box> boxes;
+            if (auto r = ctx->remote->infer(ctx->remoteInput.data(), lb, ctx->confThreshold, ctx->classFilter))
+                boxes = std::move(*r);
+            publishBoxes(ctx, hdr, boxes, payload, w, h);
+            forwardFrame(ctx, buf, size);
+            return;
+        }
 
         std::vector<float> input(static_cast<size_t>(3) * net * net);
         zm::detect::letterbox_rgb_to_chw(payload, lb, input.data());

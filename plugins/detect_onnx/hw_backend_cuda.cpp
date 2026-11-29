@@ -8,7 +8,8 @@
 #include <cuda_runtime.h>
 #include <nlohmann/json.hpp>
 #include <algorithm>
-#include <cstdlib>              // getenv (ZM_MOTION_REGIONS opt-in)
+#include <cstdio>
+#include <cstdlib>              // getenv (ZM_MOTION_REGIONS opt-in), _Exit
 
 extern "C" {
 #include <libavutil/frame.h>    // av_frame_clone / av_frame_free  (surface lifetime)
@@ -127,9 +128,22 @@ public:
         if (remote_) {
             // One device-to-host copy of the preprocessed tensor into pinned memory,
             // then over the socket. A down or late daemon drops this detection.
-            if (!hostChw_ || cudaMemcpy(hostChw_, t.ptr, static_cast<size_t>(3) * net_ * net_ * sizeof(float),
-                                        cudaMemcpyDeviceToHost) != cudaSuccess)
+            if (!hostChw_) return {};
+            const cudaError_t ce = cudaMemcpy(hostChw_, t.ptr, static_cast<size_t>(3) * net_ * net_ * sizeof(float),
+                                              cudaMemcpyDeviceToHost);
+            if (ce != cudaSuccess) {
+                // Not a dropped frame but a CUDA fault, and they are sticky: say
+                // so, and after a few in a row exit so zm-api restarts the worker
+                // with a fresh context rather than run on with detection dead.
+                std::fprintf(stderr, "[detect/cuda] copying the tensor for zm-infer failed: %s\n",
+                             cudaGetErrorString(ce));
+                if (++d2hFails_ >= kMaxD2hFails) {
+                    std::fprintf(stderr, "[detect/cuda] %d failed copies in a row; exiting for a restart\n", d2hFails_);
+                    std::_Exit(70);
+                }
                 return {};
+            }
+            d2hFails_ = 0;
             auto boxes = remote_->infer(static_cast<const float*>(hostChw_), t.lb, conf, allow);
             return boxes ? std::move(*boxes) : std::vector<Detection>{};
         }
@@ -143,6 +157,8 @@ private:
     std::string endpoint_;                                 // zm-infer socket; empty = local session
     std::unique_ptr<zm::infer::RemoteInferClient> remote_;
     void* hostChw_ = nullptr;                              // pinned D2H staging for remote inference
+    static constexpr int kMaxD2hFails = 5;
+    int d2hFails_ = 0;                                     // failed staging copies in a row
     std::function<void(const std::string&)> sink_;
     std::vector<uint8_t> prevGrid_;            // per-instance motion state (regions opt-in path)
     zm::detect::GpuDiffState* gpuDiff_ = nullptr;  // device-resident prev grid (default gpudiff path), lazily created

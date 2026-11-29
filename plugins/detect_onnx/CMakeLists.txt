@@ -151,9 +151,7 @@ set_target_properties(zm_infer_remote PROPERTIES
     CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON POSITION_INDEPENDENT_CODE ON
     CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 target_compile_options(zm_infer_remote PRIVATE -Wall -Werror)
-if(ZM_WITH_CUDA)
-    target_link_libraries(detect_onnx PRIVATE zm_infer_remote)
-endif()
+target_link_libraries(detect_onnx PRIVATE zm_infer_remote)  # infer_endpoint works on CPU frames too
 
 add_executable(test_infer_remote tests/test_infer_remote.cpp)
 target_link_libraries(test_infer_remote PRIVATE zm_infer_remote GTest::gtest_main)

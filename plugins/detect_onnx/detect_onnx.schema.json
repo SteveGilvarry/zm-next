@@ -148,7 +148,7 @@
     },
     "infer_endpoint": {
       "type": "string",
-      "description": "Unix socket of the per-GPU zm-infer daemon. When set, inference runs there and this worker loads no detection session (decode_detect with the cuda backend only; detect_onnx logs a warning and runs locally).",
+      "description": "Unix socket of the per-GPU zm-infer daemon. When set, inference runs there and this worker loads no detection session; roi_motion still gates which frames are sent. While the daemon is unreachable detections are dropped and worker_degraded is published. Injected by zm-api, not stored in a graph.",
       "default": ""
     },
     "gpu_id": {
