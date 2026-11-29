@@ -22,6 +22,8 @@
 #include <cstdlib>
 #include <iostream>
 #include <map>
+#include <mutex>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -107,9 +109,18 @@ int main(int argc, char** argv) {
         cfg,
         [&](const std::string& model, int net, std::string& err) {
             try {
+                const auto t0 = std::chrono::steady_clock::now();
                 zm::detect::InferenceEngine::get(model, net, maxBatch, maxWaitUs);
+                const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+                static std::mutex mu;
+                static std::set<std::pair<std::string, int>> announced;
+                std::lock_guard<std::mutex> lk(mu);
+                if (announced.insert({model, net}).second)  // once per model, not per worker that waited on it
+                    std::cout << "[zm-infer] loaded " << model << " (net " << net << ", batch sizes 1.." << maxBatch
+                              << " warmed) in " << s << " s" << std::endl;
                 return true;
             } catch (const std::exception& e) {
+                std::cerr << "[zm-infer] cannot load " << model << ": " << e.what() << std::endl;
                 err = e.what();
                 return false;
             }

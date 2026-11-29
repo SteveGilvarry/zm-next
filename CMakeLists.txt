@@ -151,6 +151,12 @@ if(ZM_WITH_CUDA)
     target_compile_definitions(zm-infer PRIVATE ZM_NEXT_VERSION="${PROJECT_VERSION}")
 endif()
 
+# zm_infer_probe: drives a running zm-infer the way workers do (register, submit,
+# timeouts) and reports answered/dropped and round-trip latency. No CUDA needed.
+add_executable(zm_infer_probe tools/zm_infer_probe.cpp)
+target_link_libraries(zm_infer_probe PRIVATE zm_infer_remote)
+target_compile_features(zm_infer_probe PRIVATE cxx_std_17)
+
 # wl_dump: live worker-socket probe — connects as a canonical consumer and prints
 # every framed message (Hello / Media / Keyframe / Stats / Event / Bye).
 add_executable(wl_dump tools/wl_dump.cpp)

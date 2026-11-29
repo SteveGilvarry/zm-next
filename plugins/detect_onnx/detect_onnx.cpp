@@ -206,8 +206,9 @@ static int detect_onnx_start(zm_plugin_t* plugin, zm_host_api_t* host, void* hos
             // harmless if a context already exists (another session set it).
             cudaSetDeviceFlags(cudaDeviceScheduleBlockingSync);
             OrtCUDAProviderOptions cuda_opts{};
+            zm::detect::apply_cuda_provider_tuning(cuda_opts);  // heuristic conv search, exact arena growth
             ctx->sessionOptions.AppendExecutionProvider_CUDA(cuda_opts);
-            ZM_LOG_INFO("detect_onnx: CUDA execution provider enabled (blocking sync)");
+            ZM_LOG_INFO("detect_onnx: CUDA execution provider enabled (blocking sync, tuned)");
         } catch (const std::exception& e) {
             ZM_LOG_WARN("detect_onnx: CUDA EP unavailable, falling back to CPU: %s", e.what());
         }

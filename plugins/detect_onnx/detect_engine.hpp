@@ -15,6 +15,7 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <cstdlib>
 #include <future>
 #include <memory>
 #include <mutex>
@@ -24,6 +25,37 @@
 #include <vector>
 
 namespace zm::detect {
+
+// CUDA execution provider options for every ORT session we create (the shared
+// engine and detect_onnx's own). ORT's defaults suit one long-lived model, not a
+// session per camera:
+//   * cudnn_conv_algo_search defaults to EXHAUSTIVE, which benchmarks conv
+//     algorithms and reserves large workspaces the first time it sees each input
+//     shape: host RSS climbs for minutes after start.
+//   * arena_extend_strategy defaults to kNextPowerOfTwo, which doubles the arena
+//     and overshoots what is used.
+// So HEURISTIC search and kSameAsRequested by default, each overridable per
+// process to A/B on one binary:
+//   ZM_ORT_CUDNN_ALGO       = heuristic (default) | exhaustive | default
+//   ZM_ORT_ARENA_STRATEGY   = requested (default) | power2
+//   ZM_ORT_GPU_MEM_LIMIT_MB = <n>  (unset or 0: no limit)
+inline void apply_cuda_provider_tuning(OrtCUDAProviderOptions& o) {
+    const char* algo = std::getenv("ZM_ORT_CUDNN_ALGO");
+    if (algo && std::string(algo) == "exhaustive")
+        o.cudnn_conv_algo_search = OrtCudnnConvAlgoSearchExhaustive;
+    else if (algo && std::string(algo) == "default")
+        o.cudnn_conv_algo_search = OrtCudnnConvAlgoSearchDefault;
+    else
+        o.cudnn_conv_algo_search = OrtCudnnConvAlgoSearchHeuristic;
+
+    const char* arena = std::getenv("ZM_ORT_ARENA_STRATEGY");
+    o.arena_extend_strategy = (arena && std::string(arena) == "power2") ? 0 : 1;
+
+    if (const char* lim = std::getenv("ZM_ORT_GPU_MEM_LIMIT_MB")) {
+        const long mb = std::atol(lim);
+        if (mb > 0) o.gpu_mem_limit = static_cast<size_t>(mb) * 1024 * 1024;
+    }
+}
 
 class InferenceEngine {
 public:
@@ -39,9 +71,14 @@ public:
                            const std::vector<int>& allow);
 
     // Process-wide singleton per (model path, net), shared across all threads/plugins.
-    // maxBatch/maxWaitUs apply when the engine is first created.
+    // maxBatch/maxWaitUs apply when the engine is first created. Throws when the
+    // model can't be loaded, needs a fixed batch size, or kMaxModels are loaded.
     static InferenceEngine& get(const std::string& model, int net,
                                 int maxBatch = 8, int maxWaitUs = 2000);
+
+    // Each engine is a session and CUDA arena that is never freed (see get()), so
+    // a process holds at most this many: real deployments use one or two.
+    static constexpr size_t kMaxModels = 8;
 
     long runs() const { return runs_.load(); }      // number of batched Runs
     long items() const { return items_.load(); }    // total tensors processed
@@ -55,6 +92,7 @@ private:
         std::promise<std::vector<Box>> prom;
     };
     void loop();
+    void warmup();  // one Run per batch size, so no live request pays a shape's first-Run cost
 
     Ort::Env env_;
     Ort::SessionOptions so_;
