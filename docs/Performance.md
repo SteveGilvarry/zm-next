@@ -127,7 +127,7 @@ only persists if that user has a writable home or `CUDA_CACHE_PATH` is set.
 | Daemon path | Answered | Wall | RTT p50 / p99 |
 |---|---|---|---|
 | Socket buffer → host copy → device staging → batch (`33bc1f7`) | 600 / 600 | 4.5-5.1 s | 42 / 100 ms |
-| Pinned socket buffer → batch (pinned receive buffers, next commit) | 600 / 600 | 1.1 s | 9.7 / 47 ms |
+| Pinned socket buffer → batch (`e9611e8`) | 600 / 600 | 1.1 s | 9.7 / 47 ms |
 
 At that load the engine's profile line shows batches of 6 (of 8), ~620 requests/s, the copy into
 the batch ~1.0 ms against ~5 ms of Run, `copy_frac_p99` 0.24. That is a saturating synthetic load;
