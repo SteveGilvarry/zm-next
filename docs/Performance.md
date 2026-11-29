@@ -105,6 +105,37 @@ The Neural Engine only helps with an fp16 export.
 | Inferences | 163 | 723 |
 | zm-core CPU | 5.6% | 33.5% |
 
+### Shared inference daemon (`zm-infer`)
+
+2026-11-29, RTX 5070 Ti, CUDA 12.9, `yolo26n.onnx` exported with a dynamic batch, 640. Load from
+`tools/zm_infer_probe` (N clients, each submitting a 640 tensor and waiting for the answer, as a
+worker does); `zm-infer --max-wait-us 2000`, default `--max-batch 8`.
+
+Model load, including one warm-up Run per batch size 1-8:
+
+| CUDA JIT cache | Load |
+|---|---|
+| Warm (`~/.nv/ComputeCache`) | 0.9 s |
+| Empty | 41 s |
+
+Without the warm-up, each new batch size's first Run took ~5-9 s on live requests with an empty
+cache: 6 clients x 100 requests dropped half (43 s). The daemon runs as zm-api's user, so its cache
+only persists if that user has a writable home or `CUDA_CACHE_PATH` is set.
+
+6 clients x 100 requests, 1 s timeout, cache warm:
+
+| Daemon path | Answered | Wall | RTT p50 / p99 |
+|---|---|---|---|
+| Socket buffer → host copy → device staging → batch (`33bc1f7`) | 600 / 600 | 4.5-5.1 s | 42 / 100 ms |
+| Pinned socket buffer → batch (pinned receive buffers, next commit) | 600 / 600 | 1.1 s | 9.7 / 47 ms |
+
+At that load the engine's profile line shows batches of 6 (of 8), ~620 requests/s, the copy into
+the batch ~1.0 ms against ~5 ms of Run, `copy_frac_p99` 0.24. That is a saturating synthetic load;
+the Phase 2 triggers in zm-api's plan also need a sustained fleet window.
+
+`detect_onnx` through the daemon matches a local session: the same clip (1280x720, two people)
+gives the same boxes within 0.1 px and confidence within 0.0005, frame for frame.
+
 ## Classic ZoneMinder vs zm-api and zm-next
 
 2026-09-14/15, CUDA box. Classic ZoneMinder is the stream-socket fork (`feature/stream-socket-events`,
@@ -250,7 +281,7 @@ PHP UI doesn't; the swap files filled the root disk and invalidated that run. It
 | Motion event quality, classic vs zm-next, same clips | Cost is measured; whether each flags the same movement isn't | tune `motion_gate` per resolution, then `bench/compare/run_replay.sh` and `run_zmnext_replay.sh` |
 | Night clips | Cameras halve frame rate and bitrate at night | record with the cameras in night mode, re-run the replay tiers |
 | Live view in a browser (WebRTC, hls.js), client CPU and glass-to-glass latency | `viewers.py` measures the server and delivery only | Playwright driving zm-web and the classic montage |
-| zm-api shared inference (`zm-infer`) | Detection memory is ~1.1 GB per worker | needs the daemon; then the replay tiers |
+| zm-api shared inference (`zm-infer`) on real cameras | Detection memory is ~1.1 GB per worker; the daemon is measured synthetically (Detection above) | the replay tiers with `infer_endpoint` set |
 | CPU-only Linux pipeline (decode, motion, record; + CPU YOLO) | zmdev and many ZoneMinder installs have no GPU | `bench/memory/` plus CPU sampling |
 | Re-run of the June CUDA numbers | Before the leak and decode fixes | the bench scripts above, on the CUDA box |
 | Shared ring size vs stream resolution | The fixed 122 MB ring may dominate at low resolutions | per-stream ring sizing, then `bench/memory/` |

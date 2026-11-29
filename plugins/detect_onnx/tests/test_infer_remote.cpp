@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <cstdio>
+#include <cstdlib>
 #include <chrono>
 #include <stdexcept>
 #include <thread>
@@ -400,5 +401,46 @@ TEST(InferRemote, InflightAndCompletedTrackTheEngine) {
     t.join();
     EXPECT_EQ(srv.inflight(), 0u);
     EXPECT_EQ(srv.completed(), 1u);
+    srv.stop();
+}
+
+TEST(InferRemote, SubmitsLandInTheAllocatorsBufferWhichIsFreedAfter) {
+    const std::string path = sock_path("rx");
+    std::atomic<int> allocs{0}, frees{0};
+    std::atomic<uintptr_t> lo{0}, hi{0};
+    std::atomic<bool> inside{false};
+    auto cfg = server_cfg(path);
+    cfg.host_alloc = [&](size_t n) -> void* {
+        void* p = std::malloc(n);
+        lo = reinterpret_cast<uintptr_t>(p);
+        hi = lo + n;
+        ++allocs;
+        return p;
+    };
+    cfg.host_free = [&](void* p) { ++frees; std::free(p); };
+    InferServer srv(cfg, accept_models(),
+                    [&](const std::string&, int net, const float* chw, const Letterbox&, float, const std::vector<int>&) {
+                        const auto a = reinterpret_cast<uintptr_t>(chw);
+                        inside = a >= lo && a + static_cast<size_t>(3) * net * net * sizeof(float) <= hi;
+                        Box b;
+                        b.x = chw[0];
+                        return std::vector<Box>{b};
+                    });
+    std::string err;
+    ASSERT_TRUE(srv.start(err)) << err;
+    {
+        RemoteInferClient cli(client_cfg(path));
+        std::vector<float> chw(3 * 32 * 32, 0.f);
+        chw[0] = 4.25f;
+        for (int i = 0; i < 3; ++i) {
+            auto b = cli.infer(chw.data(), lb_for(32), 0.5f, {1, 2, 3});
+            ASSERT_TRUE(b.has_value());
+            EXPECT_FLOAT_EQ((*b)[0].x, 4.25f);
+        }
+        EXPECT_TRUE(inside.load()) << "the engine got the tensor in place, not a copy";
+        EXPECT_EQ(allocs.load(), 1) << "one buffer per session, not per submit";
+    }
+    for (int i = 0; i < 100 && frees.load() == 0; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    EXPECT_EQ(frees.load(), 1) << "the buffer goes with the session";
     srv.stop();
 }

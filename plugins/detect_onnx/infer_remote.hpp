@@ -82,8 +82,9 @@ class InferServer {
 public:
     // Load (or find) a model; return false and set `error` on failure.
     using LoadFn = std::function<bool(const std::string& model_path, int net, std::string& error)>;
-    // Run one tensor (host memory, 3*net*net floats). May throw; the request then
-    // gets an error Result and `on_infer_error` is called with the message.
+    // Run one tensor (host memory, 3*net*net floats, valid for the call: it points
+    // into the session's receive buffer). May throw; the request then gets an
+    // error Result and `on_infer_error` is called with the message.
     using InferFn = std::function<std::vector<Box>(const std::string& model_path, int net,
                                                    const float* chw, const Letterbox& lb, float conf,
                                                    const std::vector<int>& allow)>;
@@ -98,6 +99,12 @@ public:
         uint32_t max_clients = 64;      // allowed peers at once; more get a refusing hello
         int register_timeout_ms = 5000; // a peer that hasn't registered by then is dropped
         size_t max_models = 8;          // distinct (model, net) pairs, each a session on the GPU
+        // Optional allocator for each session's receive buffer, which submits are
+        // read straight into and handed to InferFn from. zm-infer gives pinned
+        // memory, so the engine's copy to the GPU is DMA. Unset, or returning
+        // null, means ordinary memory.
+        std::function<void*(size_t)> host_alloc;
+        std::function<void(void*)> host_free;
     };
 
     InferServer(Config cfg, LoadFn load, InferFn infer);
@@ -171,6 +178,10 @@ public:
     bool connected() const { return fd_ >= 0; }
     uint64_t dropped() const { return dropped_; }
 
+    // Round trips are timed (submit sent to result read, as the worker sees it)
+    // and written to stderr every ZM_REMOTE_PROFILE_EVERY answers (default 128,
+    // 0 off).
+
 private:
     bool ensureConnected();
     void setTimeout(int ms);
@@ -184,6 +195,8 @@ private:
     int64_t next_attempt_ms_ = 0;
     bool reported_down_ = false;
     uint64_t dropped_ = 0;
+    uint64_t rtt_sum_us_ = 0, rtt_max_us_ = 0;
+    uint32_t rtt_n_ = 0;
 };
 
 }  // namespace zm::infer

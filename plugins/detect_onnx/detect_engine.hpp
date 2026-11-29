@@ -13,7 +13,9 @@
 #include "detect_postprocess.hpp"        // Box, Letterbox, decode_nms_free
 #include <onnxruntime_cxx_api.h>
 
+#include <array>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdlib>
 #include <future>
@@ -70,6 +72,12 @@ public:
     std::vector<Box> infer(const float* d_chw, const Letterbox& lb, float conf,
                            const std::vector<int>& allow);
 
+    // The same for a tensor in host memory (zm-infer's receive buffer): copied
+    // straight into the batch, with no device staging of its own. Pinned host
+    // memory makes that copy DMA, about twice as fast as pageable.
+    std::vector<Box> infer_host(const float* h_chw, const Letterbox& lb, float conf,
+                                const std::vector<int>& allow);
+
     // Process-wide singleton per (model path, net), shared across all threads/plugins.
     // maxBatch/maxWaitUs apply when the engine is first created. Throws when the
     // model can't be loaded, needs a fixed batch size, or kMaxModels are loaded.
@@ -86,6 +94,7 @@ public:
 private:
     struct Req {
         const float* src;
+        bool src_is_host = false;
         Letterbox lb;
         float conf;
         const std::vector<int>* allow;
@@ -108,6 +117,21 @@ private:
     std::thread th_;
     bool stop_ = false;
     std::atomic<long> runs_{0}, items_{0};
+
+    // Profiling (ZM_INFER_PROFILE_EVERY batches per stderr line, default 256, 0
+    // off): the copy into the batch timed apart from Run, to judge whether that
+    // copy is worth more work (zm-api docs/ZMNEXT_SHARED_INFERENCE_PLAN.md,
+    // Phase 2). Members, not statics: each engine runs its own loop().
+    struct Profile {
+        uint64_t batches = 0, items = 0, host = 0;
+        double copyMs = 0, copyMaxMs = 0, runMs = 0;
+        size_t fill = 0, fillMax = 0, backlogMax = 0;
+        std::array<float, 512> frac{};  // copy / (copy + Run), per batch
+        size_t fracN = 0, fracI = 0;
+        std::chrono::steady_clock::time_point since;
+    } prof_;
+    void profile(int n, size_t backlog, size_t host, std::chrono::steady_clock::time_point t0,
+                 std::chrono::steady_clock::time_point t1, std::chrono::steady_clock::time_point t2);
 };
 
 }  // namespace zm::detect

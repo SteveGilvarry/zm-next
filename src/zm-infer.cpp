@@ -50,19 +50,6 @@ void usage(const char* prog) {
                  "                       finishing (default 20; 0 turns it off).\n";
 }
 
-// One device staging buffer per serving thread and input size.
-float* staging(int net) {
-    thread_local std::map<int, float*> bufs;
-    float*& p = bufs[net];
-    if (!p) {
-        void* d = nullptr;
-        if (cudaMalloc(&d, static_cast<size_t>(3) * net * net * sizeof(float)) != cudaSuccess)
-            throw std::runtime_error("cudaMalloc failed for the input staging buffer");
-        p = static_cast<float*>(d);
-    }
-    return p;
-}
-
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -100,6 +87,20 @@ int main(int argc, char** argv) {
     cfg.allowed_uids = uids;
     cfg.version = ZM_NEXT_VERSION;
     cfg.gpu = gpu;
+    // Each session's receive buffer is pinned, so the engine's copy of a tensor
+    // into its batch is DMA straight from where the socket read put it.
+    // Optional: when pinning fails (a host-memory limit), say so once and use
+    // ordinary memory: slower copies, never a new way for the daemon to fail.
+    cfg.host_alloc = [](size_t n) -> void* {
+        void* p = nullptr;
+        if (cudaHostAlloc(&p, n, cudaHostAllocDefault) == cudaSuccess) return p;
+        cudaGetLastError();  // not sticky, but don't leave it for the next check to find
+        static std::atomic<bool> warned{false};
+        if (!warned.exchange(true))
+            std::cerr << "[zm-infer] cannot pin a " << n << "-byte receive buffer; using pageable memory" << std::endl;
+        return nullptr;
+    };
+    cfg.host_free = [](void* p) { cudaFreeHost(p); };
     cfg.on_infer_error = [](const std::string& e) {
         std::cerr << "[zm-infer] inference failed: " << e << "; exiting for a clean restart" << std::endl;
         g_failed.store(true);
@@ -127,10 +128,7 @@ int main(int argc, char** argv) {
         },
         [&](const std::string& model, int net, const float* chw, const zm::infer::Letterbox& lb, float conf,
             const std::vector<int>& allow) {
-            float* d = staging(net);
-            if (cudaMemcpy(d, chw, static_cast<size_t>(3) * net * net * sizeof(float), cudaMemcpyHostToDevice) != cudaSuccess)
-                throw std::runtime_error("cudaMemcpy host to device failed");
-            return zm::detect::InferenceEngine::get(model, net, maxBatch, maxWaitUs).infer(d, lb, conf, allow);
+            return zm::detect::InferenceEngine::get(model, net, maxBatch, maxWaitUs).infer_host(chw, lb, conf, allow);
         });
 
     std::string err;

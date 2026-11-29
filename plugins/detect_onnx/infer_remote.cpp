@@ -7,7 +7,10 @@
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <fcntl.h>
 #include <sys/file.h>
 #include <sys/socket.h>
@@ -87,10 +90,13 @@ bool send_json(int fd, Msg type, uint32_t seq, const json& j) {
     return send_frame(fd, type, seq, s.data(), s.size());
 }
 
-bool recv_frame(int fd, ss::Header& h, std::vector<uint8_t>& body) {
+bool recv_header(int fd, ss::Header& h) {
     uint8_t hb[ss::kHeaderSize];
-    if (!read_full(fd, hb, sizeof(hb))) return false;
-    if (!ss::ParseHeader(hb, h)) return false;
+    return read_full(fd, hb, sizeof(hb)) && ss::ParseHeader(hb, h);
+}
+
+bool recv_frame(int fd, ss::Header& h, std::vector<uint8_t>& body) {
+    if (!recv_header(fd, h)) return false;
     body.resize(h.payload_size());
     return body.empty() || read_full(fd, body.data(), body.size());
 }
@@ -280,13 +286,33 @@ void InferServer::serveSession(int fd) {
     // nothing for hours.
     bool registered = false;
     set_recv_timeout(fd, cfg_.register_timeout_ms);
+
+    // Submits are read straight into `rx` when the server has an allocator
+    // (pinned, in zm-infer), sized after registration for the largest legal
+    // submit at that net. Anything else, or a submit that doesn't fit, goes to
+    // `body`.
+    auto release = [this](void* p) { if (p && cfg_.host_free) cfg_.host_free(p); };
+    std::unique_ptr<void, decltype(release)> rx(nullptr, release);
+    size_t rxCap = 0;
+
     ss::Header h{};
     std::vector<uint8_t> body;
     std::vector<int> allow;
-    while (running_.load() && recv_frame(fd, h, body)) {
+    std::vector<float> aligned;  // only when a tensor isn't float-aligned in the buffer
+    while (running_.load() && recv_header(fd, h)) {
         const auto type = static_cast<Msg>(h.type);
+        const size_t n = h.payload_size();
+        const uint8_t* bp;
+        if (type == Msg::Submit && rx && n <= rxCap) {
+            if (n && !read_full(fd, rx.get(), n)) break;
+            bp = static_cast<const uint8_t*>(rx.get());
+        } else {
+            body.resize(n);
+            if (n && !read_full(fd, body.data(), n)) break;
+            bp = body.data();
+        }
         if (type == Msg::Register) {
-            const json j = parse_json(body);
+            const json j = json::parse(bp, bp + n, nullptr, false);
             const std::string model = j.is_object() ? j.value("model_path", std::string()) : "";
             const int net = j.is_object() ? j.value("net", 0) : 0;
             const auto key = std::make_pair(model, net);
@@ -330,16 +356,23 @@ void InferServer::serveSession(int fd) {
                 registered = true;
                 set_recv_timeout(fd, 0);
             }
+            const size_t want = sizeof(SubmitHead) + 4096 * sizeof(int32_t) +
+                                static_cast<size_t>(3) * net * net * sizeof(float);
+            if (err.empty() && cfg_.host_alloc && want > rxCap) {
+                rx.reset();
+                rxCap = 0;
+                if (void* p = cfg_.host_alloc(want)) { rx.reset(p); rxCap = want; }
+            }
         } else if (type == Msg::Submit) {
             requests_.fetch_add(1);
             std::string err;
             std::vector<Box> boxes;
             SubmitHead sh{};
             std::pair<std::string, int> model;
-            if (body.size() < sizeof(sh)) {
+            if (n < sizeof(sh)) {
                 err = "short submit";
             } else {
-                std::memcpy(&sh, body.data(), sizeof(sh));
+                std::memcpy(&sh, bp, sizeof(sh));
                 {
                     std::lock_guard<std::mutex> lk(models_mu_);
                     if (sh.model_id < models_.size()) model = models_[sh.model_id];
@@ -348,22 +381,28 @@ void InferServer::serveSession(int fd) {
                 const size_t want = sizeof(sh) + sh.n_allow * sizeof(int32_t) + floats * sizeof(float);
                 if (model.first.empty()) err = "unknown model_id; register first";
                 else if (sh.net != model.second) err = "net does not match the registered model";
-                else if (sh.n_allow > 4096 || body.size() != want) err = "submit size mismatch";
+                else if (sh.n_allow > 4096 || n != want) err = "submit size mismatch";
             }
             if (err.empty()) {
                 allow.resize(sh.n_allow);
-                if (sh.n_allow) std::memcpy(allow.data(), body.data() + sizeof(sh), sh.n_allow * sizeof(int32_t));
+                if (sh.n_allow) std::memcpy(allow.data(), bp + sizeof(sh), sh.n_allow * sizeof(int32_t));
                 Letterbox lb;
                 lb.net = sh.net; lb.src_w = sh.src_w; lb.src_h = sh.src_h;
                 lb.scale = sh.scale; lb.pad_x = sh.pad_x; lb.pad_y = sh.pad_y;
-                // The tensor follows the allow list; copy out so it is float-aligned.
-                const uint8_t* src = body.data() + sizeof(sh) + sh.n_allow * sizeof(int32_t);
-                std::vector<float> chw(static_cast<size_t>(3) * sh.net * sh.net);
-                std::memcpy(chw.data(), src, chw.size() * sizeof(float));
+                // The tensor follows the allow list (offset 36 + 4n, so float-
+                // aligned in any buffer from new or the allocator). Use it in
+                // place; copy only if it ever isn't aligned.
+                const uint8_t* src = bp + sizeof(sh) + sh.n_allow * sizeof(int32_t);
+                const float* chw = reinterpret_cast<const float*>(src);
+                if (reinterpret_cast<uintptr_t>(src) % alignof(float)) {
+                    aligned.resize(static_cast<size_t>(3) * sh.net * sh.net);
+                    std::memcpy(aligned.data(), src, aligned.size() * sizeof(float));
+                    chw = aligned.data();
+                }
                 {
                     Counted::Guard<uint32_t> busy(inflight_);  // visible to the watchdog while it runs
                     try {
-                        boxes = infer_(model.first, model.second, chw.data(), lb, sh.conf, allow);
+                        boxes = infer_(model.first, model.second, chw, lb, sh.conf, allow);
                     } catch (const std::exception& e) {
                         err = e.what();
                     } catch (...) {
@@ -491,6 +530,7 @@ std::optional<std::vector<Box>> RemoteInferClient::infer(const float* chw, const
         return std::nullopt;
     }
 
+    const auto t0 = std::chrono::steady_clock::now();
     ss::Header h{};
     std::vector<uint8_t> body;
     // A late Result for an earlier request can't arrive: a timeout closes the socket.
@@ -505,6 +545,24 @@ std::optional<std::vector<Box>> RemoteInferClient::infer(const float* chw, const
     if (rh.status != 0 || body.size() != sizeof(rh) + rh.count * sizeof(WireBox)) {
         ++dropped_;  // the daemon answered: stay connected, drop this one
         return std::nullopt;
+    }
+    static const uint32_t profileEvery = [] {
+        const char* e = std::getenv("ZM_REMOTE_PROFILE_EVERY");
+        const long v = e ? std::atol(e) : 128;
+        return v < 0 ? 0u : static_cast<uint32_t>(v);
+    }();
+    if (profileEvery) {
+        const auto us = static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count());
+        rtt_sum_us_ += us;
+        rtt_max_us_ = std::max(rtt_max_us_, us);
+        if (++rtt_n_ >= profileEvery) {
+            std::fprintf(stderr, "[zm-infer client] submit->result us mean/max = %llu/%llu (n=%u)\n",
+                         static_cast<unsigned long long>(rtt_sum_us_ / rtt_n_),
+                         static_cast<unsigned long long>(rtt_max_us_), rtt_n_);
+            rtt_sum_us_ = rtt_max_us_ = 0;
+            rtt_n_ = 0;
+        }
     }
     std::vector<Box> boxes(rh.count);
     for (uint32_t i = 0; i < rh.count; ++i) {
