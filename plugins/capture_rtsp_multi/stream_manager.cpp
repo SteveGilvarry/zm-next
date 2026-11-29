@@ -261,9 +261,6 @@ void StreamManager::capture_loop(uint32_t stream_id) {
                     // Other (e.g. data/subtitle) packet - discard
                     av_packet_unref(state->packet);
                 }
-                
-                // Small delay to prevent overwhelming the system and network
-                std::this_thread::sleep_for(std::chrono::microseconds(100));
             } else {
                 if (ret == AVERROR_EOF) {
                     log_stream(stream_id, ZM_LOG_INFO, "End of stream reached");
@@ -292,9 +289,8 @@ void StreamManager::capture_loop(uint32_t stream_id) {
             // Not connected - wait before next connection attempt
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
         }
-        
-        // Small delay to prevent busy waiting
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        // No delay after a packet: av_read_frame blocks until data arrives (or the
+        // socket timeout), so a sleep here only added latency and wake-ups.
     }
     
     log_stream(stream_id, ZM_LOG_INFO, "Capture loop ended");
@@ -601,8 +597,9 @@ void StreamManager::process_and_publish_frame(StreamState* state, const StreamCo
         return;
     }
     
-    // Allocate frame buffer and copy data
-    std::vector<uint8_t> frame_buf(sizeof(zm_frame_hdr_t) + state->packet->size);
+    // [header][payload] in the stream's reused buffer (no allocation once warm).
+    std::vector<uint8_t>& frame_buf = state->frame_buf;
+    frame_buf.resize(sizeof(zm_frame_hdr_t) + state->packet->size);
     std::memcpy(frame_buf.data(), &hdr, sizeof(zm_frame_hdr_t));
     std::memcpy(frame_buf.data() + sizeof(zm_frame_hdr_t), state->packet->data, state->packet->size);
     
@@ -638,7 +635,8 @@ void StreamManager::publish_audio_packet(StreamState* state, const StreamConfig&
                        ? av_rescale_q(pts, astream->time_base, AVRational{1, 1000000})
                        : av_gettime();
 
-    std::vector<uint8_t> frame_buf(sizeof(zm_frame_hdr_t) + state->packet->size);
+    std::vector<uint8_t>& frame_buf = state->audio_frame_buf;
+    frame_buf.resize(sizeof(zm_frame_hdr_t) + state->packet->size);
     memcpy(frame_buf.data(), &hdr, sizeof(zm_frame_hdr_t));
     memcpy(frame_buf.data() + sizeof(zm_frame_hdr_t), state->packet->data, state->packet->size);
     host_api_->on_frame(host_ctx_, frame_buf.data(), frame_buf.size());

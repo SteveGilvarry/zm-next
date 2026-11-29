@@ -11,11 +11,10 @@ static void* g_host_ctx = nullptr;
 
 // FFmpeg log callback that routes through ZoneMinder logging
 static void ffmpeg_log_callback(void* avcl, int level, const char* fmt, va_list args) {
+    // Only forward FFmpeg logs at INFO or higher; check before formatting.
+    if (level > AV_LOG_INFO) return;
     char buf[1024];
     vsnprintf(buf, sizeof(buf), fmt, args);
-    
-    // Only forward FFmpeg logs at INFO or higher
-    if (level > AV_LOG_INFO) return;
     
     zm_log_level_t zm_level;
     if (level <= AV_LOG_ERROR) zm_level = ZM_LOG_ERROR;

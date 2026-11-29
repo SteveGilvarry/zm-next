@@ -107,7 +107,6 @@ struct Worker {
         }
         pm = std::make_unique<PluginManager>();
         if (link) pm->setWorkerLink(link);
-        pm->setRingName("zm_shmring_" + std::to_string(monitorId));
         if (!pm->loadPipeline(loader.getPipeline())) {
             pm.reset();
             error = "a plugin library failed to load (see the worker log)";

@@ -43,7 +43,7 @@ if(ZM_WITH_CUDA)
     pkg_check_modules(DDAV REQUIRED IMPORTED_TARGET libavutil)
     target_sources(decode_detect PRIVATE
         ${DET}/hw_backend_cuda.cpp ${DET}/detect_cuda.cu ${DET}/detect_cuda.cpp ${DET}/detect_engine.cpp)
-    target_link_libraries(decode_detect PRIVATE CUDA::cudart PkgConfig::DDAV)
+    target_link_libraries(decode_detect PRIVATE CUDA::cudart PkgConfig::DDAV zm_infer_remote)
     set_target_properties(decode_detect PROPERTIES
         CUDA_STANDARD 17 CUDA_ARCHITECTURES "${CMAKE_CUDA_ARCHITECTURES}")
 endif()

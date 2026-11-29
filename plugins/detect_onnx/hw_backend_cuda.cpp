@@ -4,6 +4,9 @@
 
 #include "detect_cuda.hpp"      // cuda_motion_bbox_gpudiff / cuda_motion_regions_cpudiff, cuda_preprocess_nv12
 #include "detect_engine.hpp"    // shared batched InferenceEngine
+#include "infer_remote.hpp"     // RemoteInferClient (zm-infer daemon)
+#include <cuda_runtime.h>
+#include <nlohmann/json.hpp>
 #include <algorithm>
 #include <cstdlib>              // getenv (ZM_MOTION_REGIONS opt-in)
 
@@ -22,12 +25,33 @@ class CudaBackend : public HwBackend {
 public:
     ~CudaBackend() override {
         if (gpuDiff_) { zm::detect::gpudiff_state_destroy(gpuDiff_); gpuDiff_ = nullptr; }
+        if (hostChw_) cudaFreeHost(hostChw_);
     }
+
+    bool set_option(const std::string& key, const std::string& value) override {
+        if (key == "infer_endpoint") { endpoint_ = value; return true; }
+        return false;
+    }
+    void set_event_sink(std::function<void(const std::string&)> sink) override { sink_ = std::move(sink); }
 
     const char* name() const override { return "cuda"; }
 
     bool load_model(const std::string& path, int net) override {
         model_ = path; net_ = net;
+        if (!endpoint_.empty()) {
+            // Remote inference: no ONNX Runtime session in this process. The daemon
+            // loads the model when the client registers, on the first inference.
+            zm::infer::RemoteInferClient::Config rc;
+            rc.endpoint = endpoint_; rc.model_path = model_; rc.net = net_;
+            rc.on_state = [this](bool up, const std::string& why) {
+                if (!sink_) return;
+                sink_(nlohmann::json{{"type", "worker_degraded"}, {"component", "zm-infer"},
+                                     {"effect", "detections_dropped"}, {"degraded", !up},
+                                     {"reason", why}}.dump());
+            };
+            remote_ = std::make_unique<zm::infer::RemoteInferClient>(std::move(rc));
+            return cudaMallocHost(&hostChw_, static_cast<size_t>(3) * net_ * net_ * sizeof(float)) == cudaSuccess;
+        }
         try { zm::detect::InferenceEngine::get(model_, net_); return true; }   // loads the shared session
         catch (...) { return false; }
     }
@@ -100,6 +124,15 @@ public:
     std::vector<Detection> infer(const DeviceTensor& t, float conf,
                                  const std::vector<int>& allow) override {
         if (!t.ptr) return {};
+        if (remote_) {
+            // One device-to-host copy of the preprocessed tensor into pinned memory,
+            // then over the socket. A down or late daemon drops this detection.
+            if (!hostChw_ || cudaMemcpy(hostChw_, t.ptr, static_cast<size_t>(3) * net_ * net_ * sizeof(float),
+                                        cudaMemcpyDeviceToHost) != cudaSuccess)
+                return {};
+            auto boxes = remote_->infer(static_cast<const float*>(hostChw_), t.lb, conf, allow);
+            return boxes ? std::move(*boxes) : std::vector<Detection>{};
+        }
         return zm::detect::InferenceEngine::get(model_, net_)
             .infer(static_cast<const float*>(t.ptr), t.lb, conf, allow);
     }
@@ -107,6 +140,10 @@ public:
 private:
     std::string model_;
     int net_ = 640;
+    std::string endpoint_;                                 // zm-infer socket; empty = local session
+    std::unique_ptr<zm::infer::RemoteInferClient> remote_;
+    void* hostChw_ = nullptr;                              // pinned D2H staging for remote inference
+    std::function<void(const std::string&)> sink_;
     std::vector<uint8_t> prevGrid_;            // per-instance motion state (regions opt-in path)
     zm::detect::GpuDiffState* gpuDiff_ = nullptr;  // device-resident prev grid (default gpudiff path), lazily created
     int ds_ = 8, thr_ = 25, minCells_ = 0, maxRegions_ = 8;

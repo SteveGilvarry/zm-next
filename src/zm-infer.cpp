@@ -1,0 +1,144 @@
+// zm-infer: the per-GPU shared inference daemon. It holds the only CUDA context
+// and ONNX Runtime session(s) on its GPU; zm-core workers send it preprocessed
+// tensors over a Unix socket (plugins/detect_onnx/infer_remote.hpp) and get
+// boxes back, so a camera costs a decode context instead of a whole session.
+// zm-api starts one per GPU, before the workers, as
+//   zm-infer --gpu <n> --socket <path>
+// with CUDA_VISIBLE_DEVICES set to that GPU.
+//
+// Exit codes match zm-core: 0 stopped, 64 usage, 69 socket unusable, 70 internal
+// (including an inference failure: CUDA errors are sticky, so the daemon exits
+// for a clean restart and workers drop detections until it is back).
+
+#include "infer_remote.hpp"
+#include "detect_engine.hpp"
+
+#include <cuda_runtime.h>
+
+#include <atomic>
+#include <chrono>
+#include <csignal>
+#include <cstdlib>
+#include <iostream>
+#include <map>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <unistd.h>
+#include <vector>
+
+namespace {
+
+std::atomic<bool> g_stop{false};
+std::atomic<bool> g_failed{false};
+
+extern "C" void on_signal(int sig) {
+    if (sig != SIGHUP) g_stop.store(true);
+}
+
+bool numeric(const std::string& s) { return !s.empty() && s.find_first_not_of("0123456789") == std::string::npos; }
+
+void usage(const char* prog) {
+    std::cout << "Usage: " << prog << " --gpu <n> --socket <path> [options]\n"
+                 "  --allow-uid <uid>    Also serve this uid (repeatable). Default: this process's uid only.\n"
+                 "  --max-batch <n>      Tensors per batched run (default 8).\n"
+                 "  --max-wait-us <n>    Wait this long for a batch to fill (default 0: run what is queued).\n";
+}
+
+// One device staging buffer per serving thread and input size.
+float* staging(int net) {
+    thread_local std::map<int, float*> bufs;
+    float*& p = bufs[net];
+    if (!p) {
+        void* d = nullptr;
+        if (cudaMalloc(&d, static_cast<size_t>(3) * net * net * sizeof(float)) != cudaSuccess)
+            throw std::runtime_error("cudaMalloc failed for the input staging buffer");
+        p = static_cast<float*>(d);
+    }
+    return p;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    int gpu = -1, maxBatch = 8, maxWaitUs = 0;
+    std::string socketPath;
+    std::vector<uint32_t> uids;
+    for (int i = 1; i < argc; ++i) {
+        const std::string a = argv[i];
+        const bool has = i + 1 < argc;
+        if (a == "--gpu" && has && numeric(argv[i + 1])) gpu = std::atoi(argv[++i]);
+        else if (a == "--socket" && has) socketPath = argv[++i];
+        else if (a == "--allow-uid" && has && numeric(argv[i + 1])) uids.push_back(static_cast<uint32_t>(std::stoul(argv[++i])));
+        else if (a == "--max-batch" && has && numeric(argv[i + 1])) maxBatch = std::max(1, std::atoi(argv[++i]));
+        else if (a == "--max-wait-us" && has && numeric(argv[i + 1])) maxWaitUs = std::atoi(argv[++i]);
+        else if (a == "-h" || a == "--help") { usage(argv[0]); return 0; }
+        else { std::cerr << "unknown or incomplete argument '" << a << "'\n"; usage(argv[0]); return 64; }
+    }
+    if (gpu < 0 || socketPath.empty()) { usage(argv[0]); return 64; }
+
+    std::signal(SIGTERM, on_signal);
+    std::signal(SIGINT, on_signal);
+    std::signal(SIGHUP, on_signal);
+
+    // With CUDA_VISIBLE_DEVICES set (as zm-api does) the chosen GPU is device 0.
+    const int device = std::getenv("CUDA_VISIBLE_DEVICES") ? 0 : gpu;
+    if (cudaSetDevice(device) != cudaSuccess) {
+        std::cerr << "[zm-infer] cannot select CUDA device " << device << " (gpu " << gpu << ")\n";
+        return 70;
+    }
+    if (!uids.empty()) uids.push_back(static_cast<uint32_t>(::geteuid()));
+
+    zm::infer::InferServer::Config cfg;
+    cfg.socket_path = socketPath;
+    cfg.allowed_uids = uids;
+    cfg.version = ZM_NEXT_VERSION;
+    cfg.gpu = gpu;
+    cfg.on_infer_error = [](const std::string& e) {
+        std::cerr << "[zm-infer] inference failed: " << e << "; exiting for a clean restart" << std::endl;
+        g_failed.store(true);
+    };
+
+    zm::infer::InferServer server(
+        cfg,
+        [&](const std::string& model, int net, std::string& err) {
+            try {
+                zm::detect::InferenceEngine::get(model, net, maxBatch, maxWaitUs);
+                return true;
+            } catch (const std::exception& e) {
+                err = e.what();
+                return false;
+            }
+        },
+        [&](const std::string& model, int net, const float* chw, const zm::infer::Letterbox& lb, float conf,
+            const std::vector<int>& allow) {
+            float* d = staging(net);
+            if (cudaMemcpy(d, chw, static_cast<size_t>(3) * net * net * sizeof(float), cudaMemcpyHostToDevice) != cudaSuccess)
+                throw std::runtime_error("cudaMemcpy host to device failed");
+            return zm::detect::InferenceEngine::get(model, net, maxBatch, maxWaitUs).infer(d, lb, conf, allow);
+        });
+
+    std::string err;
+    if (!server.start(err)) {
+        std::cerr << "[zm-infer] " << err << std::endl;
+        return 69;
+    }
+    std::cout << "[zm-infer] gpu " << gpu << " serving " << socketPath << " (max_batch " << maxBatch
+              << ", max_wait_us " << maxWaitUs << ")" << std::endl;
+
+    uint64_t lastReq = 0;
+    int ticks = 0;
+    while (!g_stop.load() && !g_failed.load()) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        if (++ticks % 300 == 0 && server.requests() != lastReq) {  // once a minute, when busy
+            lastReq = server.requests();
+            std::cout << "[zm-infer] clients=" << server.clients() << " requests=" << lastReq
+                      << " errors=" << server.errors() << std::endl;
+        }
+    }
+    server.stop();
+    // The engine is leaked on purpose (see InferenceEngine::get); skip static
+    // destructors so ORT/CUDA teardown can't race the driver at exit.
+    std::cout << "[zm-infer] stopped" << std::endl;
+    std::_Exit(g_failed.load() ? 70 : 0);
+}

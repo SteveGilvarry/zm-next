@@ -196,7 +196,7 @@ ctest --test-dir build -R WorkerLinkTest           # one suite by name
 ctest --test-dir build -R IntegrationSmoke         # end-to-end pipeline smoke
 ```
 
-**27 suites** cover the core (`ShmRing`, `EventBus`, `PluginManager`, `PipelineLoader`, `StageRunner`,
+**27 suites** cover the core (`EventBus`, `PluginManager`, `PipelineLoader`, `StageRunner`,
 `WorkerLink`), every plugin's pure logic, and a process-level **integration smoke test** that drives
 the built worker through baseline / HEVC / loop-replay / segment-rotation / dead-input / audio
 scenarios and asserts decode, recording, and socket behavior. The integration test skips itself

@@ -49,7 +49,7 @@ extern "C" void host_unsubscribe_evt(void* /*host_ctx*/, void* handle) {
 // worker link) sees them.
 extern "C" void host_publish_evt(void* /*host_ctx*/, const char* json_event) {
     if (!json_event) return;
-    zm::EventBus::instance().publish("plugin_event", zm::Redactor::instance().apply(json_event));
+    zm::EventBus::instance().publish("plugin_event", zm::Redactor::instance().applyToEvent(json_event));
 }
 
 zm_host_api_t gHost = {
@@ -160,17 +160,16 @@ void PluginManager::startAll() {
     for (size_t i = 0; i < pipeline_.size(); ++i)
         if (runners_[i]) runners_[i]->start();
 
-    // Ring + capture thread, delivering captured frames to the input's children.
-    ring_ = std::make_unique<ShmRing>(256, 1024*1024, ringName_);
-    captureThread_ = std::make_unique<CaptureThread>(&pipeline_[inputIdx].plugin, *ring_,
+    // Capture thread: runs the input plugin and hands its frames to the input's children.
+    captureThread_ = std::make_unique<CaptureThread>(&pipeline_[inputIdx].plugin,
                                                      childRunnersOf(inputIdx),
                                                      pipeline_[inputIdx].config.config_json, link_);
     captureThread_->start();
 }
 
 void PluginManager::stopAll() {
-    // Stop the frame pump first: this cancels the ring's blocking pop and joins
-    // the capture thread, whose run() stops the input plugin on exit.
+    // Stop capture first: the capture thread stops the input plugin, whose
+    // threads are joined, so no new frames reach the stages.
     if (captureThread_) {
         captureThread_->stop();
         captureThread_.reset();

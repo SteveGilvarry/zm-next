@@ -17,6 +17,8 @@ namespace zm {
 // own backlog instead of stalling capture, recording, or sibling branches.
 //
 // Frames are delivered as owned copies of the [zm_frame_hdr_t][payload] buffer.
+// Copies land in recycled buffers (a small pool per runner), so steady-state
+// delivery doesn't allocate.
 // A plugin's on_frame runs on this runner's thread; when it forwards downstream
 // via host->on_frame, the host routes that to forwardToChildren(), which copies
 // into each child runner's queue.
@@ -52,6 +54,8 @@ private:
     std::vector<StageRunner*> children_;
 
     std::deque<std::vector<uint8_t>> queue_;
+    std::vector<std::vector<uint8_t>> pool_;  // spare buffers, at most kPoolMax
+    static constexpr size_t kPoolMax = 4;
     std::mutex mutex_;
     std::condition_variable cv_;
     std::thread thread_;

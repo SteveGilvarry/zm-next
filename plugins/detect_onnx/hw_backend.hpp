@@ -17,6 +17,7 @@
 
 #include "detect_postprocess.hpp"        // zm::detect::Box, Letterbox
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -68,6 +69,15 @@ class HwBackend {
 public:
     virtual ~HwBackend() = default;
     virtual const char* name() const = 0;
+
+    // Backend-specific options, set before load_model(). Returns false if the
+    // backend doesn't know the key. "infer_endpoint" (cuda): run inference in the
+    // zm-infer daemon at this socket path instead of a session in this process.
+    virtual bool set_option(const std::string& /*key*/, const std::string& /*value*/) { return false; }
+
+    // Where a backend reports status as plugin-event JSON (e.g. worker_degraded
+    // when the inference daemon is unreachable). Set before load_model().
+    virtual void set_event_sink(std::function<void(const std::string&)> /*sink*/) {}
 
     // Load the detection model once (net = square input size, e.g. 640).
     virtual bool load_model(const std::string& model_path, int net) = 0;

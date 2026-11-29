@@ -38,6 +38,11 @@ size_t Redactor::patternCount() const {
     return patterns_->size();
 }
 
+std::string Redactor::applyToEvent(const std::string& json_text) const {
+    if (json_text.find("\"event\":\"StreamMetadata\"") != std::string::npos) return json_text;
+    return apply(json_text);
+}
+
 std::string Redactor::apply(const std::string& text) const {
     std::shared_ptr<const std::vector<std::string>> patterns;
     {

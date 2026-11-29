@@ -180,6 +180,12 @@ TEST(Redactor, ReplacesSecretFormsAndUrlUserinfo) {
     EXPECT_EQ(r.apply("abc rtsp://u:other@h/"), "abc rtsp://***@h/");
     EXPECT_EQ(r.apply("p@ss:w/dp@ss:w/d"), "******");
 
+    // StreamMetadata passes untouched: its base64 extradata must survive even if
+    // a secret's characters occur in it. Other events are still redacted.
+    const std::string meta = R"({"event":"StreamMetadata","media":"video","extradata":"AAp@ss:w/dAA"})";
+    EXPECT_EQ(r.applyToEvent(meta), meta);
+    EXPECT_EQ(r.applyToEvent(R"({"type":"motion","note":"p@ss:w/d"})"), R"({"type":"motion","note":"***"})");
+
     r.setSecrets({});
     EXPECT_EQ(r.patternCount(), 0u);
     EXPECT_EQ(r.apply("p@ss:w/d"), "p@ss:w/d");

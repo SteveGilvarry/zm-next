@@ -640,6 +640,39 @@ TEST(WorkerLinkTest, StreamAuthFailedIsJsonStatusAndSnapshot) {
 
 // worker_state and stream health are replayed side by side: publishing one must
 // not hide the other from a client that connects later.
+// Capture skips copying frames nobody reads: wantsMedia is false with no media
+// subscriber (except video keyframes, cached for late joiners), true while a
+// client wants media, and false again after it subscribes to events only or leaves.
+TEST(WorkerLinkTest, WantsMediaTracksMediaSubscribers) {
+    const std::string path = temp_socket_path(967);
+    zm::WorkerLink link(/*monitor_id=*/20, path);
+    ASSERT_TRUE(link.start());
+    EXPECT_FALSE(link.wantsMedia(false));
+    EXPECT_TRUE(link.wantsMedia(true));
+
+    int fd = connect_client(path);
+    ASSERT_GE(fd, 0);
+    ASSERT_TRUE(wait_registered(fd));
+    EXPECT_TRUE(link.wantsMedia(false));  // canonical consumers get media by default
+
+    send_subscribe(fd, /*video=*/false, /*audio=*/false, /*events=*/true);
+    ASSERT_TRUE(wait_registered(fd));      // the Subscribe has been processed
+    EXPECT_FALSE(link.wantsMedia(false));
+
+    send_subscribe(fd, /*video=*/true);
+    ASSERT_TRUE(wait_registered(fd));
+    EXPECT_TRUE(link.wantsMedia(false));
+
+    ::close(fd);
+    bool cleared = false;
+    for (int i = 0; i < 100 && !cleared; ++i) {
+        cleared = !link.wantsMedia(false);
+        if (!cleared) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    EXPECT_TRUE(cleared);
+    link.stop();
+}
+
 TEST(WorkerLinkTest, WorkerStateAndHealthBothReplayedOnConnect) {
     const std::string path = temp_socket_path(966);
     zm::WorkerLink link(/*monitor_id=*/19, path);

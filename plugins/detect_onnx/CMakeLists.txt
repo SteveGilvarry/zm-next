@@ -141,6 +141,25 @@ set_target_properties(detect_onnx PROPERTIES
 
 target_compile_options(detect_onnx PRIVATE "-fvisibility=hidden")
 
+# Shared inference protocol, server and client (no CUDA or ONNX Runtime): linked
+# by decode_detect's CUDA backend, the zm-infer daemon and the unit test.
+find_package(Threads REQUIRED)
+add_library(zm_infer_remote STATIC infer_remote.cpp)
+target_include_directories(zm_infer_remote PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/core/include)
+target_link_libraries(zm_infer_remote PUBLIC zm_stream_protocol nlohmann_json::nlohmann_json Threads::Threads)
+set_target_properties(zm_infer_remote PROPERTIES
+    CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON POSITION_INDEPENDENT_CODE ON
+    CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+target_compile_options(zm_infer_remote PRIVATE -Wall -Werror)
+if(ZM_WITH_CUDA)
+    target_link_libraries(detect_onnx PRIVATE zm_infer_remote)
+endif()
+
+add_executable(test_infer_remote tests/test_infer_remote.cpp)
+target_link_libraries(test_infer_remote PRIVATE zm_infer_remote GTest::gtest_main)
+set_target_properties(test_infer_remote PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+add_test(NAME InferRemoteTest COMMAND $<TARGET_FILE:test_infer_remote>)
+
 # Unit tests for the pure pre/post-processing (no ONNX Runtime needed).
 add_executable(test_detect_postprocess tests/test_detect_postprocess.cpp)
 target_link_libraries(test_detect_postprocess PRIVATE GTest::gtest_main)

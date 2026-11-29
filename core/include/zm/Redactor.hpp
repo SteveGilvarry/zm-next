@@ -34,6 +34,12 @@ public:
     // `text` with secrets and URL userinfo replaced.
     std::string apply(const std::string& text) const;
 
+    // apply() for a plugin event's JSON, except StreamMetadata events: they carry
+    // only codec parameters, including base64 extradata (SPS/PPS) in which a
+    // secret's characters could occur by chance, and replacing them would corrupt
+    // the stream setup every live consumer (HLS, WebRTC, recording) depends on.
+    std::string applyToEvent(const std::string& json_text) const;
+
     // Number of match patterns currently registered (for tests).
     size_t patternCount() const;
 

@@ -138,6 +138,19 @@ target_include_directories(zm-core PRIVATE ${Boost_INCLUDE_DIRS} /opt/homebrew/i
 # ========================================
 # TOOLS
 # ========================================
+# zm-infer: per-GPU shared inference daemon (one CUDA context + ORT session for
+# every worker on that GPU). CUDA builds only. See plugins/detect_onnx/infer_remote.hpp.
+if(ZM_WITH_CUDA)
+    find_path(ZMI_ORT_INCLUDE onnxruntime_cxx_api.h
+        PATHS ${ONNXRUNTIME_ROOT}/include/onnxruntime ${ONNXRUNTIME_ROOT}/include REQUIRED)
+    find_library(ZMI_ORT_LIB NAMES onnxruntime PATHS ${ONNXRUNTIME_ROOT}/lib REQUIRED)
+    add_executable(zm-infer src/zm-infer.cpp plugins/detect_onnx/detect_engine.cpp)
+    target_include_directories(zm-infer PRIVATE plugins/detect_onnx ${ZMI_ORT_INCLUDE})
+    target_link_libraries(zm-infer PRIVATE zm_infer_remote ${ZMI_ORT_LIB} CUDA::cudart)
+    target_compile_features(zm-infer PRIVATE cxx_std_17)
+    target_compile_definitions(zm-infer PRIVATE ZM_NEXT_VERSION="${PROJECT_VERSION}")
+endif()
+
 # wl_dump: live worker-socket probe — connects as a canonical consumer and prints
 # every framed message (Hello / Media / Keyframe / Stats / Event / Bye).
 add_executable(wl_dump tools/wl_dump.cpp)

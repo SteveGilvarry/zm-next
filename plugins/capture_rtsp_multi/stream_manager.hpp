@@ -68,6 +68,9 @@ struct StreamState {
     uint64_t frames_captured;
     uint64_t packets_dropped;
     std::chrono::steady_clock::time_point start_time;
+    // Reused per-packet [zm_frame_hdr_t][payload] buffers (capture thread only).
+    std::vector<uint8_t> frame_buf;
+    std::vector<uint8_t> audio_frame_buf;
     
     StreamState() : fmt_ctx(nullptr), codec_ctx(nullptr), packet(nullptr), 
                    hw_device_ctx(nullptr), stream_id(0), video_stream_index(-1), audio_stream_index(-1),

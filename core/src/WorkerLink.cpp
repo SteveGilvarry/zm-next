@@ -230,6 +230,7 @@ void WorkerLink::stop() {
         for (auto& [fd, c] : clients_)
             ::close(fd);
         clients_.clear();
+        countMediaClients();
     }
     if (listen_fd_ >= 0) {
         ::close(listen_fd_);
@@ -425,6 +426,7 @@ void WorkerLink::acceptClient() {
     push(snapshot_);
     push(keyframe_);
     auto [it, _] = clients_.emplace(cfd, std::move(c));
+    countMediaClients();
     onClientWritable(it->second);
 }
 
@@ -452,6 +454,7 @@ void WorkerLink::onClientReadable(Client& c) {
                     c.want_video = j.value("video", true);
                     c.want_audio = j.value("audio", true);
                     c.want_events = j.value("events", true);
+                    countMediaClients();
                     // Replay the cached Hello(s) for the just-subscribed streams.
                     auto push = [&c](const MessagePtr& m) {
                         if (!m) return;
@@ -570,6 +573,13 @@ void WorkerLink::onClientWritable(Client& c) {
     }
 }
 
+void WorkerLink::countMediaClients() {
+    size_t n = 0;
+    for (const auto& [fd, c] : clients_)
+        if (!c.dead && (c.want_video || c.want_audio)) ++n;
+    media_clients_.store(n, std::memory_order_relaxed);
+}
+
 void WorkerLink::reapDead() {
     // Caller holds mutex_. Erase clients marked dead by an I/O failure or hangup.
     for (auto it = clients_.begin(); it != clients_.end();) {
@@ -580,11 +590,12 @@ void WorkerLink::reapDead() {
             ++it;
         }
     }
+    countMediaClients();
 }
 
 void WorkerLink::publishEventJson(const std::string& unredacted_event_json) {
     if (!running_.load()) return;
-    const std::string raw_event_json = Redactor::instance().apply(unredacted_event_json);
+    const std::string raw_event_json = Redactor::instance().applyToEvent(unredacted_event_json);
 
     json j = json::parse(raw_event_json, nullptr, /*allow_exceptions=*/false);
     const bool obj = !j.is_discarded() && j.is_object();

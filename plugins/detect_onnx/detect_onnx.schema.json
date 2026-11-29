@@ -145,6 +145,17 @@
       "minimum": 0,
       "default": 2000,
       "description": "Microseconds the shared engine waits for a batch to fill."
+    },
+    "infer_endpoint": {
+      "type": "string",
+      "description": "Unix socket of the per-GPU zm-infer daemon. When set, inference runs there and this worker loads no detection session (decode_detect with the cuda backend only; detect_onnx logs a warning and runs locally).",
+      "default": ""
+    },
+    "gpu_id": {
+      "type": "integer",
+      "description": "GPU index of the zm-infer daemon named by infer_endpoint (informational).",
+      "default": 0,
+      "minimum": 0
     }
   },
   "required": [
@@ -159,6 +170,18 @@
     "label",
     "pts_usec",
     "stream_id",
-    "type"
+    "type",
+    "ok",
+    "protocol",
+    "control_peer",
+    "model_id",
+    "error",
+    "net",
+    "clients",
+    "models",
+    "requests",
+    "errors",
+    "version",
+    "gpu"
   ]
 }

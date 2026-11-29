@@ -5,7 +5,6 @@
 #include <string>
 #include "zm_plugin.h"
 #include "zm/CaptureThread.hpp"
-#include "zm/ShmRing.hpp"
 
 #include <memory>
 
@@ -43,10 +42,6 @@ public:
     // Must be set before startAll().
     void setWorkerLink(WorkerLink* link) { link_ = link; }
 
-    // Name of the shared-memory ring segment. Must be unique per running
-    // instance (e.g. per monitor). Set before startAll().
-    void setRingName(const std::string& name) { ringName_ = name; }
-
     // Start all plugins in the pipeline
     void startAll();
     // Stop all plugins in the pipeline
@@ -66,11 +61,8 @@ private:
     };
     std::vector<void*> handles_; // legacy
     std::vector<PluginInstance> pipeline_;
-    // For main pipeline: manage ring and capture thread
-    std::unique_ptr<class ShmRing> ring_;
     std::unique_ptr<class CaptureThread> captureThread_;
     WorkerLink* link_ = nullptr;  // not owned
-    std::string ringName_ = "zm_shmring";
     // One StageRunner (thread + bounded drop-queue) per non-input plugin. Used as
     // the host_ctx for each plugin so host->on_frame routes to that stage's
     // children's queues, decoupling stages so a slow one can't stall the rest.

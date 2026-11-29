@@ -107,6 +107,13 @@ public:
     void sendMedia(uint32_t stream, bool keyframe, int64_t pts_us,
                    std::shared_ptr<const std::vector<uint8_t>> payload);
 
+    // Whether sendMedia would use a frame: true for a video keyframe (it is cached
+    // for late joiners) or while any connected client subscribes to media. Lets
+    // the capture path skip copying frames nobody reads. Lock-free.
+    bool wantsMedia(bool video_keyframe) const {
+        return video_keyframe || media_clients_.load(std::memory_order_relaxed) > 0;
+    }
+
 private:
     // One serialized message shared across all consumer queues. `prefix` holds
     // the 24-byte canonical header plus any TLV/blob body (built once); `payload`
@@ -142,7 +149,8 @@ private:
     void onClientReadable(Client& c);
     void onClientWritable(Client& c);
     void enqueue(const MessagePtr& msg, bool video, bool audio, bool events);
-    void reapDead();             // close + erase clients marked dead (mutex held)
+    void reapDead();
+    void countMediaClients();  // caller holds mutex_; refreshes media_clients_             // close + erase clients marked dead (mutex held)
     // Build a control message (Hello/Event/Stats/Bye/Response): prefix = 24-byte
     // canonical header + `body`, no media payload, never dropped.
     MessagePtr makeControl(uint8_t type, uint8_t stream, uint8_t flags,
@@ -160,6 +168,7 @@ private:
     int listen_fd_{-1};
     std::thread thread_;
     std::atomic<bool> running_{false};
+    std::atomic<size_t> media_clients_{0};  // clients with want_video or want_audio; see countMediaClients()
 
     std::mutex mutex_;
     std::unordered_map<int, Client> clients_;

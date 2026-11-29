@@ -104,6 +104,17 @@
     "codec": {
       "type": "string",
       "description": "Codec override passed to the inner decoder."
+    },
+    "infer_endpoint": {
+      "type": "string",
+      "description": "Unix socket of the per-GPU zm-infer daemon. When set, inference runs there and this worker loads no detection session; while the daemon is unreachable detections are dropped and worker_degraded is published. Injected by zm-api, not stored in a graph.",
+      "default": ""
+    },
+    "gpu_id": {
+      "type": "integer",
+      "description": "GPU index of the zm-infer daemon named by infer_endpoint (informational).",
+      "default": 0,
+      "minimum": 0
     }
   },
   "required": [

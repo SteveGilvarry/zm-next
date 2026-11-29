@@ -25,7 +25,6 @@ add_library(zmcore STATIC
     src/PluginManager.cpp
     src/host_api.cpp
     src/EventBus.cpp
-    src/ShmRing.cpp
     src/PipelineLoader.cpp
     src/CaptureThread.cpp
     src/StageRunner.cpp
@@ -48,16 +47,10 @@ target_link_libraries(zmcore PRIVATE Threads::Threads nlohmann_json::nlohmann_js
 # Canonical stream socket protocol — PUBLIC so consumers of zmcore (WorkerLink
 # users) can use the wire types.
 target_link_libraries(zmcore PUBLIC zm_stream_protocol)
-# PUBLIC: ShmRing.hpp exposes Boost.Interprocess, so consumers (tests, plugins)
-# need the Boost include too.
+# PUBLIC: plugins built against zmcore (zones, motion) pick up the Boost include here.
 target_include_directories(zmcore PUBLIC ${Boost_INCLUDE_DIRS})
 
-# Unit tests for ShmRing
 enable_testing()
-add_executable(test_shmring tests/test_shmring.cpp)
-target_link_libraries(test_shmring PRIVATE zmcore GTest::gtest_main Threads::Threads)
-target_include_directories(test_shmring PRIVATE ${Boost_INCLUDE_DIRS})
-add_test(NAME ShmRingTest COMMAND $<TARGET_FILE:test_shmring>)
   
 # Unit tests for EventBus
 add_executable(test_eventbus tests/test_eventbus.cpp)

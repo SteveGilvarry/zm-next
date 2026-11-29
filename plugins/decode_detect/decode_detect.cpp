@@ -43,6 +43,7 @@ struct Ctx {
     std::unique_ptr<zm::hw::HwBackend> be;
     std::string model; int net = 640; float conf = 0.25f;
     bool roiMotion = false;
+    int gpuId = 0;
     std::vector<int> classes, streamFilter;
     // Gate accounting, logged every kStatsEvery frames and on stop: how many
     // decoded surfaces arrived, how many the motion gate dropped, how many
@@ -122,7 +123,7 @@ void fwd_pub(void* hc, const char* j) { Ctx* c = (Ctx*)hc; if (c->host && c->hos
 int start(zm_plugin_t* plugin, zm_host_api_t* host, void* host_ctx, const char* json_cfg) {
     auto* c = new Ctx(); c->host = host; c->hostCtx = host_ctx;
     zm_plugin_set_log_context(host, host_ctx);
-    std::string hw = "auto", decPath, codec;
+    std::string hw = "auto", decPath, codec, inferEndpoint;
     zm::hw::MotionParams mp;
 #if defined(__APPLE__)
     decPath = "plugins/decode_ffmpeg/decode_ffmpeg.dylib";
@@ -146,6 +147,11 @@ int start(zm_plugin_t* plugin, zm_host_api_t* host, void* host_ctx, const char* 
         if (j.contains("class_filter") && j["class_filter"].is_array()) c->classes = j["class_filter"].get<std::vector<int>>();
         if (j.contains("stream_filter") && j["stream_filter"].is_array()) c->streamFilter = j["stream_filter"].get<std::vector<int>>();
         hw = j.value("hw", hw); decPath = j.value("decode_path", decPath); codec = j.value("codec", std::string());
+        // Shared inference (zm-api injects these): run detection in the per-GPU
+        // zm-infer daemon at this socket. gpu_id names that daemon's GPU; this
+        // worker's own GPU is whichever the process sees (CUDA_VISIBLE_DEVICES).
+        inferEndpoint = j.value("infer_endpoint", std::string());
+        c->gpuId = j.value("gpu_id", 0);
     } catch (const std::exception& e) { ZM_LOG_ERROR("decode_detect: config parse failed: %s", e.what()); }
 
     // Resolve "auto" to the platform's preferred backend, trying in order until one
@@ -163,6 +169,17 @@ int start(zm_plugin_t* plugin, zm_host_api_t* host, void* host_ctx, const char* 
     std::string chosen;
     for (const auto& k : order) { c->be = zm::hw::make_backend(k); if (c->be) { chosen = k; break; } }
     if (!c->be) { ZM_LOG_ERROR("decode_detect: no backend for hw='%s' (pass-through)", hw.c_str()); plugin->instance = c; return 0; }
+    if (!inferEndpoint.empty()) {
+        if (c->be->set_option("infer_endpoint", inferEndpoint)) {
+            c->be->set_event_sink([c](const std::string& ev) {
+                if (c->host && c->host->publish_evt) c->host->publish_evt(c->hostCtx, ev.c_str());
+            });
+            ZM_LOG_INFO("decode_detect: inference via zm-infer at %s (gpu %d); no local session",
+                        inferEndpoint.c_str(), c->gpuId);
+        } else {
+            ZM_LOG_WARN("decode_detect: the %s backend has no remote inference; using a local session", chosen.c_str());
+        }
+    }
     if (!c->be->load_model(c->model, c->net)) ZM_LOG_ERROR("decode_detect: load_model('%s') failed", c->model.c_str());
     c->be->set_motion_params(mp);
 

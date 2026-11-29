@@ -80,8 +80,10 @@ coexisting with the AMD driver stack in one address space.
 
 **Implication:** a production mixed-GPU pipeline must use **process isolation** —
 an iGPU process (decode + motion + preprocess) handing CHW tensors over shared
-memory to a separate NVIDIA process (YOLO). zm-next's `ShmRing` already provides
-the cross-process transport. In-process mixing is not viable.
+memory to a separate NVIDIA process (YOLO). In-process mixing is not viable.
+(zm-next's `ShmRing`, once suggested as that transport, was removed on 2026-09-15;
+it only ever carried frames within one worker. zm-api's shared inference daemon is
+the cross-process design now.)
 
 ---
 

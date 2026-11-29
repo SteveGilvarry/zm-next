@@ -38,7 +38,8 @@ public:
     std::vector<Box> infer(const float* d_chw, const Letterbox& lb, float conf,
                            const std::vector<int>& allow);
 
-    // Process-wide singleton per model path (shared across all threads/plugins).
+    // Process-wide singleton per (model path, net), shared across all threads/plugins.
+    // maxBatch/maxWaitUs apply when the engine is first created.
     static InferenceEngine& get(const std::string& model, int net,
                                 int maxBatch = 8, int maxWaitUs = 2000);
 

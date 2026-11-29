@@ -58,6 +58,9 @@ void InferenceEngine::loop() {
         }
         const int N = static_cast<int>(batch.size());
         if (N == 0) continue;
+        // A failed Run (ORT or CUDA) must reach every caller in the batch as an
+        // exception, not take the process down from this thread.
+        try {
 
         // Assemble a contiguous [N,3,net,net] batch from each request's tensor.
         for (int i = 0; i < N; ++i)
@@ -86,6 +89,11 @@ void InferenceEngine::loop() {
                                         batch[i]->lb, batch[i]->conf, *batch[i]->allow);
             batch[i]->prom.set_value(std::move(boxes));
         }
+        } catch (...) {
+            for (auto* r : batch) {
+                try { r->prom.set_exception(std::current_exception()); } catch (...) {}  // already satisfied
+            }
+        }
     }
 }
 
@@ -96,7 +104,7 @@ InferenceEngine& InferenceEngine::get(const std::string& model, int net, int max
     static std::mutex mm;
     static auto* reg = new std::map<std::string, InferenceEngine*>();
     std::lock_guard<std::mutex> lk(mm);
-    auto& e = (*reg)[model];
+    auto& e = (*reg)[model + "@" + std::to_string(net)];  // one session per (model, input size)
     if (!e) e = new InferenceEngine(model, net, maxBatch, maxWaitUs);
     return *e;
 }

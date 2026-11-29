@@ -161,6 +161,12 @@ static int detect_onnx_start(zm_plugin_t* plugin, zm_host_api_t* host, void* hos
             ctx->sharedEngine = j.value("shared_engine", false);
             ctx->sharedMaxBatch = j.value("shared_max_batch", 8);
             ctx->sharedMaxWaitUs = j.value("shared_max_wait_us", 2000);
+            // zm-api injects these for shared inference. Only decode_detect's CUDA
+            // backend speaks to the zm-infer daemon so far; say so rather than
+            // silently running a local session.
+            if (!j.value("infer_endpoint", std::string()).empty())
+                ZM_LOG_WARN("detect_onnx: infer_endpoint (gpu_id %d) is not supported here yet; using a local session",
+                            j.value("gpu_id", 0));
         } catch (const std::exception& e) {
             ZM_LOG_ERROR("detect_onnx: failed to parse config: %s", e.what());
         }

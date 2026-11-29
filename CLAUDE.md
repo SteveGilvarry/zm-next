@@ -34,10 +34,10 @@ mkdir -p build && cd build
 cmake -DCMAKE_BUILD_TYPE=Debug ..
 make -j$(sysctl -n hw.ncpu)
 ctest --output-on-failure          # all tests
-ctest -R ShmRingTest --output-on-failure   # single test by name
+ctest -R EventBusTest --output-on-failure  # single test by name
 ```
 
-Core test names (registered via `add_test`): `ShmRingTest`, `EventBusTest`, `PluginManagerTest`,
+Core test names (registered via `add_test`): `EventBusTest`, `PluginManagerTest`,
 `PipelineLoaderTest`, `MonitorTest`. Plugins register their own gtest executables under their `tests/`
 subdirs. Tests use GoogleTest, fetched automatically via CMake `FetchContent`.
 
@@ -86,12 +86,12 @@ Plugin logging/event helpers (`zm_plugin_log_info`, `ZM_LOG_*` C++ macros, `zm_p
   explicit `path`), the `.so`/`.dylib` is resolved as `plugins/<kind>/<kind><ext>` next to the
   executable (`zm::plugins_dir()` in `core/src/platform.cpp`), or relative to the working directory
   if there's no `plugins/` beside the binary.
-- **PluginManager** — `dlopen`s each plugin, calls `zm_plugin_init`, owns the `ShmRing` and
-  `CaptureThread`, and drives `startAll()` / `stopAll()`.
-- **CaptureThread** — runs the input plugin, pushes captured frames into a `ShmRing`, and fans them out
-  to output plugins.
-- **ShmRing** — lock-free shared-memory ring buffer (Boost.Interprocess, named `zm_shmring`) for
-  cross-process/thread frame transport.
+- **PluginManager** — `dlopen`s each plugin, calls `zm_plugin_init`, owns the `CaptureThread` and one
+  `StageRunner` per other plugin, and drives `startAll()` / `stopAll()`.
+- **CaptureThread** — runs the input plugin and hands each captured frame straight from the plugin's
+  callback to the worker link (skipped when no client wants media, except keyframes) and to the input's
+  child stages. Nothing is buffered there; the shared-memory ring it used was removed 2026-09-15.
+- **StageRunner** — one thread and a bounded drop-oldest queue per stage, with recycled frame buffers.
 - **EventBus** — thread-safe in-process singleton pub/sub (`EventBus::instance()`) for metadata events.
 - **WorkerLink** (`core/src/WorkerLink.cpp`) — the per-monitor Unix-socket server speaking the canonical
   stream-socket protocol (`core/src/stream_socket_protocol.cpp`): media + EVENT push, optional control.

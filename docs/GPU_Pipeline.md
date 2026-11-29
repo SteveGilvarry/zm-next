@@ -111,5 +111,4 @@ not pixel bytes. `decode_ffmpeg` emits it only with `gpu_output: true` and `hwac
 `videotoolbox`; the `AVFrame` is unref'd when that `on_frame` returns, so only a consumer that
 acquires it inside the call (`decode_detect`'s `on_decoded` → `HwBackend::acquire`) may use it.
 `StageRunner` queues copy the descriptor bytes, not the surface, so a descriptor must never cross a
-stage boundary. GPU surface handles are process-local and cannot cross the `ShmRing`; the ring stays
-the CPU transport.
+stage boundary. GPU surface handles are process-local, so they can't leave the worker either.
