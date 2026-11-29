@@ -23,7 +23,8 @@
 // header.sequence carries the request number; a Result echoes its Submit's.
 //
 // Only peers whose uid is allowed (the daemon's own euid, plus --allow-uid) may
-// register or submit. Others get a hello with control_peer:false and are closed.
+// register or submit. Others get a hello with control_peer:false and are closed;
+// so does any peer past max_clients, with an "error" saying why.
 //
 // Failure policy (client): never block the video path. A request has a deadline;
 // when the daemon is down or late the client drops that detection, reports
@@ -92,6 +93,11 @@ public:
         std::string version;                 // reported in the hello
         int gpu = 0;
         std::function<void(const std::string&)> on_infer_error;  // e.g. exit on a sticky CUDA error
+        // The daemon is the detection single point of failure for every camera on
+        // its GPU, so nothing a peer does may pin it:
+        uint32_t max_clients = 64;      // allowed peers at once; more get a refusing hello
+        int register_timeout_ms = 5000; // a peer that hasn't registered by then is dropped
+        size_t max_models = 8;          // distinct (model, net) pairs, each a session on the GPU
     };
 
     InferServer(Config cfg, LoadFn load, InferFn infer);
@@ -105,15 +111,22 @@ public:
     uint64_t requests() const { return requests_.load(); }
     uint64_t errors() const { return errors_.load(); }
     int clients() const { return clients_.load(); }
+    // Engine calls running now, and engine calls that have returned (with boxes
+    // or an error). Work in flight with no completion for long is a wedged GPU,
+    // which no request timeout can see from inside the daemon (zm-infer's watchdog).
+    uint32_t inflight() const { return inflight_.load(); }
+    uint64_t completed() const { return completed_.load(); }
 
 private:
     void acceptLoop();
     void serve(int fd);
+    void serveSession(int fd);  // an admitted peer: register, submit, ping
 
     Config cfg_;
     LoadFn load_;
     InferFn infer_;
     int listen_fd_ = -1;
+    int lock_fd_ = -1;  // flock on <socket>.lock: one daemon per socket
     std::atomic<bool> running_{false};
     std::thread accept_thread_;
     std::mutex threads_mu_;
@@ -121,6 +134,8 @@ private:
     std::vector<int> client_fds_;
     std::atomic<uint64_t> requests_{0}, errors_{0};
     std::atomic<int> clients_{0};
+    std::atomic<uint32_t> inflight_{0};
+    std::atomic<uint64_t> completed_{0};
     std::mutex models_mu_;
     std::vector<std::pair<std::string, int>> models_;  // index = model_id
 };

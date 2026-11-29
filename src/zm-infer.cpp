@@ -6,9 +6,10 @@
 //   zm-infer --gpu <n> --socket <path>
 // with CUDA_VISIBLE_DEVICES set to that GPU.
 //
-// Exit codes match zm-core: 0 stopped, 64 usage, 69 socket unusable, 70 internal
-// (including an inference failure: CUDA errors are sticky, so the daemon exits
-// for a clean restart and workers drop detections until it is back).
+// Exit codes match zm-core: 0 stopped, 64 usage, 69 socket unusable (or another
+// zm-infer already serves it), 70 internal (including an inference failure: CUDA
+// errors are sticky, so the daemon exits for a clean restart and workers drop
+// detections until it is back, and the watchdog below).
 
 #include "infer_remote.hpp"
 #include "detect_engine.hpp"
@@ -42,7 +43,9 @@ void usage(const char* prog) {
     std::cout << "Usage: " << prog << " --gpu <n> --socket <path> [options]\n"
                  "  --allow-uid <uid>    Also serve this uid (repeatable). Default: this process's uid only.\n"
                  "  --max-batch <n>      Tensors per batched run (default 8).\n"
-                 "  --max-wait-us <n>    Wait this long for a batch to fill (default 0: run what is queued).\n";
+                 "  --max-wait-us <n>    Wait this long for a batch to fill (default 0: run what is queued).\n"
+                 "  --watchdog-sec <n>   Exit when inference has been in flight this long with nothing\n"
+                 "                       finishing (default 20; 0 turns it off).\n";
 }
 
 // One device staging buffer per serving thread and input size.
@@ -61,7 +64,7 @@ float* staging(int net) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    int gpu = -1, maxBatch = 8, maxWaitUs = 0;
+    int gpu = -1, maxBatch = 8, maxWaitUs = 0, watchdogSec = 20;
     std::string socketPath;
     std::vector<uint32_t> uids;
     for (int i = 1; i < argc; ++i) {
@@ -72,6 +75,7 @@ int main(int argc, char** argv) {
         else if (a == "--allow-uid" && has && numeric(argv[i + 1])) uids.push_back(static_cast<uint32_t>(std::stoul(argv[++i])));
         else if (a == "--max-batch" && has && numeric(argv[i + 1])) maxBatch = std::max(1, std::atoi(argv[++i]));
         else if (a == "--max-wait-us" && has && numeric(argv[i + 1])) maxWaitUs = std::atoi(argv[++i]);
+        else if (a == "--watchdog-sec" && has && numeric(argv[i + 1])) watchdogSec = std::atoi(argv[++i]);
         else if (a == "-h" || a == "--help") { usage(argv[0]); return 0; }
         else { std::cerr << "unknown or incomplete argument '" << a << "'\n"; usage(argv[0]); return 64; }
     }
@@ -126,10 +130,30 @@ int main(int argc, char** argv) {
     std::cout << "[zm-infer] gpu " << gpu << " serving " << socketPath << " (max_batch " << maxBatch
               << ", max_wait_us " << maxWaitUs << ")" << std::endl;
 
+    // Watchdog for the gray hang: a Run wedged on the GPU or driver neither
+    // returns nor throws. Workers time out and drop detections, but nothing in
+    // the daemon notices, and zm-api skips its CPU-time hang check for zm-infer
+    // (it sleeps on GPU waits). So: work in flight with no engine call finishing
+    // for watchdogSec means exit, and zm-api restarts the daemon with a fresh
+    // context. Armed after the first completion, because the first Run of a
+    // model also builds its kernels and may legitimately take a long time.
+    const int stallLimit = watchdogSec * 5;  // 200 ms ticks
+    uint64_t lastDone = 0;
+    int stalled = 0;
+
     uint64_t lastReq = 0;
     int ticks = 0;
     while (!g_stop.load() && !g_failed.load()) {
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        const uint64_t done = server.completed();
+        if (server.inflight() == 0 || done != lastDone) {
+            stalled = 0;
+            lastDone = done;
+        } else if (stallLimit > 0 && done > 0 && ++stalled >= stallLimit) {
+            std::cerr << "[zm-infer] watchdog: " << server.inflight() << " inference call(s) in flight for "
+                      << watchdogSec << " s with none finishing; exiting for a restart" << std::endl;
+            std::_Exit(70);
+        }
         if (++ticks % 300 == 0 && server.requests() != lastReq) {  // once a minute, when busy
             lastReq = server.requests();
             std::cout << "[zm-infer] clients=" << server.clients() << " requests=" << lastReq

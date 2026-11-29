@@ -3,9 +3,13 @@
 #include <gtest/gtest.h>
 
 #include <atomic>
+#include <cstdio>
 #include <chrono>
 #include <stdexcept>
 #include <thread>
+#include <poll.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <unistd.h>
 
 using namespace zm::infer;
@@ -215,4 +219,186 @@ TEST(InferRemote, OtherUidsAndBadModelsAreRefused) {
     EXPECT_FALSE(cli2.infer(chw.data(), lb_for(32), 0.5f, {}).has_value());
     EXPECT_NE(why.find("no such model"), std::string::npos) << why;
     srv2.stop();
+}
+
+// ---------------------------------------------------------------------------
+// Daemon hardening: one daemon per socket, bounded sessions, no idle squatters,
+// checked model paths, and a server that survives a throwing callback.
+// ---------------------------------------------------------------------------
+namespace {
+
+int raw_connect(const std::string& path) {
+    const int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    sockaddr_un a{};
+    a.sun_family = AF_UNIX;
+    std::snprintf(a.sun_path, sizeof(a.sun_path), "%s", path.c_str());
+    if (::connect(fd, reinterpret_cast<sockaddr*>(&a), sizeof(a)) != 0) { ::close(fd); return -1; }
+    return fd;
+}
+
+// Read until the peer closes or `ms` pass; true when it closed.
+bool closed_within(int fd, int ms) {
+    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+    uint8_t b[256];
+    while (std::chrono::steady_clock::now() < end) {
+        pollfd p{fd, POLLIN, 0};
+        if (::poll(&p, 1, 20) > 0) {
+            const ssize_t n = ::recv(fd, b, sizeof(b), 0);
+            if (n <= 0) return true;
+        }
+    }
+    return false;
+}
+
+InferServer::Config server_cfg(const std::string& path) {
+    InferServer::Config c;
+    c.socket_path = path;
+    c.version = "test";
+    return c;
+}
+
+}  // namespace
+
+TEST(InferRemote, SecondDaemonOnTheSameSocketIsRefused) {
+    const std::string path = sock_path("lock");
+    InferServer a(server_cfg(path), accept_models(), echo_infer());
+    std::string err;
+    ASSERT_TRUE(a.start(err)) << err;
+
+    InferServer b(server_cfg(path), accept_models(), echo_infer());
+    EXPECT_FALSE(b.start(err)) << "a second daemon must not unlink and rebind a live socket";
+    EXPECT_NE(err.find("lock"), std::string::npos) << err;
+
+    RemoteInferClient cli(client_cfg(path));
+    std::vector<float> chw(3 * 32 * 32, 0.f);
+    EXPECT_TRUE(cli.infer(chw.data(), lb_for(32), 0.5f, {}).has_value()) << "the first daemon still serves";
+    a.stop();
+
+    InferServer c(server_cfg(path), accept_models(), echo_infer());
+    EXPECT_TRUE(c.start(err)) << "the lock goes with the daemon that held it: " << err;
+    c.stop();
+}
+
+TEST(InferRemote, PeerThatNeverRegistersIsDropped) {
+    const std::string path = sock_path("idle");
+    auto cfg = server_cfg(path);
+    cfg.register_timeout_ms = 150;
+    InferServer srv(cfg, accept_models(), echo_infer());
+    std::string err;
+    ASSERT_TRUE(srv.start(err)) << err;
+    const int fd = raw_connect(path);
+    ASSERT_GE(fd, 0);
+    EXPECT_TRUE(closed_within(fd, 2000)) << "a connect-and-sit peer must not hold a session";
+    ::close(fd);
+
+    // A registered client may then sit idle (detection is motion-gated).
+    RemoteInferClient cli(client_cfg(path));
+    std::vector<float> chw(3 * 32 * 32, 0.f);
+    ASSERT_TRUE(cli.infer(chw.data(), lb_for(32), 0.5f, {}).has_value());
+    std::this_thread::sleep_for(std::chrono::milliseconds(400));
+    EXPECT_TRUE(cli.infer(chw.data(), lb_for(32), 0.5f, {}).has_value());
+    srv.stop();
+}
+
+TEST(InferRemote, SessionsPastTheCapAreRefused) {
+    const std::string path = sock_path("cap");
+    auto cfg = server_cfg(path);
+    cfg.max_clients = 2;
+    InferServer srv(cfg, accept_models(), echo_infer());
+    std::string err;
+    ASSERT_TRUE(srv.start(err)) << err;
+    std::vector<float> chw(3 * 32 * 32, 0.f);
+    RemoteInferClient a(client_cfg(path)), b(client_cfg(path));
+    ASSERT_TRUE(a.infer(chw.data(), lb_for(32), 0.5f, {}).has_value());
+    ASSERT_TRUE(b.infer(chw.data(), lb_for(32), 0.5f, {}).has_value());
+
+    std::string why;
+    auto c3 = client_cfg(path);
+    c3.on_state = [&](bool, const std::string& w) { why = w; };
+    RemoteInferClient c(c3);
+    EXPECT_FALSE(c.infer(chw.data(), lb_for(32), 0.5f, {}).has_value());
+    EXPECT_NE(why.find("limit"), std::string::npos) << why;
+    EXPECT_EQ(srv.clients(), 2);
+    srv.stop();
+}
+
+TEST(InferRemote, UnsafeModelPathsAndTooManyModelsAreRejected) {
+    const std::string path = sock_path("paths");
+    std::atomic<int> loads{0};
+    auto cfg = server_cfg(path);
+    cfg.max_models = 2;
+    InferServer srv(cfg, accept_models(&loads), echo_infer());
+    std::string err;
+    ASSERT_TRUE(srv.start(err)) << err;
+    std::vector<float> chw(3 * 32 * 32, 0.f);
+    auto try_model = [&](const std::string& model, std::string* why) {
+        auto c = client_cfg(path);
+        c.model_path = model;
+        c.on_state = [why](bool, const std::string& w) { if (why) *why = w; };
+        RemoteInferClient cli(c);
+        return cli.infer(chw.data(), lb_for(32), 0.5f, {}).has_value();
+    };
+    std::string why;
+    EXPECT_FALSE(try_model("models/yolo.onnx", &why));
+    EXPECT_NE(why.find("absolute"), std::string::npos) << why;
+    EXPECT_FALSE(try_model("/models/../etc/passwd", &why));
+    EXPECT_FALSE(try_model(std::string("/models/a\0b.onnx", 16), &why));
+    EXPECT_EQ(loads.load(), 0) << "rejected paths must not reach the loader";
+
+    EXPECT_TRUE(try_model("/models/a.onnx", nullptr));
+    EXPECT_TRUE(try_model("/models/b.onnx", nullptr));
+    EXPECT_TRUE(try_model("/models/a.onnx", nullptr)) << "a known model doesn't count again";
+    EXPECT_FALSE(try_model("/models/c.onnx", &why));
+    EXPECT_NE(why.find("models"), std::string::npos) << why;
+    EXPECT_EQ(loads.load(), 3);
+    srv.stop();
+}
+
+TEST(InferRemote, ThrowingLoaderDoesNotTakeTheServerDown) {
+    const std::string path = sock_path("throw");
+    InferServer srv(server_cfg(path),
+                    [](const std::string& model, int, std::string&) -> bool {
+                        if (model == "/models/boom.onnx") throw std::bad_alloc();
+                        return true;
+                    },
+                    echo_infer());
+    std::string err;
+    ASSERT_TRUE(srv.start(err)) << err;
+    std::vector<float> chw(3 * 32 * 32, 0.f);
+    auto bad = client_cfg(path);
+    bad.model_path = "/models/boom.onnx";
+    RemoteInferClient b(bad);
+    EXPECT_FALSE(b.infer(chw.data(), lb_for(32), 0.5f, {}).has_value());
+    RemoteInferClient ok(client_cfg(path));
+    EXPECT_TRUE(ok.infer(chw.data(), lb_for(32), 0.5f, {}).has_value());
+    for (int i = 0; i < 100 && srv.clients() != 1; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    EXPECT_EQ(srv.clients(), 1) << "the failed session was counted out";
+    srv.stop();
+}
+
+TEST(InferRemote, InflightAndCompletedTrackTheEngine) {
+    const std::string path = sock_path("inflight");
+    std::atomic<bool> hold{true};
+    InferServer srv(server_cfg(path), accept_models(),
+                    [&](const std::string&, int, const float*, const Letterbox&, float, const std::vector<int>&) {
+                        while (hold.load()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                        return std::vector<Box>{};
+                    });
+    std::string err;
+    ASSERT_TRUE(srv.start(err)) << err;
+    auto cfg = client_cfg(path);
+    cfg.timeout_ms = 2000;
+    std::thread t([&] {
+        RemoteInferClient cli(cfg);
+        std::vector<float> chw(3 * 32 * 32, 0.f);
+        cli.infer(chw.data(), lb_for(32), 0.5f, {});
+    });
+    for (int i = 0; i < 200 && srv.inflight() == 0; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    EXPECT_EQ(srv.inflight(), 1u) << "a wedged engine call stays visible to the watchdog";
+    EXPECT_EQ(srv.completed(), 0u);
+    hold.store(false);
+    t.join();
+    EXPECT_EQ(srv.inflight(), 0u);
+    EXPECT_EQ(srv.completed(), 1u);
+    srv.stop();
 }
