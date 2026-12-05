@@ -107,9 +107,18 @@ public:
 
         if (!gpuDiff_) gpuDiff_ = zm::detect::gpudiff_state_create();
         auto m = zm::detect::cuda_motion_bbox_gpudiff(s.plane_ptr[0], s.linesize[0], s.width, s.height,
-                                                      gpuDiff_, ds_, thr_, minCells_);
+                                                      gpuDiff_, ds_, thr_, minCells_, 0, stats_.hist);
+        stats_.cells = (s.width / ds_) * (s.height / ds_);
+        stats_.changed = m.changed;
+        haveStats_ = true;
         if (!m.active) return {};
         return { Region{m.x, m.y, m.w, m.h} };
+    }
+
+    bool motion_stats(MotionStats& out) const override {
+        if (!haveStats_) return false;
+        out = stats_;
+        return true;
     }
 
     DeviceTensor preprocess(const Surface& s, Region crop) override {
@@ -163,6 +172,8 @@ private:
     std::vector<uint8_t> prevGrid_;            // per-instance motion state (regions opt-in path)
     zm::detect::GpuDiffState* gpuDiff_ = nullptr;  // device-resident prev grid (default gpudiff path), lazily created
     int ds_ = 8, thr_ = 25, minCells_ = 0, maxRegions_ = 8;
+    MotionStats stats_;                        // last gpudiff call
+    bool haveStats_ = false;
 };
 
 }  // namespace

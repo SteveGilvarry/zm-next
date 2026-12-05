@@ -17,11 +17,15 @@
 #include "zm_plugin.h"
 #include "hw_backend.hpp"
 #include "zone_filter.hpp"
+#include "gate_tuner.hpp"
 #include "zm/platform.hpp"
 #include <nlohmann/json.hpp>
 
 #include <dlfcn.h>
 #include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <string>
 #include <vector>
@@ -59,6 +63,12 @@ struct Ctx {
     // zoneGated counts frames whose motion was all outside the zones, zoneDets
     // the detections dropped for the same reason.
     uint64_t framesIn = 0, framesGated = 0, infers = 0, dets = 0, zoneGated = 0, zoneDets = 0;
+    // Self-tuning (gate_tuner.hpp). baseCells is the gate's min_cells before the
+    // tuner's scale: the configured value, or the backend default once the
+    // frame size is known.
+    zm::gate::Tuner tuner;
+    int cfgCells = 0, cfgDownsample = 0, baseCells = 0;
+    FILE* gateDump = nullptr;   // ZM_GATE_DUMP: per-frame gate histogram and detections, for tuning work
 };
 constexpr uint64_t kStatsEvery = 250;
 
@@ -72,10 +82,11 @@ const char* className(const Ctx* c, int id) {
 
 void logStats(Ctx* c, const char* when) {
     ZM_LOG_INFO("decode_detect stats (%s): frames=%llu gated=%llu infers=%llu detections=%llu "
-                "zone_gated=%llu zone_dropped=%llu",
+                "zone_gated=%llu zone_dropped=%llu held=%llu probes=%llu gate_scale=%.2f",
                 when, (unsigned long long)c->framesIn, (unsigned long long)c->framesGated,
                 (unsigned long long)c->infers, (unsigned long long)c->dets,
-                (unsigned long long)c->zoneGated, (unsigned long long)c->zoneDets);
+                (unsigned long long)c->zoneGated, (unsigned long long)c->zoneDets,
+                c->tuner.held(), c->tuner.probes(), c->tuner.scale());
 }
 
 bool streamAllowed(Ctx* c, uint32_t sid) {
@@ -118,6 +129,36 @@ void publishMotion(Ctx* c, const zm_frame_hdr_t* hdr, const std::vector<zm::hw::
     c->host->publish_evt(c->hostCtx, ev.dump().c_str());
 }
 
+// One JSON line per frame: pts, the gate's |diff| histogram and every detection
+// as [class, confidence, x, y, w, h].
+void dumpGate(Ctx* c, const zm_frame_hdr_t* hdr, const std::vector<zm::hw::Detection>& dets) {
+    zm::hw::MotionStats st;
+    if (!c->be->motion_stats(st)) return;
+    json d = json::array();
+    for (const auto& b : dets)
+        d.push_back({b.class_id, std::lround(b.confidence * 100), std::lround(b.x), std::lround(b.y),
+                     std::lround(b.w), std::lround(b.h)});
+    json line = {{"pts", hdr->pts_usec}, {"cells", st.cells}, {"changed", st.changed},
+                 {"hist", std::vector<unsigned int>(st.hist, st.hist + zm::hw::MotionStats::kBins)},
+                 {"dets", std::move(d)}};
+    std::fprintf(c->gateDump, "%s\n", line.dump().c_str());
+}
+
+std::vector<zm::gate::Box> tunerBoxes(const std::vector<zm::hw::Detection>& dets) {
+    std::vector<zm::gate::Box> out;
+    out.reserve(dets.size());
+    for (const auto& d : dets) out.push_back({d.class_id, d.confidence, d.x, d.y, d.w, d.h});
+    return out;
+}
+
+// The tuner changed its scale: give the gate its new changed-cell count.
+void applyGateScale(Ctx* c, double scale) {
+    zm::hw::MotionParams p;
+    p.min_cells = std::max(1, static_cast<int>(std::lround(c->baseCells * scale)));
+    c->be->set_motion_params(p);
+    ZM_LOG_INFO("decode_detect: gate self-tune: min_cells %d (x%.2f)", p.min_cells, scale);
+}
+
 // Called by the internal decoder for each decoded surface — SYNCHRONOUS, same
 // thread as on_frame(), so the GPU surface is valid for the whole detect.
 void on_decoded(void* vc, const void* buf, size_t size) {
@@ -135,26 +176,43 @@ void on_decoded(void* vc, const void* buf, size_t size) {
     c->framesIn++;
     const bool zoned = !c->zones.empty();
     if (zoned) c->zones.resolve(s.width, s.height);
+    const double now = static_cast<double>(hdr->pts_usec) / 1e6;
+    bool fired = false, probed = false;
     if (c->roiMotion) {
+        if (c->baseCells == 0) {
+            const int ds = c->cfgDownsample > 0 ? c->cfgDownsample : 8;
+            c->baseCells = c->cfgCells > 0 ? c->cfgCells : std::max(8, (s.width / ds) * (s.height / ds) / 400);
+        }
         auto regions = be.motion(s);
+        if (!c->tuner.accept(!regions.empty())) regions.clear();
         if (regions.empty()) c->framesGated++;
         else if (zoned) {
             regions = c->zones.filter_motion(regions);
             if (regions.empty()) c->zoneGated++;
         }
         if (c->motionEvents && !regions.empty()) publishMotion(c, hdr, regions);
+        fired = !regions.empty();
         for (const auto& r : regions) {
             auto t = be.preprocess(s, r);
             auto d = be.infer(t, c->conf, c->classes);
             c->infers++;
             dets.insert(dets.end(), d.begin(), d.end());
         }
+        if (!fired && c->tuner.probe_due(now)) {
+            // The gate is quiet: look at the whole frame for what it may have missed.
+            auto t = be.preprocess(s);
+            dets = be.infer(t, c->conf, c->classes);
+            c->infers++;
+            probed = true;
+        }
     } else {
+        if (c->gateDump) be.motion(s);   // statistics only; every frame is still inferred
         auto t = be.preprocess(s);
         dets = be.infer(t, c->conf, c->classes);
         c->infers++;
     }
     be.release(s);
+    if (c->gateDump) dumpGate(c, hdr, dets);
     if (zoned) {
         // A region or a full frame can hold objects outside the zones.
         const size_t before = dets.size();
@@ -162,6 +220,13 @@ void on_decoded(void* vc, const void* buf, size_t size) {
                        return !c->zones.counts({d.x, d.y, d.w, d.h});
                    }), dets.end());
         c->zoneDets += before - dets.size();
+    }
+    if (fired) {
+        if (auto scale = c->tuner.fired(now, tunerBoxes(dets))) applyGateScale(c, *scale);
+    } else if (probed) {
+        const auto r = c->tuner.probe(now, tunerBoxes(dets));
+        if (r.scale) applyGateScale(c, *r.scale);
+        if (!r.moved) dets.clear();   // fixtures only: nothing to report
     }
     c->dets += dets.size();
     if (c->framesIn % kStatsEvery == 0) logStats(c, "periodic");
@@ -198,6 +263,13 @@ int start(zm_plugin_t* plugin, zm_host_api_t* host, void* host_ctx, const char* 
             mp.min_cells       = m.value("min_cells", 0);
             mp.luma_jump       = m.value("luma_jump", 0);
             mp.max_regions     = m.value("max_regions", 0);
+            zm::gate::Config tc;
+            tc.teach = m.value("self_tune", false);
+            tc.persist_frames = std::max(1, m.value("persist_frames", tc.teach ? 3 : 1));
+            tc.probe_interval_s = std::max(0.5, m.value("probe_interval", tc.probe_interval_s));
+            c->tuner = zm::gate::Tuner(tc);
+            c->cfgCells = mp.min_cells;
+            c->cfgDownsample = mp.downsample;
         }
         if (j.contains("zones")) {
             std::vector<std::string> skipped;
@@ -248,6 +320,10 @@ int start(zm_plugin_t* plugin, zm_host_api_t* host, void* host_ctx, const char* 
     }
     if (!c->be->load_model(c->model, c->net)) ZM_LOG_ERROR("decode_detect: load_model('%s') failed", c->model.c_str());
     c->be->set_motion_params(mp);
+    if (const char* dump = std::getenv("ZM_GATE_DUMP"); dump && *dump) {
+        c->gateDump = std::fopen(dump, "w");
+        if (!c->gateDump) ZM_LOG_WARN("decode_detect: cannot write ZM_GATE_DUMP file %s", dump);
+    }
 
     // The inner decode's hwaccel must produce the surface kind the backend expects.
     auto hwaccelFor = [](const std::string& b) -> std::string {
@@ -274,9 +350,11 @@ int start(zm_plugin_t* plugin, zm_host_api_t* host, void* host_ctx, const char* 
     else ZM_LOG_ERROR("decode_detect: internal decode start failed");
 
     ZM_LOG_INFO("decode_detect: fused decode+detect via %s backend (hwaccel=%s, roi_motion=%d, "
-                "motion{ds=%d thr=%d min_cells=%d luma_jump=%d max_regions=%d}; 0 = backend default)",
+                "motion{ds=%d thr=%d min_cells=%d luma_jump=%d max_regions=%d}; 0 = backend default; "
+                "persist_frames=%d self_tune=%d)",
                 chosen.c_str(), decHwaccel.c_str(), static_cast<int>(c->roiMotion),
-                mp.downsample, mp.pixel_threshold, mp.min_cells, mp.luma_jump, mp.max_regions);
+                mp.downsample, mp.pixel_threshold, mp.min_cells, mp.luma_jump, mp.max_regions,
+                c->tuner.config().persist_frames, static_cast<int>(c->tuner.config().teach));
     plugin->instance = c;
     return 0;
 }
@@ -285,6 +363,7 @@ void stop(zm_plugin_t* plugin) {
     if (!plugin || !plugin->instance) return;
     auto* c = static_cast<Ctx*>(plugin->instance);
     if (c->framesIn) logStats(c, "final");
+    if (c->gateDump) std::fclose(c->gateDump);
     if (c->decStarted && c->dec.stop) c->dec.stop(&c->dec);
     if (c->decLib) dlclose(c->decLib);
     delete c; plugin->instance = nullptr;

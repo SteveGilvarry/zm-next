@@ -105,11 +105,17 @@ optional with the defaults shown. Common keys:
   keep the backend default): `downsample` (cell size px, 8), `pixel_threshold`
   (per-cell luma diff, 25; Vulkan 18), `min_cells` (max(8, cells/400)),
   `luma_jump` (suppress whole-scene exposure jumps above this, off; Metal),
-  `max_regions` (CUDA multi-region path, 8). `class_names` (labels by class id;
+  `max_regions` (CUDA multi-region path, 8), `persist_frames` (1; consecutive
+  frames the gate must fire on before it counts; 3 drops the single-frame pulses
+  at H.264 keyframes), `self_tune` (false; the detector adjusts `min_cells`: up
+  while the gate fires and inference finds nothing that moved, down when a
+  full-frame inference every `probe_interval` (5) seconds of quiet finds
+  something the gate missed; sets `persist_frames` to 3 unless given).
+  `class_names` (labels by class id;
   empty = COCO-80, set it for any other model), `class_filter` ([ids]),
   `stream_filter` (one stream, as for decode_ffmpeg), `codec` (override), `decode_path` (inner decode_ffmpeg
   library; defaults to the one in the plugins folder beside `zm-core`). Logs
-  `decode_detect stats` (frames/gated/infers/detections/zone_gated/zone_dropped)
+  `decode_detect stats` (frames/gated/infers/detections/zone_gated/zone_dropped/held/probes/gate_scale)
   every 250 frames and on stop.
   `zones` (array, default none): ZoneMinder zones, each `{name, type, points,
   units, min_pixel_threshold}`. `points` is `[[x, y], ...]` in source pixels, or
