@@ -210,6 +210,9 @@ static void publishBoxes(DetectOpenVocabCtx* ctx, const zm_frame_hdr_t* hdr,
     evt["source"] = "openvocab";
     evt["stream_id"] = hdr->stream_id;
     evt["pts_usec"] = hdr->pts_usec;
+    // The frame the boxes are in, so a consumer can scale them onto another stream.
+    evt["frame_w"] = ctx->frameWidth;
+    evt["frame_h"] = ctx->frameHeight;
     evt["detections"] = std::move(detections);
     if (ctx->host && ctx->host->publish_evt)
         ctx->host->publish_evt(ctx->hostCtx, evt.dump().c_str());

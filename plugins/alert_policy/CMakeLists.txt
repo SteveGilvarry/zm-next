@@ -24,3 +24,16 @@ set_target_properties(alert_policy PROPERTIES
     CXX_STANDARD_REQUIRED ON)
 
 target_compile_options(alert_policy PRIVATE "-fvisibility=hidden")
+
+# Loads tracker, alert_policy and analytics_rules and checks each keeps the
+# detector's frame_w/frame_h on the boxes it passes on.
+add_executable(test_box_frame_size tests/test_box_frame_size.cpp)
+target_compile_definitions(test_box_frame_size PRIVATE TEST_CMAKE_BINARY_DIR="${CMAKE_BINARY_DIR}")
+target_include_directories(test_box_frame_size PRIVATE ${CMAKE_SOURCE_DIR}/core/include)
+target_link_libraries(test_box_frame_size PRIVATE zmcore nlohmann_json::nlohmann_json GTest::gtest_main)
+if(NOT WIN32)
+    target_link_libraries(test_box_frame_size PRIVATE ${CMAKE_DL_LIBS})
+endif()
+set_target_properties(test_box_frame_size PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+add_dependencies(test_box_frame_size alert_policy tracker analytics_rules)
+add_test(NAME BoxFrameSizeTest COMMAND $<TARGET_FILE:test_box_frame_size>)

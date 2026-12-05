@@ -492,9 +492,12 @@ static std::vector<float> appearanceEmbed(const uint8_t* rgb, int fw, int fh,
 
 // Build and publish a "detection" event from decoded boxes (source-pixel coords).
 // When `rgb` is provided and ReID is on, attach an appearance embedding per box.
+// `fw`x`fh` is the frame the boxes are in; it goes out as frame_w/frame_h so a
+// consumer drawing them over another stream (the main stream's recording when
+// detection ran on the sub stream) can scale them. `rgb` (CPU frames) enables ReID.
 static void publishBoxes(DetectOnnxCtx* ctx, const zm_frame_hdr_t* hdr,
-                         const std::vector<zm::detect::Box>& boxes,
-                         const uint8_t* rgb = nullptr, int fw = 0, int fh = 0) {
+                         const std::vector<zm::detect::Box>& boxes, int fw, int fh,
+                         const uint8_t* rgb = nullptr) {
     if (boxes.empty()) return;
     const bool doReid = ctx->reid && rgb && fw > 0 && fh > 0;
     json detections = json::array();
@@ -519,6 +522,8 @@ static void publishBoxes(DetectOnnxCtx* ctx, const zm_frame_hdr_t* hdr,
     evt["type"] = "detection";
     evt["stream_id"] = hdr->stream_id;
     evt["pts_usec"] = hdr->pts_usec;
+    evt["frame_w"] = fw;
+    evt["frame_h"] = fh;
     evt["detections"] = std::move(detections);
     if (ctx->host && ctx->host->publish_evt)
         ctx->host->publish_evt(ctx->hostCtx, evt.dump().c_str());
@@ -592,7 +597,7 @@ static void detect_onnx_on_frame(zm_plugin_t* plugin, const void* buf, size_t si
                             boxes = std::move(*r);
                     }
                 }
-                publishBoxes(ctx, hdr, boxes);
+                publishBoxes(ctx, hdr, boxes, gw, gh);
             } else if (ctx->roiMotion) {
                 // Motion-gated, per-region ROI cascade with a periodic full sweep.
                 const int minCells = ctx->motionMinCells > 0 ? ctx->motionMinCells
@@ -636,7 +641,7 @@ static void detect_onnx_on_frame(zm_plugin_t* plugin, const void* buf, size_t si
                     boxes.insert(boxes.end(), fb.begin(), fb.end());
                 }
                 if (!boxes.empty()) boxes = zm::detect::merge_overlapping(boxes, 0.5f);
-                publishBoxes(ctx, hdr, boxes);
+                publishBoxes(ctx, hdr, boxes, gw, gh);
             } else if (ctx->engineReady) {
                 // Shared batched engine: preprocess the surface zero-copy, then
                 // submit the tensor (coalesced with other streams into one Run).
@@ -646,13 +651,13 @@ static void detect_onnx_on_frame(zm_plugin_t* plugin, const void* buf, size_t si
                 std::vector<zm::detect::Box> boxes;
                 if (d) boxes = zm::detect::InferenceEngine::get(ctx->modelPath, ctx->net)
                                    .infer(d, lb, ctx->confThreshold, ctx->classFilter);
-                publishBoxes(ctx, hdr, boxes);
+                publishBoxes(ctx, hdr, boxes, gw, gh);
             } else {
                 auto boxes = zm::detect::cuda_infer_nv12(
                     *ctx->session, ctx->inputName, ctx->outputName,
                     g->plane_ptr[0], yp, g->plane_ptr[1], uvp, gw, gh, ctx->net,
                     ctx->confThreshold, ctx->classFilter);
-                publishBoxes(ctx, hdr, boxes);
+                publishBoxes(ctx, hdr, boxes, gw, gh);
             }
         } catch (const std::exception& e) {
             ZM_LOG_ERROR("detect_onnx: CUDA inference error: %s", e.what());
@@ -700,7 +705,7 @@ static void detect_onnx_on_frame(zm_plugin_t* plugin, const void* buf, size_t si
             std::vector<zm::detect::Box> boxes;
             if (auto r = ctx->remote->infer(ctx->remoteInput.data(), lb, ctx->confThreshold, ctx->classFilter))
                 boxes = std::move(*r);
-            publishBoxes(ctx, hdr, boxes, payload, w, h);
+            publishBoxes(ctx, hdr, boxes, w, h, payload);
             forwardFrame(ctx, buf, size);
             return;
         }
@@ -741,7 +746,7 @@ static void detect_onnx_on_frame(zm_plugin_t* plugin, const void* buf, size_t si
         std::vector<zm::detect::Box> boxes =
             zm::detect::decode_nms_free(out, num, lb, ctx->confThreshold, ctx->classFilter);
 
-        publishBoxes(ctx, hdr, boxes, payload, w, h);
+        publishBoxes(ctx, hdr, boxes, w, h, payload);
     } catch (const std::exception& e) {
         ZM_LOG_ERROR("detect_onnx: inference error: %s", e.what());
     }

@@ -218,6 +218,8 @@
     "pts_usec",
     "regions",
     "scale",
-    "stream_id"
+    "stream_id",
+    "frame_w",
+    "frame_h"
   ]
 }

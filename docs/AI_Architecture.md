@@ -133,8 +133,11 @@ Both AI plugins are built and unit-tested (`DetectOnnxTest`, `DescribeVlmTest`).
 ### detect_onnx (object detection)
 Sits after `decode_ffmpeg` (consumes `ZM_FRAME_RGB24`). Emits one event per frame
 with >=1 detection:
-`{"type":"detection","stream_id":N,"pts_usec":…,"detections":[{"label","confidence","bbox":[x,y,w,h],"class_id"}]}`
-which `WorkerLink` maps to `Event.DETECTION`. Pipeline node cfg keys: `model_path`
+`{"type":"detection","stream_id":N,"pts_usec":…,"frame_w":W,"frame_h":H,"detections":[{"label","confidence","bbox":[x,y,w,h],"class_id"}]}`
+which `WorkerLink` maps to `Event.DETECTION`. `bbox` is in pixels of the frame
+detection ran on, which is `frame_w`x`frame_h`. That is usually the sub stream,
+while the recording and live view are the main stream, so scale by
+`video_w / frame_w` and `video_h / frame_h` before drawing. Pipeline node cfg keys: `model_path`
 (YOLO26 ONNX; empty → pass-through), `input_size` (640), `conf_threshold` (0.25),
 `frame_width`/`frame_height` (decoder output dims), `ep` ("cpu"|"coreml"),
 `class_filter` (ids), `class_names` (default COCO-80), `stream_filter`. Export a
