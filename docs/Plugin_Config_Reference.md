@@ -215,6 +215,12 @@ optional with the defaults shown. Common keys:
   `trigger_types` (["motion","detection","audio_event","tracked_detection"]; a forced alarm from the worker's `trigger` command always records),
   `max_buffer_sec` (15). Each clip/segment is a ZM event assigned an id by zm-api
   via the recording_opening → assign_recording → EventClip handshake.
+  A triggered clip's EventClip (and its `.json` sidecar) also says what
+  triggered it over the whole clip: `alarm_cause` worded as ZoneMinder does
+  (`Motion, Object:person, dog`, each kind and label once in the order first
+  seen), `labels`, `zones`, `max_score` (best detection confidence as 0-100, or
+  the forced score) and `triggers` (how many trigger events). `cause` is
+  unchanged: the type of the trigger that opened the clip.
 - **store_snapshot** — `root`, `trigger_types`, `min_interval_ms` (2000),
   `jpeg_quality` (2–31, lower=better), `frame_width`/`frame_height`,
   `stream_filter`. Each snapshot publishes `EventSnapshot` (EVENT `0x0307`) with
