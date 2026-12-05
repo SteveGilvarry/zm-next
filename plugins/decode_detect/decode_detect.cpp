@@ -9,14 +9,18 @@
 // Config: model_path, input_size(640), conf_threshold(0.25), roi_motion(false),
 //         motion{downsample, pixel_threshold, min_cells, luma_jump, max_regions}
 //         (gate tunables, see zm::hw::MotionParams; omitted = backend default),
+//         zones([{name, type, points, units, min_pixel_threshold}], see zone_filter.hpp),
 //         class_filter([ids]), stream_filter([ids]), hw("auto"),
 //         decode_path("plugins/decode_ffmpeg/decode_ffmpeg.so"), codec(optional).
 
 #include "zm_plugin.h"
 #include "hw_backend.hpp"
+#include "zone_filter.hpp"
+#include "zm/platform.hpp"
 #include <nlohmann/json.hpp>
 
 #include <dlfcn.h>
+#include <algorithm>
 #include <memory>
 #include <string>
 #include <vector>
@@ -45,17 +49,22 @@ struct Ctx {
     bool roiMotion = false;
     int gpuId = 0;
     std::vector<int> classes, streamFilter;
+    zm::zones::ZoneSet zones;   // empty = the whole frame counts
     // Gate accounting, logged every kStatsEvery frames and on stop: how many
     // decoded surfaces arrived, how many the motion gate dropped, how many
     // regions ran through preprocess+infer, and how many detections came out.
-    uint64_t framesIn = 0, framesGated = 0, infers = 0, dets = 0;
+    // zoneGated counts frames whose motion was all outside the zones, zoneDets
+    // the detections dropped for the same reason.
+    uint64_t framesIn = 0, framesGated = 0, infers = 0, dets = 0, zoneGated = 0, zoneDets = 0;
 };
 constexpr uint64_t kStatsEvery = 250;
 
 void logStats(Ctx* c, const char* when) {
-    ZM_LOG_INFO("decode_detect stats (%s): frames=%llu gated=%llu infers=%llu detections=%llu",
+    ZM_LOG_INFO("decode_detect stats (%s): frames=%llu gated=%llu infers=%llu detections=%llu "
+                "zone_gated=%llu zone_dropped=%llu",
                 when, (unsigned long long)c->framesIn, (unsigned long long)c->framesGated,
-                (unsigned long long)c->infers, (unsigned long long)c->dets);
+                (unsigned long long)c->infers, (unsigned long long)c->dets,
+                (unsigned long long)c->zoneGated, (unsigned long long)c->zoneDets);
 }
 
 bool streamAllowed(Ctx* c, uint32_t sid) {
@@ -68,9 +77,12 @@ const char* className(int id) { return (id >= 0 && id < 80) ? kCoco[id] : "objec
 void publish(Ctx* c, const zm_frame_hdr_t* hdr, const std::vector<zm::hw::Detection>& dets) {
     if (dets.empty() || !c->host || !c->host->publish_evt) return;
     json arr = json::array();
-    for (const auto& d : dets)
-        arr.push_back({{"label", className(d.class_id)}, {"confidence", d.confidence},
-                       {"bbox", {d.x, d.y, d.w, d.h}}, {"class_id", d.class_id}});
+    for (const auto& d : dets) {
+        json o = {{"label", className(d.class_id)}, {"confidence", d.confidence},
+                  {"bbox", {d.x, d.y, d.w, d.h}}, {"class_id", d.class_id}};
+        if (!c->zones.empty()) o["zones"] = c->zones.names({d.x, d.y, d.w, d.h});
+        arr.push_back(std::move(o));
+    }
     json ev;
     ev["type"] = "detection"; ev["stream_id"] = hdr->stream_id; ev["pts_usec"] = hdr->pts_usec;
     ev["detections"] = std::move(arr);
@@ -92,9 +104,15 @@ void on_decoded(void* vc, const void* buf, size_t size) {
     if (!s.owner) return;
     std::vector<zm::hw::Detection> dets;
     c->framesIn++;
+    const bool zoned = !c->zones.empty();
+    if (zoned) c->zones.resolve(s.width, s.height);
     if (c->roiMotion) {
         auto regions = be.motion(s);
         if (regions.empty()) c->framesGated++;
+        else if (zoned) {
+            regions = c->zones.filter_motion(regions);
+            if (regions.empty()) c->zoneGated++;
+        }
         for (const auto& r : regions) {
             auto t = be.preprocess(s, r);
             auto d = be.infer(t, c->conf, c->classes);
@@ -107,6 +125,14 @@ void on_decoded(void* vc, const void* buf, size_t size) {
         c->infers++;
     }
     be.release(s);
+    if (zoned) {
+        // A region or a full frame can hold objects outside the zones.
+        const size_t before = dets.size();
+        dets.erase(std::remove_if(dets.begin(), dets.end(), [c](const zm::hw::Detection& d) {
+                       return !c->zones.counts({d.x, d.y, d.w, d.h});
+                   }), dets.end());
+        c->zoneDets += before - dets.size();
+    }
     c->dets += dets.size();
     if (c->framesIn % kStatsEvery == 0) logStats(c, "periodic");
     publish(c, hdr, dets);
@@ -125,11 +151,9 @@ int start(zm_plugin_t* plugin, zm_host_api_t* host, void* host_ctx, const char* 
     zm_plugin_set_log_context(host, host_ctx);
     std::string hw = "auto", decPath, codec, inferEndpoint;
     zm::hw::MotionParams mp;
-#if defined(__APPLE__)
-    decPath = "plugins/decode_ffmpeg/decode_ffmpeg.dylib";
-#else
-    decPath = "plugins/decode_ffmpeg/decode_ffmpeg.so";
-#endif
+    // Beside the executable, like every other plugin, so the worker's working
+    // directory does not matter.
+    decPath = zm::plugins_dir() + "/decode_ffmpeg/decode_ffmpeg" ZM_PLUGIN_EXT;
     try {
         auto j = json::parse(json_cfg ? json_cfg : "{}");
         c->model = j.value("model_path", std::string());
@@ -143,6 +167,15 @@ int start(zm_plugin_t* plugin, zm_host_api_t* host, void* host_ctx, const char* 
             mp.min_cells       = m.value("min_cells", 0);
             mp.luma_jump       = m.value("luma_jump", 0);
             mp.max_regions     = m.value("max_regions", 0);
+        }
+        if (j.contains("zones")) {
+            std::vector<std::string> skipped;
+            const size_t n = c->zones.load(j["zones"], &skipped);
+            for (const auto& s : skipped) ZM_LOG_WARN("decode_detect: zone skipped: %s", s.c_str());
+            // ZoneMinder's MinPixelThreshold stands in for the gate threshold
+            // unless the pipeline sets motion.pixel_threshold itself.
+            if (mp.pixel_threshold == 0) mp.pixel_threshold = c->zones.min_pixel_threshold();
+            ZM_LOG_INFO("decode_detect: %zu zone(s) loaded", n);
         }
         if (j.contains("class_filter") && j["class_filter"].is_array()) c->classes = j["class_filter"].get<std::vector<int>>();
         if (j.contains("stream_filter") && j["stream_filter"].is_array()) c->streamFilter = j["stream_filter"].get<std::vector<int>>();

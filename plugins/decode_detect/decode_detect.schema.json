@@ -66,6 +66,65 @@
         }
       }
     },
+    "zones": {
+      "type": "array",
+      "default": [],
+      "description": "ZoneMinder zones. Motion and detections count only where they overlap an Active, Inclusive or Exclusive zone (the whole frame when there is none); Inactive zones drop what is centred inside them; motion touching a Preclusive zone suppresses the frame; Privacy zones are ignored here.",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Zone name, reported in each detection's zones list."
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "Active",
+              "Inclusive",
+              "Exclusive",
+              "Preclusive",
+              "Inactive",
+              "Privacy"
+            ],
+            "default": "Active",
+            "description": "ZoneMinder zone type; case is ignored."
+          },
+          "points": {
+            "type": "array",
+            "minItems": 3,
+            "description": "Polygon as [x, y] pairs.",
+            "items": {
+              "type": "array",
+              "minItems": 2,
+              "maxItems": 2,
+              "items": {
+                "type": "number"
+              }
+            }
+          },
+          "units": {
+            "type": "string",
+            "enum": [
+              "pixels",
+              "percent"
+            ],
+            "default": "pixels",
+            "description": "Whether points are source pixels or 0-100 percent of the frame."
+          },
+          "min_pixel_threshold": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "ZoneMinder MinPixelThreshold. The lowest value among the counting zones becomes the gate's pixel_threshold when motion.pixel_threshold is not set."
+          }
+        },
+        "required": [
+          "points"
+        ],
+        "description": "Other ZoneMinder zone keys (max_pixel_threshold and so on) are accepted and ignored."
+      }
+    },
     "class_filter": {
       "type": "array",
       "items": {
@@ -99,7 +158,7 @@
     },
     "decode_path": {
       "type": "string",
-      "description": "Path to the inner decode_ffmpeg library; defaults to plugins/decode_ffmpeg/decode_ffmpeg.dylib on macOS and .so elsewhere."
+      "description": "Path to the inner decode_ffmpeg library; defaults to decode_ffmpeg in the plugins folder beside zm-core."
     },
     "codec": {
       "type": "string",
@@ -127,7 +186,6 @@
     "output_format",
     "pts_usec",
     "scale",
-    "stream_id",
-    "type"
+    "stream_id"
   ]
 }
