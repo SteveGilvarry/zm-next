@@ -105,6 +105,19 @@ The socket stays `0660`; the uid check is what separates observing from controll
 `zm-core --control-uid <uid>` (repeatable; own euid always included). A peer whose uid can't be read
 is an observer. It gates every Command, including configure, and Talkback.
 
+**Windows.** There are no uids, so the same rule uses user SIDs. On accept, zm-core asks the socket
+for the peer's process id (`SIO_AF_UNIX_GETPEERPID`), opens that process's token and reads its user
+SID. Control peers run as the worker's own user or one passed as `--control-sid`, which takes a SID
+(`S-1-5-80-...`) or an account name (`"NT SERVICE\zm-api"`, `HOST\user`) and is repeatable.
+`--control-uid` is rejected on Windows. A peer zm-core can't open (another user's process it has no
+query right to) is an observer. The socket file has no `0660`: who may connect at all is the
+file's ACL, inherited from its directory, so put the socket in a directory only zm-api's and the
+worker's accounts can write (`C:\ProgramData\zm-next\` with a tightened ACL, for example). AF_UNIX
+paths are limited to 108 bytes.
+
+*Implemented 2026-12-05:* `WorkerLink::Config::control_sids` (empty = own SID) and
+`zm-core --control-sid` (own SID always included).
+
 ### Worker hello
 
 Sent to every peer right after accept, before the cached HELLO/snapshot/keyframe replay.

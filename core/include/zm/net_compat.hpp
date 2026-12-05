@@ -89,6 +89,7 @@ inline std::string zm_strerror(int err) {
                    nullptr, (DWORD)err, 0, reinterpret_cast<char*>(&msg), 0, nullptr);
     std::string s = msg ? msg : "(unknown)";
     if (msg) LocalFree(msg);
+    while (!s.empty() && (s.back() == '\n' || s.back() == '\r' || s.back() == ' ')) s.pop_back();
     return s;
 }
 

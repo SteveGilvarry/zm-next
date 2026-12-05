@@ -40,6 +40,10 @@ public:
         // own euid. Any other peer the socket's file mode admits is an observer: it
         // gets media and events, and its Commands are answered "forbidden".
         std::vector<uint32_t> control_uids;
+        // Windows has no uids: the same rule applies to user SIDs ("S-1-5-..."),
+        // read from the peer process's token. Empty = only this process's own SID.
+        // Ignored on POSIX, as control_uids is on Windows.
+        std::vector<std::string> control_sids;
         size_t max_clients = 8;
         size_t queue_max_bytes = 8 * 1024 * 1024;
         size_t queue_max_msgs = 256;
@@ -141,7 +145,8 @@ private:
         bool dead = false;           // marked on fatal I/O; reaped after iteration
         std::string inbuf;           // partial inbound wire unit
         uint32_t uid = 0;            // peer uid from kernel credentials
-        bool control = false;        // uid is in control_uids (see Config)
+        std::string sid;             // peer user SID (Windows)
+        bool control = false;        // uid/SID is in control_uids/control_sids (see Config)
     };
 
     void runLoop();

@@ -54,9 +54,11 @@ if(NOT MSVC)
     set(CMAKE_CXX_FLAGS_RELEASE "-O3 -march=native -flto")
 endif()
 target_link_libraries(zmcore PRIVATE Threads::Threads nlohmann_json::nlohmann_json)
-# WorkerLink.cpp uses Winsock2 (AF_UNIX socket, WSAPoll, WSASend) on Windows.
+# WorkerLink.cpp uses Winsock2 (AF_UNIX socket, WSAPoll, WSASend) on Windows;
+# win_identity.cpp reads peer SIDs from process tokens (advapi32).
 if(WIN32)
-    target_link_libraries(zmcore PUBLIC ws2_32)
+    target_sources(zmcore PRIVATE src/win_identity.cpp)
+    target_link_libraries(zmcore PUBLIC ws2_32 advapi32)
 endif()
 # Canonical stream socket protocol — PUBLIC so consumers of zmcore (WorkerLink
 # users) can use the wire types.

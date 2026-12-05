@@ -8,6 +8,9 @@
 #include "zm/WorkerLink.hpp"
 #include "zm/platform.hpp"
 #include "zm/net_compat.hpp"  // zm_own_uid
+#if defined(_WIN32)
+#include "zm/win_identity.hpp" // --control-sid
+#endif
 #include "zm_plugin.h"
 #include <nlohmann/json.hpp>
 #include <iostream>
@@ -56,6 +59,11 @@ void print_usage(const char* prog) {
     std::cout << "  --control-uid <uid>  Also accept commands from this uid (repeatable; e.g. zm-api's\n"
                  "                       service user). This process's own uid is always accepted;\n"
                  "                       other peers may read media and events only.\n";
+#if defined(_WIN32)
+    std::cout << "  --control-sid <who>  Windows form of --control-uid: a user SID (S-1-5-...) or an\n"
+                 "                       account name (e.g. \"NT SERVICE\\zm-api\"). Repeatable. This\n"
+                 "                       process's own user is always accepted.\n";
+#endif
 }
 
 namespace {
@@ -188,6 +196,7 @@ int run(int argc, char** argv) {
     std::string socketPath;
     int64_t monitorId = 0;
     std::vector<uint32_t> controlUids;
+    std::vector<std::string> controlSids;   // Windows
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
         if (arg == "--pipeline" && i + 1 < argc) pipelineFile = argv[++i];
@@ -203,12 +212,28 @@ int run(int argc, char** argv) {
         }
         else if (arg == "--control-uid" && i + 1 < argc) {
             const std::string v = argv[++i];
+#if defined(_WIN32)
+            std::cerr << "--control-uid: Windows has no uids; use --control-sid <SID or account>"
+                      << std::endl;
+            return kExitUsage;
+#endif
             if (v.empty() || v.find_first_not_of("0123456789") != std::string::npos) {
                 std::cerr << "--control-uid needs a numeric uid, got '" << v << "'" << std::endl;
                 return kExitUsage;
             }
             controlUids.push_back(static_cast<uint32_t>(std::stoul(v)));
         }
+#if defined(_WIN32)
+        else if (arg == "--control-sid" && i + 1 < argc) {
+            const std::string v = argv[++i];
+            std::string sid, err;
+            if (!zm::resolve_sid(v, sid, err)) {
+                std::cerr << "--control-sid: can't resolve '" << v << "': " << err << std::endl;
+                return kExitUsage;
+            }
+            controlSids.push_back(sid);
+        }
+#endif
         else if (arg == "-h" || arg == "--help") { print_usage(argv[0]); return kExitStopped; }
         else {
             std::cerr << "unknown or incomplete argument '" << arg << "'" << std::endl;
@@ -290,6 +315,12 @@ int run(int argc, char** argv) {
             linkCfg.control_uids = controlUids;
             linkCfg.control_uids.push_back(zm_own_uid());
         }
+#if defined(_WIN32)
+        if (!controlSids.empty()) {
+            linkCfg.control_sids = controlSids;
+            linkCfg.control_sids.push_back(zm::own_sid());
+        }
+#endif
         link = std::make_unique<WorkerLink>(static_cast<uint32_t>(monitorId), socketPath, linkCfg);
         w.link = link.get();
         link->setWorkerHello(worker::hello_public(w.facts, catalog, w.pipelinePtr()).dump(),

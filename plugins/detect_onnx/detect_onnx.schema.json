@@ -63,10 +63,12 @@
       "enum": [
         "cpu",
         "coreml",
-        "cuda"
+        "cuda",
+        "dml",
+        "directml"
       ],
       "default": "cpu",
-      "description": "ONNX Runtime execution provider; cuda needs a CUDA build and others fall back to CPU."
+      "description": "ONNX Runtime execution provider; cuda needs a CUDA build, dml/directml a Windows ZM_WITH_DIRECTML build. Unavailable providers fall back to CPU."
     },
     "class_filter": {
       "type": "array",
