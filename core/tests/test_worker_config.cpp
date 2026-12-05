@@ -31,7 +31,8 @@ Catalog test_catalog() {
     PluginInfo trk;
     trk.kind = "tracker";
     trk.schema = json::parse(R"({"type":"object","additionalProperties":false,
-        "properties":{"iou_threshold":{"type":"number","exclusiveMinimum":0,"maximum":1}}})");
+        "properties":{"iou_threshold":{"type":"number","exclusiveMinimum":0,"maximum":1},
+                      "stream_filter":{"type":"array","minItems":1,"maxItems":1,"items":{"type":"integer"}}}})");
     cat.plugins.push_back(trk);
     PluginInfo noSchema;
     noSchema.kind = "capture_file";
@@ -88,6 +89,21 @@ TEST(WorkerConfig, IntegralFloatCountsAsInteger) {
     EXPECT_TRUE(errors.empty()) << dump(errors);
 }
 
+TEST(WorkerConfig, ArrayItemCountsChecked) {
+    const auto cat = test_catalog();
+    const auto with = [&](const json& sf) {
+        return validate_pipeline(pipeline_with({{"url", "rtsp://h/"}},
+                                               json::array({{{"kind", "tracker"}, {"cfg", {{"stream_filter", sf}}}}})),
+                                 cat, json::object());
+    };
+    EXPECT_TRUE(with(json::array({1})).empty());
+    auto errors = with(json::array({0, 1}));
+    EXPECT_TRUE(has_error(errors, "plugins[0].children[0].cfg.stream_filter", "must have at most 1 item")) << dump(errors);
+    EXPECT_EQ(errors.size(), 1u) << dump(errors);
+    errors = with(json::array());
+    EXPECT_TRUE(has_error(errors, "plugins[0].children[0].cfg.stream_filter", "must have at least 1 item")) << dump(errors);
+}
+
 TEST(WorkerConfig, SecretsMustBeReferencesAndExist) {
     const auto cat = test_catalog();
     const json p = pipeline_with({{"url", "rtsp://h/"},
@@ -127,6 +143,19 @@ TEST(WorkerConfig, NodeRules) {
     EXPECT_TRUE(has_error(errors, "plugins[1].colour", "unknown key"));
     EXPECT_TRUE(has_error(errors, "plugins[2].kind", "is required"));
     EXPECT_TRUE(has_error(errors, "plugins[2].id", "must be a string"));
+
+    // worker_stream: a non-negative integer, on the input (top-level) node only.
+    const json ws = {{"plugins", json::array({
+        {{"kind", "capture_rtsp_multi"}, {"worker_stream", 1},
+         {"children", json::array({{{"kind", "tracker"}, {"worker_stream", 0}}})}},
+        {{"kind", "capture_file"}, {"worker_stream", -1}},
+        {{"kind", "capture_file"}, {"worker_stream", "main"}},
+    })}};
+    const auto wsErrors = validate_pipeline(ws, cat, json::object());
+    EXPECT_FALSE(has_error(wsErrors, "plugins[0].worker_stream", "")) << dump(wsErrors);
+    EXPECT_TRUE(has_error(wsErrors, "plugins[0].children[0].worker_stream", "only allowed on the input"));
+    EXPECT_TRUE(has_error(wsErrors, "plugins[1].worker_stream", ">= 0"));
+    EXPECT_TRUE(has_error(wsErrors, "plugins[2].worker_stream", ">= 0"));
 
     EXPECT_TRUE(has_error(validate_pipeline({{"plugins", json::array()}}, cat, json::object()), "plugins", "non-empty"));
     EXPECT_TRUE(has_error(validate_pipeline(p, cat, {{"k", 5}}), "secrets.k", "must be a string"));

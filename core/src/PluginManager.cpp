@@ -6,6 +6,7 @@
 #include "zm/EventBus.hpp"
 #include "zm/Redactor.hpp"
 #include "zm/StageRunner.hpp"
+#include "zm/WorkerLink.hpp"
 #include <iostream>
 #include <cstring>
 #include <string>
@@ -161,6 +162,12 @@ void PluginManager::startAll() {
     }
     for (size_t i = 0; i < pipeline_.size(); ++i)
         if (runners_[i]) runners_[i]->start();
+
+    for (size_t i = 0; i < pipeline_.size(); ++i)
+        if (i != inputIdx && pipeline_[i].config.worker_stream >= 0)
+            std::cerr << "[PluginManager] WARN: worker_stream is only read on the input node; ignored on "
+                      << pipeline_[i].config.path << std::endl;
+    if (link_) link_->setCaptureStream(pipeline_[inputIdx].config.worker_stream);
 
     // Capture thread: runs the input plugin and hands its frames to the input's children.
     captureThread_ = std::make_unique<CaptureThread>(&pipeline_[inputIdx].plugin,

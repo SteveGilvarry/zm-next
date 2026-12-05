@@ -149,12 +149,13 @@
     },
     "stream_filter": {
       "type": "array",
+      "maxItems": 1,
       "items": {
         "type": "integer",
         "minimum": 0
       },
       "default": [],
-      "description": "Stream ids to process; empty processes every stream."
+      "description": "The one stream id to decode and detect on; empty uses the first stream seen. Add a node per stream to analyse several."
     },
     "hw": {
       "type": "string",

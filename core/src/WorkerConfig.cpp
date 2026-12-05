@@ -63,8 +63,9 @@ void check_refs(const json& value, const std::string& path, const json& secrets,
 }
 
 void validate_node(const json& node, const std::string& path, const Catalog& catalog,
-                   const json& secrets, std::vector<ConfigError>& errors) {
-    static const std::set<std::string> kNodeKeys = {"id", "kind", "cfg", "config", "children", "queue_depth"};
+                   const json& secrets, std::vector<ConfigError>& errors, bool top) {
+    static const std::set<std::string> kNodeKeys = {"id", "kind", "cfg", "config", "children", "queue_depth",
+                                                    "worker_stream"};
     if (!node.is_object()) {
         errors.push_back({path, "must be an object"});
         return;
@@ -89,6 +90,12 @@ void validate_node(const json& node, const std::string& path, const Catalog& cat
     if (node.contains("queue_depth") &&
         (!matches_type(node["queue_depth"], "integer") || node["queue_depth"].get<double>() < 1))
         errors.push_back({path + ".queue_depth", "must be an integer >= 1"});
+    if (node.contains("worker_stream")) {
+        if (!top)
+            errors.push_back({path + ".worker_stream", "only allowed on the input (top-level) node"});
+        else if (!matches_type(node["worker_stream"], "integer") || node["worker_stream"].get<double>() < 0)
+            errors.push_back({path + ".worker_stream", "must be an integer >= 0"});
+    }
     if (node.contains("cfg") && node.contains("config"))
         errors.push_back({path, "give cfg or config, not both"});
 
@@ -109,7 +116,7 @@ void validate_node(const json& node, const std::string& path, const Catalog& cat
         } else {
             for (size_t i = 0; i < node["children"].size(); ++i)
                 validate_node(node["children"][i], path + ".children[" + std::to_string(i) + "]",
-                              catalog, secrets, errors);
+                              catalog, secrets, errors, /*top=*/false);
         }
     }
 }
@@ -221,6 +228,15 @@ void validate_value(const json& value, const json& schema, const std::string& pa
     }
 
     if (value.is_array()) {
+        const auto items_text = [](const json& n) {
+            return number_text(n) + (n.get<double>() == 1 ? " item" : " items");
+        };
+        if (schema.contains("minItems") && schema["minItems"].is_number() &&
+            static_cast<double>(value.size()) < schema["minItems"].get<double>())
+            errors.push_back({path, "must have at least " + items_text(schema["minItems"])});
+        if (schema.contains("maxItems") && schema["maxItems"].is_number() &&
+            static_cast<double>(value.size()) > schema["maxItems"].get<double>())
+            errors.push_back({path, "must have at most " + items_text(schema["maxItems"])});
         for (size_t i = 0; i < value.size(); ++i) {
             const std::string childPath = path + "[" + std::to_string(i) + "]";
             if (schema.contains("items") && schema["items"].is_object())
@@ -248,7 +264,8 @@ std::vector<ConfigError> validate_pipeline(const json& pipeline, const Catalog& 
         return errors;
     }
     for (size_t i = 0; i < pipeline["plugins"].size(); ++i)
-        validate_node(pipeline["plugins"][i], "plugins[" + std::to_string(i) + "]", catalog, secrets, errors);
+        validate_node(pipeline["plugins"][i], "plugins[" + std::to_string(i) + "]", catalog, secrets, errors,
+                      /*top=*/true);
     return errors;
 }
 

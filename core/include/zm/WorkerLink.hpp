@@ -111,6 +111,19 @@ public:
     void sendMedia(uint32_t stream, bool keyframe, int64_t pts_us,
                    std::shared_ptr<const std::vector<uint8_t>> payload);
 
+    // Which capture stream (zm_frame_hdr_t::stream_id) this socket carries. A
+    // capture plugin may emit several (a camera's main and sub stream), but the
+    // socket has one video and one audio stream, so only one may feed it; the
+    // others still reach the pipeline stages. -1 = the first capture stream seen
+    // (its StreamMetadata or a frame) claims the socket. Resets the claim; call
+    // before the pipeline starts.
+    void setCaptureStream(int64_t stream_id);
+
+    // True if media and StreamMetadata from this capture stream go to the socket.
+    // Claims the socket for it when no stream is set and none has claimed it yet.
+    // Lock-free; called for every captured frame.
+    bool carriesCaptureStream(uint32_t stream_id);
+
     // Whether sendMedia would use a frame: true for a video keyframe (it is cached
     // for late joiners) or while any connected client subscribes to media. Lets
     // the capture path skip copying frames nobody reads. Lock-free.
@@ -174,6 +187,9 @@ private:
     std::thread thread_;
     std::atomic<bool> running_{false};
     std::atomic<size_t> media_clients_{0};  // clients with want_video or want_audio; see countMediaClients()
+    std::atomic<int64_t> capture_stream_{-1};  // see setCaptureStream(); -1 = unclaimed
+    std::atomic<bool> capture_stream_set_{false};  // chosen by config, not claimed by first-seen
+    std::atomic<bool> other_stream_warned_{false};
 
     std::mutex mutex_;
     std::unordered_map<int, Client> clients_;

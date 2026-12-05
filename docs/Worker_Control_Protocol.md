@@ -231,7 +231,8 @@ The same message rotates a password: configure again with a new `secrets` map.
 - The validator covers the keywords the plugin schemas use (`type`, `enum`, `minimum`, `maximum`,
   `exclusiveMinimum`, `exclusiveMaximum`, `properties`, `required`, `additionalProperties`,
   `items`); others are ignored. A plugin without a schema only has its `$secret` references checked.
-  Node keys are limited to `id`, `kind`, `cfg`/`config`, `children`, `queue_depth`; `path` is
+  Node keys are limited to `id`, `kind`, `cfg`/`config`, `children`, `queue_depth`, and
+  `worker_stream` (top-level node only; see `docs/Plugin_Config_Reference.md`); `path` is
   rejected, so a control peer can't make the worker load an arbitrary library. Error messages never
   include the rejected value.
 - Other failures: `message` `"apply_failed"` with `data.error` when the pipeline validates but a
