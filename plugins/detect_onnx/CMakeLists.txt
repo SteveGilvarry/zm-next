@@ -106,6 +106,17 @@ option(ZM_WITH_DIRECTML "Build the DirectML (DX12) execution-provider path (Wind
 if(ZM_WITH_DIRECTML)
     target_compile_definitions(detect_onnx PRIVATE ZM_WITH_DIRECTML)
     message(STATUS "ZM_WITH_DIRECTML=ON: DirectML EP available (ep=\"dml\")")
+    # ORT delay-loads DirectML.dll, so vcpkg's dependency deploy misses it. Copy
+    # the version ORT pins next to the plugin; detect_onnx preloads it from there.
+    set(ZM_DIRECTML_DLL "${ONNXRUNTIME_ROOT}/bin/DirectML.dll")
+    if(EXISTS "${ZM_DIRECTML_DLL}")
+        add_custom_command(TARGET detect_onnx POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${ZM_DIRECTML_DLL}"
+                    "$<TARGET_FILE_DIR:detect_onnx>")
+    else()
+        message(WARNING "ZM_WITH_DIRECTML: no DirectML.dll at ${ZM_DIRECTML_DLL}; "
+                        "the DML EP will use whatever DirectML.dll Windows finds")
+    endif()
 endif()
 
 # ── Metal path (Apple). Objective-C++ .mm — only ever compiled on APPLE so Linux

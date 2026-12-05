@@ -14,6 +14,7 @@
 #include <coreml_provider_factory.h>
 #endif
 #ifdef ZM_WITH_DIRECTML
+#include <windows.h>
 #include <dml_provider_factory.h>   // DirectML EP (DX12) — Windows GPU inference
 #endif
 #ifdef ZMP_WITH_CUDA
@@ -54,6 +55,27 @@ static const std::array<const char*, 80> kCocoNames = {
     "refrigerator", "book", "clock", "vase", "scissors", "teddy bear",
     "hair drier", "toothbrush"
 };
+
+#ifdef ZM_WITH_DIRECTML
+// ORT loads DirectML.dll itself, with the default search order (exe folder, then
+// System32), so it can pick up the inbox copy instead of the version ORT pins.
+// Load the copy next to this plugin first; ORT's later load then reuses it.
+// Returns the path loaded, or empty if there is no copy beside the plugin.
+std::string preloadPluginDirectML() {
+    HMODULE self = nullptr;
+    if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            reinterpret_cast<LPCSTR>(&preloadPluginDirectML), &self))
+        return {};
+    char buf[MAX_PATH];
+    const DWORD n = GetModuleFileNameA(self, buf, MAX_PATH);
+    if (n == 0 || n == MAX_PATH) return {};
+    std::string path(buf, n);
+    path = path.substr(0, path.find_last_of("\\/") + 1) + "DirectML.dll";
+    if (GetFileAttributesA(path.c_str()) == INVALID_FILE_ATTRIBUTES) return {};
+    return LoadLibraryA(path.c_str()) ? path : std::string{};
+}
+#endif
 
 // Ort::Session takes const ORTCHAR_T*: char on POSIX, wchar_t on Windows.
 std::basic_string<ORTCHAR_T> ortPath(const std::string& p) {
@@ -222,6 +244,9 @@ static int detect_onnx_start(zm_plugin_t* plugin, zm_host_api_t* host, void* hos
     // execution; if anything fails we leave the CPU EP in place.
     if (ctx->ep == "dml" || ctx->ep == "directml") {
 #ifdef ZM_WITH_DIRECTML
+        const std::string dml = preloadPluginDirectML();
+        ZM_LOG_INFO("detect_onnx: DirectML.dll from %s",
+                    dml.empty() ? "the default search path (none beside the plugin)" : dml.c_str());
         try {
             ctx->sessionOptions.DisableMemPattern();
             ctx->sessionOptions.SetExecutionMode(ORT_SEQUENTIAL);
