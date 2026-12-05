@@ -298,6 +298,51 @@ TEST(WorkerLinkTest, StreamMetadataBecomesHello) {
     link.stop();
 }
 
+// One capture plugin can emit several streams (main + sub), but the socket has
+// one video stream. Only the chosen capture stream may claim it; without a choice
+// the first stream seen does.
+TEST(WorkerLinkTest, CarriesOneCaptureStream) {
+    zm::WorkerLink link(/*monitor_id=*/22, temp_socket_path(22));
+    EXPECT_TRUE(link.carriesCaptureStream(3));   // unset: first seen claims it
+    EXPECT_TRUE(link.carriesCaptureStream(3));
+    EXPECT_FALSE(link.carriesCaptureStream(0));
+    link.setCaptureStream(0);                    // a new pipeline resets the claim
+    EXPECT_TRUE(link.carriesCaptureStream(0));
+    EXPECT_FALSE(link.carriesCaptureStream(3));
+    link.setCaptureStream(-1);
+    EXPECT_TRUE(link.carriesCaptureStream(5));
+    EXPECT_FALSE(link.carriesCaptureStream(0));
+}
+
+// Another capture stream's StreamMetadata must not replace the socket's HELLO
+// (it used to, bumping the generation on every camera that connected).
+TEST(WorkerLinkTest, OtherCaptureStreamMetadataIgnored) {
+    const std::string path = temp_socket_path(23);
+    zm::WorkerLink link(/*monitor_id=*/23, path);
+    link.setCaptureStream(1);
+    ASSERT_TRUE(link.start());
+    link.publishEventJson(R"({"event":"StreamMetadata","stream_id":1,"codec_id":27,"width":1280,"height":720})");
+    link.publishEventJson(R"({"event":"StreamMetadata","stream_id":0,"codec_id":27,"width":640,"height":360})");
+    link.publishEventJson(R"({"event":"StreamMetadata","stream_id":2,"codec_id":173,"width":352,"height":288})");
+
+    int client = connect_client(path);
+    ASSERT_GE(client, 0);
+    ss::Header h;
+    std::vector<uint8_t> body;
+    bool gotHello = false;
+    while (!gotHello && wait_readable(client, 2000) && read_msg(client, h, &body))
+        gotHello = (h.type == static_cast<uint8_t>(ss::MessageType::Hello));
+    ASSERT_TRUE(gotHello);
+    ss::HelloInfo info;
+    ASSERT_TRUE(ss::ParseHello(body.data(), body.size(), info));
+    EXPECT_EQ(info.width, 1280u);
+    EXPECT_EQ(info.codec_id, 27u);
+    EXPECT_EQ(h.generation, 0u);  // no reconfigure from the other streams
+
+    zm_closefd(client);
+    link.stop();
+}
+
 // A consumer that connects AFTER stream params were established must still get a
 // Hello on connect (cached + replayed), so it can initialize its decoder without
 // waiting for the next generation bump.

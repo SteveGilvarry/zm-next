@@ -632,6 +632,11 @@ void WorkerLink::publishEventJson(const std::string& unredacted_event_json) {
     // The capture plugin's StreamMetadata event carries codec parameters; turn it
     // into a Hello (the media handshake) rather than a generic Event.
     if (obj && j.value("event", std::string{}) == "StreamMetadata") {
+        // Only the carried capture stream may set the socket's HELLO; another
+        // stream's parameters would replace it and bump the generation.
+        if (j.contains("stream_id") && j["stream_id"].is_number_unsigned() &&
+            !carriesCaptureStream(j["stream_id"].get<uint32_t>()))
+            return;
         std::vector<uint8_t> extradata;
         if (j.contains("extradata") && j["extradata"].is_string())
             extradata = base64_decode(j["extradata"].get<std::string>());
@@ -747,6 +752,32 @@ void WorkerLink::setStreamParams(uint32_t stream, uint32_t codec_id,
             enqueue(hello_audio_, /*video=*/false, /*audio=*/true, /*events=*/false);
         }
     }
+}
+
+void WorkerLink::setCaptureStream(int64_t stream_id) {
+    capture_stream_.store(stream_id < 0 ? -1 : stream_id);
+    capture_stream_set_.store(stream_id >= 0);
+    other_stream_warned_.store(false);
+}
+
+bool WorkerLink::carriesCaptureStream(uint32_t stream_id) {
+    int64_t carried = capture_stream_.load(std::memory_order_relaxed);
+    if (carried < 0 && capture_stream_.compare_exchange_strong(carried, stream_id)) {
+        std::cerr << "[WorkerLink] socket carries capture stream " << stream_id
+                  << " (first seen)" << std::endl;
+        return true;
+    }
+    if (carried == static_cast<int64_t>(stream_id)) return true;
+    if (!other_stream_warned_.exchange(true)) {
+        // Once per pipeline start: the frame path calls this for every frame.
+        std::cerr << "[WorkerLink] WARN: capture stream " << stream_id
+                  << " goes to pipeline stages only; the socket carries stream "
+                  << carried
+                  << (capture_stream_set_.load() ? " (worker_stream)"
+                                                 : " (first seen; set worker_stream on the input node to choose)")
+                  << std::endl;
+    }
+    return false;
 }
 
 void WorkerLink::sendMedia(uint32_t stream, bool keyframe, int64_t pts_us,

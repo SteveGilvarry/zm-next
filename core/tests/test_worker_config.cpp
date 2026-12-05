@@ -128,6 +128,19 @@ TEST(WorkerConfig, NodeRules) {
     EXPECT_TRUE(has_error(errors, "plugins[2].kind", "is required"));
     EXPECT_TRUE(has_error(errors, "plugins[2].id", "must be a string"));
 
+    // worker_stream: a non-negative integer, on the input (top-level) node only.
+    const json ws = {{"plugins", json::array({
+        {{"kind", "capture_rtsp_multi"}, {"worker_stream", 1},
+         {"children", json::array({{{"kind", "tracker"}, {"worker_stream", 0}}})}},
+        {{"kind", "capture_file"}, {"worker_stream", -1}},
+        {{"kind", "capture_file"}, {"worker_stream", "main"}},
+    })}};
+    const auto wsErrors = validate_pipeline(ws, cat, json::object());
+    EXPECT_FALSE(has_error(wsErrors, "plugins[0].worker_stream", "")) << dump(wsErrors);
+    EXPECT_TRUE(has_error(wsErrors, "plugins[0].children[0].worker_stream", "only allowed on the input"));
+    EXPECT_TRUE(has_error(wsErrors, "plugins[1].worker_stream", ">= 0"));
+    EXPECT_TRUE(has_error(wsErrors, "plugins[2].worker_stream", ">= 0"));
+
     EXPECT_TRUE(has_error(validate_pipeline({{"plugins", json::array()}}, cat, json::object()), "plugins", "non-empty"));
     EXPECT_TRUE(has_error(validate_pipeline(p, cat, {{"k", 5}}), "secrets.k", "must be a string"));
 }

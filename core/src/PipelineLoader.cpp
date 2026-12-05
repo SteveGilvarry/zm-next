@@ -84,6 +84,8 @@ bool PipelineLoader::loadText(const std::string& json_text) {
                 pcfg.config_json = plugin["cfg"].dump();
             if (plugin.contains("queue_depth") && plugin["queue_depth"].is_number_integer())
                 pcfg.queue_depth = plugin["queue_depth"].get<int>();
+            if (plugin.contains("worker_stream") && plugin["worker_stream"].is_number_unsigned())
+                pcfg.worker_stream = plugin["worker_stream"].get<int64_t>();
             const int myIndex = static_cast<int>(pipeline_.size());
             pipeline_.push_back(std::move(pcfg));
             // Recurse into children, appending their indices to this node.

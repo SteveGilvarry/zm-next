@@ -45,12 +45,15 @@ void CaptureThread::onFrame(const void* buf, size_t size) {
 
     // Compressed access units go to the worker link as one refcounted copy shared
     // by every consumer queue. With no client connected only video keyframes are
-    // copied, to keep the cached keyframe a late joiner starts from.
+    // copied, to keep the cached keyframe a late joiner starts from. Only one
+    // capture stream feeds the link (WorkerLink::setCaptureStream); the input's
+    // children get every stream.
     if (link_) {
         const bool isVideo = (hdr->hw_type == ZM_FRAME_COMPRESSED);
         const bool isAudio = (hdr->hw_type == ZM_FRAME_COMPRESSED_AUDIO);
         const bool keyframe = (hdr->flags & 1) != 0;
-        if ((isVideo || isAudio) && link_->wantsMedia(isVideo && keyframe)) {
+        if ((isVideo || isAudio) && link_->carriesCaptureStream(hdr->stream_id) &&
+            link_->wantsMedia(isVideo && keyframe)) {
             const auto* payload = static_cast<const uint8_t*>(buf) + sizeof(zm_frame_hdr_t);
             auto shared = std::make_shared<std::vector<uint8_t>>(payload, payload + (size - sizeof(zm_frame_hdr_t)));
             // WorkerLink StreamKind: 1 = VIDEO, 2 = AUDIO.

@@ -25,6 +25,9 @@ struct PluginConfig {
     // Bounded input-queue depth for this stage's thread (drop-oldest when full).
     // Small for low-latency detectors; large for recorders that shouldn't drop.
     int queue_depth = 16;
+    // Input node only: the capture stream_id the worker socket carries (see
+    // WorkerLink::setCaptureStream). -1 = the first stream seen.
+    int64_t worker_stream = -1;
 };
 
 class PluginManager {

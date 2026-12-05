@@ -39,6 +39,13 @@ optional with the defaults shown. Common keys:
   low-latency detectors and a large value (e.g. 120) for recorders that shouldn't
   drop. Each non-input plugin runs on its own thread, so a slow stage drops its
   own backlog instead of stalling capture, recording, or sibling branches.
+- `worker_stream` (node-level, input node only): the capture `stream_id` sent to
+  the worker socket. The socket carries one video and one audio stream, so when a
+  capture emits several (say a camera's main stream as 0 and its sub stream as 1)
+  only this one reaches zm-api; every stream still reaches the input's children.
+  Absent = the first stream seen, with a warning in the log when another appears.
+  Pair it with `stream_filter` on `decode_ffmpeg`: one decoder fed two streams
+  produces garbage.
 - `stream_filter`: array of stream ids; empty/absent = all streams.
 - `frame_width` / `frame_height`: required by plugins that read decoded pixels
   (the frame header has no dimensions), set to the decoder's output size.
