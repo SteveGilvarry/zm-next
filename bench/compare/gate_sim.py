@@ -3,8 +3,8 @@
 
 A dump has one JSON line per frame: the gate's |luma diff| histogram and every
 detection of a full-frame inference. From that, any threshold / min-cells
-setting, fixed or adaptive, can be scored in seconds instead of re-running
-the clip.
+setting, fixed or self-tuning, can be scored in seconds instead of re-running
+the clip. With --events it scores what real workers published instead.
 
 Two references, both per second of clip time:
   zmc     seconds zmc had an alarm frame (run_motion_agreement.sh output)
@@ -77,36 +77,84 @@ def percentile(hist, q):
     return float(len(hist) - 1)
 
 
-class Fixed:
-    def __init__(self, thr, cells):
-        self.thr, self.cells = thr, cells
-        self.name = f"fixed thr={thr} cells={cells}"
+class Tuned:
+    """What decode_detect does (plugins/decode_detect/gate_tuner.hpp): the gate
+    must fire on `persist` frames in a row, and with teach=True the detector
+    scales min_cells up when firing frames hold nothing that moved and down
+    when a probe of a quiet frame finds something."""
+
+    def __init__(self, thr=25, cells=324, persist=1, teach=False, probe_s=5.0,
+                 lo=0.2, hi=8.0, window=50, floor=0.3, still=0.8, min_conf=50):
+        self.thr, self.cells, self.persist, self.teach, self.probe_s = thr, cells, persist, teach, probe_s
+        self.lo, self.hi, self.window, self.floor, self.still, self.min_conf = lo, hi, window, floor, still, min_conf
+        self.ref_max = max(5.0, 2 * probe_s + 1)
+        self.run, self.scale, self.seen = 0, 1.0, []
+        self.last_inf, self.gap = -1e18, probe_s
+        self.useful = self.useless = self.probes = self.infers = 0
+        self.scales = []
+        self.name = f"thr={thr} cells={cells} persist={persist}" + (" self_tune" if teach else "")
+
+    def grade(self, t, dets):
+        ref = None
+        for seen_t, seen in self.seen:
+            if 0.4 <= t - seen_t <= self.ref_max:
+                ref = seen
+        moved = None
+        if ref is not None:
+            moved = any(d[1] >= self.min_conf and
+                        not any(o[0] == d[0] and iou(o[2:], d[2:]) >= self.still for o in ref) for d in dets)
+        self.seen.append((t, dets))
+        self.seen = [x for x in self.seen if t - x[0] <= self.ref_max + 1]
+        self.last_inf = t
+        self.infers += 1
+        return moved
 
     def fire(self, f, moving):
-        return count_over(f["hist"], self.thr) >= self.cells
-
-
-class NoiseRelative:
-    """Option 1: threshold = k x a running noise estimate, clamped."""
-
-    def __init__(self, k, cells, q=0.5, lo=6, hi=60, alpha=0.02):
-        self.k, self.cells, self.q, self.lo, self.hi, self.alpha = k, cells, q, lo, hi, alpha
-        self.noise = None
-        self.name = f"noise k={k} cells={cells} q={q}"
-        self.thr_log = []
-
-    def thr(self):
-        if self.noise is None:
-            return 25
-        return int(min(self.hi, max(self.lo, round(self.k * self.noise))))
-
-    def fire(self, f, moving):
-        thr = self.thr()
-        fired = count_over(f["hist"], thr) >= self.cells
-        n = percentile(f["hist"], self.q)
-        self.noise = n if self.noise is None else self.noise + self.alpha * (n - self.noise)
-        self.thr_log.append(thr)
+        t = f["pts"] / 1e6
+        raw = count_over(f["hist"], self.thr) >= max(1, round(self.cells * self.scale))
+        self.run = self.run + 1 if raw else 0
+        fired = raw and self.run >= self.persist
+        if fired:
+            moved = self.grade(t, f["dets"])
+            self.gap = self.probe_s
+            if self.teach and moved is not None:
+                if moved:
+                    self.useful += 1
+                else:
+                    self.useless += 1
+                if self.useful + self.useless >= self.window:
+                    if self.useful / (self.useful + self.useless) < self.floor:
+                        self.scale = min(self.hi, self.scale * 1.25)
+                    self.useful = self.useless = 0
+        elif self.teach and t - self.last_inf >= self.gap:
+            self.probes += 1
+            moved = self.grade(t, f["dets"])
+            if moved is None:
+                self.gap = 0.5
+            else:
+                self.gap = self.probe_s
+                if moved:
+                    self.scale = max(self.lo, self.scale * 0.7)
+                    self.useful = self.useless = 0
+        self.scales.append(self.scale)
         return fired
+
+
+def episodes(secs, gap=5):
+    out = []
+    for s in sorted(secs):
+        if out and s - out[-1][1] <= gap + 1:
+            out[-1][1] = s
+        else:
+            out.append([s, s])
+    return out
+
+
+def episode_hits(got, ref):
+    """(reference episodes, how many the gate overlapped, gate episodes with no reference)"""
+    r, n = episodes(ref), episodes(got)
+    touch = lambda a, b: a[0] <= b[1] + 1 and a[1] >= b[0] - 1
+    return len(r), sum(any(touch(x, y) for y in n) for x in r), sum(not any(touch(x, y) for y in r) for x in n)
 
 
 def seconds(frames, flags):
@@ -146,51 +194,74 @@ def live_seconds(run, variant, start, dur):
     return out
 
 
+def event_seconds(path):
+    """Seconds (by pts) with a motion event in an evcount.py --log file."""
+    out = set()
+    for line in open(path):
+        if '"motion"' in line:
+            out.add(int(json.loads(line)["detail"]["pts_usec"] // 1_000_000))
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--run", required=True, help="run_motion_agreement.sh output directory")
     ap.add_argument("--dump", required=True, help="directory of <clip>.gate.jsonl files")
-    ap.add_argument("--explore", action="store_true", help="print noise statistics per clip")
+    ap.add_argument("--events", help="directory of <clip>.<variant>.jsonl logs from real workers (evcount.py --log); "
+                                     "scored in place of the simulated gates")
     a = ap.parse_args()
 
     ref = zmc_seconds(a.run)
     pct = lambda v: "  -" if v is None else f"{100 * v:3.0f}"
+    total = {}
+    head = (f"  {'gate':38} {'s':>4} | zmc: rec prec same  ep hit extra | moving: rec prec same  ep hit extra"
+            f" | infers scale p10/50/90")
     for clip, (start, dur, alarms) in ref.items():
         path = os.path.join(a.dump, clip + ".gate.jsonl")
         if not os.path.exists(path):
             continue
         frames = load_dump(path)
-        span = range(1, int(dur) - 1)
-        moving = moving_flags(frames)
-        mov_s = seconds(frames, moving) & set(span)
-
-        # Line the dump up with the live run: the default gate fired in both.
-        base = seconds(frames, [count_over(f["hist"], 25) >= 324 for f in frames])
-        live = live_seconds(a.run, "default", start, dur)
-        shift = max(range(-4, 5), key=lambda k: sum(((s + k) in live) == (s in base) for s in span))
-        zmc = {int(t - start) - shift for t in alarms if 0 <= t - start < dur} & set(span)
-
-        print(f"\n{clip}: {len(frames)} frames, shift {shift:+d}s, zmc {len(zmc)}s, moving objects {len(mov_s)}s, "
-              f"zmc vs moving: recall {pct(score(zmc, mov_s, span)['recall'])} precision {pct(score(zmc, mov_s, span)['precision'])}")
-        if a.explore:
-            for q in (0.5, 0.75, 0.9, 0.99):
-                v = sorted(percentile(f["hist"], q) for f in frames)
-                print(f"  |diff| p{int(q * 100)} per frame: median {v[len(v) // 2]:.2f}  p10 {v[len(v) // 10]:.2f}  p90 {v[len(v) * 9 // 10]:.2f}")
-        tuners = [Fixed(25, 324), Fixed(25, 65), Fixed(40, 650)]
-        for k in (3, 4, 6, 8):
-            for cells in (65, 324, 650):
-                tuners.append(NoiseRelative(k, cells, q=0.9))
-        print(f"  {'gate':30} {'s':>4} | zmc rec prec same | moving rec prec same | thr")
-        for t in tuners:
-            flags = [t.fire(f, m) for f, m in zip(frames, moving)]
-            got = seconds(frames, flags) & set(span)
+        span = set(range(1, int(dur) - 1))
+        mov_s = seconds(frames, moving_flags(frames)) & span
+        zmc = {int(t - start) for t in alarms if 0 <= t - start < dur} & span
+        zs = score(zmc, mov_s, span)
+        print(f"\n{clip}: zmc {len(zmc)} s, moving objects {len(mov_s)} s; zmc against moving objects: "
+              f"recall {pct(zs['recall'])} precision {pct(zs['precision'])} same {pct(zs['same'])}")
+        print(head)
+        rows = []
+        if a.events:
+            for name in sorted(os.listdir(a.events)):
+                if name.startswith(clip + ".") and name.endswith(".jsonl"):
+                    rows.append((name[len(clip) + 1:-6], event_seconds(os.path.join(a.events, name)) & span, None))
+        else:
+            for t in (Tuned(), Tuned(cells=65), Tuned(persist=3), Tuned(cells=65, persist=3),
+                      Tuned(persist=3, teach=True), Tuned(cells=65, persist=3, teach=True)):
+                got = seconds(frames, [t.fire(f, None) for f in frames]) & span
+                rows.append((t.name, got, t))
+        for name, got, t in rows:
             z, m = score(got, zmc, span), score(got, mov_s, span)
-            thr = ""
-            if getattr(t, "thr_log", None):
-                v = sorted(t.thr_log)
-                thr = f"{v[len(v) // 10]}-{v[len(v) // 2]}-{v[len(v) * 9 // 10]}"
-            print(f"  {t.name:30} {len(got):4} | {pct(z['recall']):>7} {pct(z['precision']):>4} {pct(z['same']):>4} "
-                  f"| {pct(m['recall']):>10} {pct(m['precision']):>4} {pct(m['same']):>4} | {thr}")
+            ze, me = episode_hits(got, zmc), episode_hits(got, mov_s)
+            extra = ""
+            if t is not None:
+                v = sorted(t.scales)
+                extra = f"{t.infers:6} {v[len(v) // 10]:.2f}/{v[len(v) // 2]:.2f}/{v[len(v) * 9 // 10]:.2f}"
+            print(f"  {name:38} {len(got):4} | {pct(z['recall']):>8} {pct(z['precision']):>4} {pct(z['same']):>4} "
+                  f"{ze[0]:3} {ze[1]:3} {ze[2]:5} | {pct(m['recall']):>11} {pct(m['precision']):>4} {pct(m['same']):>4} "
+                  f"{me[0]:3} {me[1]:3} {me[2]:5} | {extra}")
+            acc = total.setdefault(name, [0] * 12)
+            near = lambda s, other: any(s + d in other for d in (-1, 0, 1))
+            add = [len(got), len(span),
+                   sum(near(s, got) for s in zmc), len(zmc), sum(near(s, zmc) for s in got),
+                   sum((s in got) == (s in zmc) for s in span),
+                   sum(near(s, got) for s in mov_s), len(mov_s), sum(near(s, mov_s) for s in got),
+                   sum((s in got) == (s in mov_s) for s in span), ze[0] - ze[1], me[0] - me[1]]
+            total[name] = [x + y for x, y in zip(acc, add)]
+    print("\nall clips")
+    print(f"  {'gate':38} {'s':>5} | zmc: rec prec same missed-ep | moving: rec prec same missed-ep")
+    for name, c in total.items():
+        g = max(1, c[0])
+        print(f"  {name:38} {c[0]:5} | {100 * c[2] / max(1, c[3]):8.0f} {100 * c[4] / g:4.0f} {100 * c[5] / c[1]:4.0f} {c[10]:9} "
+              f"| {100 * c[6] / max(1, c[7]):11.0f} {100 * c[8] / g:4.0f} {100 * c[9] / c[1]:4.0f} {c[11]:9}")
 
 
 if __name__ == "__main__":

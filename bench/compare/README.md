@@ -13,7 +13,10 @@ build, sudo, and a second machine on the LAN for viewers.
 | `mediamtx-replay.yml` | server | Replays recorded clips as `rtsp://127.0.0.1:8554/replayN`, stream copy, looping, real time. |
 | `run_replay.sh` | server | Replay monitors (Id > 100, copies of the real ones pointed at mediamtx) with the real cameras' capture off. `ENGINE=zmc|zmnext` (zmnext = `UseZmNext=1`, zm-api's generated pipeline), `MODE=capture|motion`, `DECODING`. Samples CPU/memory/GPU; restores every monitor's settings. |
 | `run_zmnext_replay.sh` | server | zm-core workers run directly on the replays with hand-written pipelines: `TIER=capture|cpu-motion|nvdec-motion|cuda-detect`. |
-| `evcount.py` | server | Subscribes to events only on zm-next worker sockets and counts EVENTs by code and type. |
+| `evcount.py` | server | Subscribes to events only on zm-next worker sockets and counts EVENTs by code and type; `--log DIR` also writes a timeline of every event. |
+| `run_motion_agreement.sh` | server (sudo) | Replays clips once to a zmc replay monitor (full-frame zone) and to one zm-core worker per gate setting at the same time, logs both against the wall clock, restores the monitor. Uses port 8654, since ZoneMinder's `zm_rtsp_server` may hold 8554. |
+| `agree.py` | server | Scores a `run_motion_agreement.sh` run: per clip and gate setting, seconds and episodes of motion against zmc. |
+| `gate_sim.py` | server | Replays gate decisions offline from a `ZM_GATE_DUMP` file (per-frame difference histogram and full-frame detections, CUDA) and scores fixed, persistent and self-tuning settings against zmc and against moving objects; `--events` scores real workers' logs instead. |
 | `install_zmnext_opt.sh` | server | Installs a build self-contained under `/opt/zm-next` (binary, plugins, libraries with `$ORIGIN` runpaths, model) for zm-api to spawn. |
 
 Recording clips from the cameras: `ffmpeg -rtsp_transport tcp -i <camera url> -t 900 -c copy -an clip.mp4`
