@@ -6,9 +6,11 @@
 #include "zm/EventBus.hpp"
 #include "zm/Redactor.hpp"
 #include "zm/StageRunner.hpp"
-#include <dlfcn.h>
 #include <iostream>
 #include <cstring>
+#include <string>
+
+#include "zm/dl_compat.hpp"   // zm_dlopen/zm_dlsym/zm_dlclose/zm_dlerror
 
 // Global host API for v1 plugins
 // Route plugin logs to stdout so VS Code Debug Console can capture them
@@ -67,16 +69,16 @@ PluginManager::PluginManager() {}
 
 PluginManager::~PluginManager() {
     for (auto &handle : handles_) {
-        dlclose(handle);
+        zm_dlclose(handle);
     }
 }
 
 
 // Legacy: load a single plugin (for tests)
 bool PluginManager::loadPlugin(const std::string &path) {
-    void *handle = dlopen(path.c_str(), RTLD_NOW);
+    void *handle = zm_dlopen(path.c_str());
     if (!handle) {
-        std::cerr << "Failed to load plugin: " << dlerror() << std::endl;
+        std::cerr << "Failed to load plugin: " << zm_dlerror() << std::endl;
         return false;
     }
     handles_.push_back(handle);
@@ -87,16 +89,16 @@ bool PluginManager::loadPlugin(const std::string &path) {
 bool PluginManager::loadPipeline(const std::vector<PluginConfig>& pipeline) {
     pipeline_.clear();
     for (const auto& pcfg : pipeline) {
-        void* handle = dlopen(pcfg.path.c_str(), RTLD_NOW);
+        void* handle = zm_dlopen(pcfg.path.c_str());
         if (!handle) {
-            std::cerr << "Failed to load plugin: " << pcfg.path << ": " << dlerror() << std::endl;
+            std::cerr << "Failed to load plugin: " << pcfg.path << ": " << zm_dlerror() << std::endl;
             return false;
         }
         using init_fn_t = void(*)(zm_plugin_t*);
-        auto init_fn = (init_fn_t)dlsym(handle, "zm_plugin_init");
+        auto init_fn = (init_fn_t)zm_dlsym(handle, "zm_plugin_init");
         if (!init_fn) {
             std::cerr << "zm_plugin_init not found in " << pcfg.path << std::endl;
-            dlclose(handle);
+            zm_dlclose(handle);
             return false;
         }
         PluginInstance inst;

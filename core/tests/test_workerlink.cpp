@@ -1,3 +1,6 @@
+// net_compat.hpp pulls in <winsock2.h> first on Windows (before any <windows.h>).
+#include "zm/net_compat.hpp"
+
 #include "zm/WorkerLink.hpp"
 #include "zm/stream_socket_protocol.hpp"
 #include "zm/EventBus.hpp"
@@ -5,10 +8,6 @@
 #include <nlohmann/json.hpp>
 #include <gtest/gtest.h>
 
-#include <sys/socket.h>
-#include <sys/un.h>
-#include <unistd.h>
-#include <poll.h>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
@@ -18,14 +17,24 @@
 #include <thread>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
 
 namespace ss = zm::stream_socket;
 using json = nlohmann::json;
 
 namespace {
 
+// AF_UNIX on Windows carries no peer credentials, so every peer is an observer
+// there and the tests that need a control peer cannot run.
+#if defined(_WIN32)
+#define ZM_NEEDS_CONTROL_PEER() GTEST_SKIP() << "no peer credentials on Windows"
+#else
+#define ZM_NEEDS_CONTROL_PEER() (void)0
+#endif
+
 int connect_client(const std::string& path) {
-    int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    zm_net_init();
+    int fd = static_cast<int>(::socket(AF_UNIX, SOCK_STREAM, 0));
     EXPECT_GE(fd, 0);
     sockaddr_un addr{};
     addr.sun_family = AF_UNIX;
@@ -36,20 +45,23 @@ int connect_client(const std::string& path) {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     ADD_FAILURE() << "could not connect to " << path;
-    ::close(fd);
+    zm_closefd(fd);
     return -1;
 }
 
 bool wait_readable(int fd, int timeout_ms) {
-    pollfd p{fd, POLLIN, 0};
-    return ::poll(&p, 1, timeout_ms) > 0 && (p.revents & POLLIN);
+    pollfd p{};
+    p.fd = static_cast<decltype(p.fd)>(fd);
+    p.events = POLLIN;
+    p.revents = 0;
+    return zm_poll(&p, 1, timeout_ms) > 0 && (p.revents & POLLIN);
 }
 
 bool read_n(int fd, void* buf, size_t n) {
     size_t off = 0;
     auto* p = static_cast<uint8_t*>(buf);
     while (off < n) {
-        ssize_t r = ::read(fd, p + off, n - off);
+        ssize_t r = zm_readfd(fd, p + off, n - off);
         if (r <= 0) return false;
         off += static_cast<size_t>(r);
     }
@@ -81,9 +93,9 @@ void write_msg(int fd, ss::MessageType type, ss::StreamId stream, int64_t pts,
     h.pts_us = static_cast<uint64_t>(pts);
     uint8_t hb[ss::kHeaderSize];
     ss::SerializeHeader(h, hb);
-    ASSERT_EQ(::write(fd, hb, ss::kHeaderSize), static_cast<ssize_t>(ss::kHeaderSize));
+    ASSERT_EQ(zm_writefd(fd, hb, ss::kHeaderSize), static_cast<ssize_t>(ss::kHeaderSize));
     if (!body.empty())
-        ASSERT_EQ(::write(fd, body.data(), body.size()), static_cast<ssize_t>(body.size()));
+        ASSERT_EQ(zm_writefd(fd, body.data(), body.size()), static_cast<ssize_t>(body.size()));
 }
 
 void send_subscribe(int fd, bool video, bool audio = false, bool events = true) {
@@ -91,8 +103,18 @@ void send_subscribe(int fd, bool video, bool audio = false, bool events = true) 
     write_msg(fd, ss::MessageType::Subscribe, ss::StreamId::Monitor, 0, s.dump());
 }
 
+// AF_UNIX socket directory: Windows has no /tmp, so use %TEMP%.
+inline std::string sock_dir() {
+#if defined(_WIN32)
+    const char* t = std::getenv("TEMP");
+    return std::string(t ? t : ".") + "\\";
+#else
+    return "/tmp/";
+#endif
+}
+
 std::string temp_socket_path(int n = -1) {
-    std::string p = std::string("/tmp/zm_wl_test_") + std::to_string(::getpid());
+    std::string p = sock_dir() + "zm_wl_test_" + std::to_string(zm_getpid());
     if (n >= 0) p += "_" + std::to_string(n);
     return p + ".sock";
 }
@@ -111,8 +133,8 @@ bool wait_registered(int fd) {
     h.stream = static_cast<uint8_t>(ss::StreamId::Monitor);
     uint8_t hb[ss::kHeaderSize];
     ss::SerializeHeader(h, hb);
-    if (::write(fd, hb, ss::kHeaderSize) != static_cast<ssize_t>(ss::kHeaderSize)) return false;
-    if (::write(fd, ping.data(), ping.size()) != static_cast<ssize_t>(ping.size())) return false;
+    if (zm_writefd(fd, hb, ss::kHeaderSize) != static_cast<ssize_t>(ss::kHeaderSize)) return false;
+    if (zm_writefd(fd, ping.data(), ping.size()) != static_cast<ssize_t>(ping.size())) return false;
     for (int i = 0; i < 20; ++i) {
         if (!wait_readable(fd, 2000)) return false;
         ss::Header rh;
@@ -150,11 +172,12 @@ TEST(WorkerLinkTest, SnapshotOnConnectThenEvent) {
     EXPECT_EQ(ev.code, ss::kEventDetection);
     EXPECT_NE(ev.json_detail.find("1234"), std::string::npos);
 
-    ::close(client);
+    zm_closefd(client);
     link.stop();
 }
 
 TEST(WorkerLinkTest, CommandRequestResponse) {
+    ZM_NEEDS_CONTROL_PEER();
     const std::string path = temp_socket_path();
     zm::WorkerLink link(/*monitor_id=*/1, path);
     link.setCommandHandler([](const std::string& name, const std::string& args) {
@@ -181,7 +204,7 @@ TEST(WorkerLinkTest, CommandRequestResponse) {
     EXPECT_TRUE(resp["ok"]);
     EXPECT_NE(resp["data"].get<std::string>().find("3"), std::string::npos);
 
-    ::close(client);
+    zm_closefd(client);
     link.stop();
 }
 
@@ -211,7 +234,7 @@ TEST(WorkerLinkTest, EventsOnlyConsumerGetsNoMedia) {
     ASSERT_TRUE(ss::ParseEvent(body.data(), body.size(), ev));
     EXPECT_EQ(ev.code, ss::kEventCaptureFailed);
 
-    ::close(client);
+    zm_closefd(client);
     link.stop();
 }
 
@@ -237,7 +260,7 @@ TEST(WorkerLinkTest, VideoSubscriberReceivesMediaPayload) {
     EXPECT_EQ(h.pts_us, 4242u);
     EXPECT_EQ(body, au);  // payload arrived intact
 
-    ::close(client);
+    zm_closefd(client);
     link.stop();
 }
 
@@ -267,7 +290,7 @@ TEST(WorkerLinkTest, StreamMetadataBecomesHello) {
     ASSERT_EQ(info.extradata.size(), 4u);
     EXPECT_EQ(info.extradata[3], 3);
 
-    ::close(client);
+    zm_closefd(client);
     link.stop();
 }
 
@@ -298,7 +321,7 @@ TEST(WorkerLinkTest, HelloReplayedToLateConsumer) {
     EXPECT_EQ(info.codec_id, 27u);
     EXPECT_EQ(info.width, 1280u);
 
-    ::close(client);
+    zm_closefd(client);
     link.stop();
 }
 
@@ -322,7 +345,7 @@ TEST(WorkerLinkTest, ReconnectReceivesHelloAgain) {
         ss::HelloInfo info;
         ASSERT_TRUE(ss::ParseHello(body.data(), body.size(), info));
         EXPECT_EQ(info.width, 800u);
-        ::close(client);  // disconnect; the worker must reap us and serve the next
+        zm_closefd(client);  // disconnect; the worker must reap us and serve the next
         std::this_thread::sleep_for(std::chrono::milliseconds(30));
     }
     link.stop();
@@ -355,7 +378,7 @@ TEST(WorkerLinkTest, ColdStartAlwaysReceivesMedia) {
         }
         EXPECT_TRUE(gotMedia) << "trial " << t << ": consumer never received media";
 
-        ::close(client);
+        zm_closefd(client);
         link.stop();
     }
 }
@@ -384,7 +407,7 @@ TEST(WorkerLinkTest, HealthEventRefreshesSnapshot) {
     EXPECT_EQ(ev.code, ss::kEventConnectionFailed);
     EXPECT_NE(ev.message.find("dead input"), std::string::npos);
 
-    ::close(client);
+    zm_closefd(client);
     link.stop();
 }
 
@@ -410,7 +433,7 @@ TEST(WorkerLinkTest, RecordingSavedEvent) {
     EXPECT_EQ(ev.code, ss::kEventRecordingSaved);
     EXPECT_NE(ev.json_detail.find("1.mp4"), std::string::npos);
 
-    ::close(client);
+    zm_closefd(client);
     link.stop();
 }
 
@@ -438,7 +461,7 @@ TEST(WorkerLinkTest, RecordingOpeningEvent) {
     EXPECT_NE(ev.json_detail.find("14-7-1"), std::string::npos);
     EXPECT_NE(ev.json_detail.find("detection"), std::string::npos);
 
-    ::close(client);
+    zm_closefd(client);
     link.stop();
 }
 
@@ -446,6 +469,7 @@ TEST(WorkerLinkTest, RecordingOpeningEvent) {
 // command handler with the cmd name + full payload; when the handler dispatches
 // it onto the event bus (as zm-core does), a bus subscriber receives it.
 TEST(WorkerLinkTest, CmdStyleCommandDispatchedToBus) {
+    ZM_NEEDS_CONTROL_PEER();
     const std::string path = temp_socket_path(990);
     zm::WorkerLink link(/*monitor_id=*/15, path);
 
@@ -487,7 +511,7 @@ TEST(WorkerLinkTest, CmdStyleCommandDispatchedToBus) {
     EXPECT_EQ(d["clip_token"], "15-7-1");
 
     zm::EventBus::instance().unsubscribe("plugin_event", sub);
-    ::close(client);
+    zm_closefd(client);
     link.stop();
 }
 
@@ -498,6 +522,7 @@ TEST(WorkerLinkTest, CmdStyleCommandDispatchedToBus) {
 // this self-deadlocked and the socket went dead (found with store_snapshot's
 // snapshot_now). Both the Response and the result EVENT must now arrive.
 TEST(WorkerLinkTest, CommandAnsweredSynchronouslyDoesNotDeadlock) {
+    ZM_NEEDS_CONTROL_PEER();
     // A deadlock would hang link.stop() too; fail loudly instead of hanging ctest.
     std::atomic<bool> finished{false};
     std::thread watchdog([&] {
@@ -562,7 +587,7 @@ TEST(WorkerLinkTest, CommandAnsweredSynchronouslyDoesNotDeadlock) {
 
     zm::EventBus::instance().unsubscribe("plugin_event", plugin);
     zm::EventBus::instance().unsubscribe("plugin_event", bridge);
-    ::close(client);
+    zm_closefd(client);
     link.stop();
     finished.store(true);
     watchdog.join();
@@ -596,7 +621,7 @@ TEST(WorkerLinkTest, ReviewAssetsEvent) {
     EXPECT_TRUE(ev.message.empty());
     EXPECT_NE(ev.json_detail.find("16-7-1"), std::string::npos);
 
-    ::close(client);
+    zm_closefd(client);
     link.stop();
 }
 
@@ -633,8 +658,8 @@ TEST(WorkerLinkTest, StreamAuthFailedIsJsonStatusAndSnapshot) {
     ASSERT_TRUE(ss::ParseEvent(body.data(), body.size(), ev));
     EXPECT_EQ(ev.code, ss::kEventStreamAuthFailed);
 
-    ::close(first);
-    ::close(second);
+    zm_closefd(first);
+    zm_closefd(second);
     link.stop();
 }
 
@@ -663,7 +688,7 @@ TEST(WorkerLinkTest, WantsMediaTracksMediaSubscribers) {
     ASSERT_TRUE(wait_registered(fd));
     EXPECT_TRUE(link.wantsMedia(false));
 
-    ::close(fd);
+    zm_closefd(fd);
     bool cleared = false;
     for (int i = 0; i < 100 && !cleared; ++i) {
         cleared = !link.wantsMedia(false);
@@ -695,7 +720,7 @@ TEST(WorkerLinkTest, WorkerStateAndHealthBothReplayedOnConnect) {
     }
     EXPECT_EQ(codes, (std::vector<uint16_t>{ss::kEventWorkerState, ss::kEventConnectionFailed}));
 
-    ::close(fd);
+    zm_closefd(fd);
     link.stop();
 }
 
@@ -704,7 +729,7 @@ TEST(WorkerLinkTest, WorkerStateAndHealthBothReplayedOnConnect) {
 TEST(WorkerLinkTest, ObserverCannotCommandOrTalk) {
     const std::string path = temp_socket_path(960);
     zm::WorkerLink::Config cfg;
-    cfg.control_uids = {static_cast<uint32_t>(::geteuid()) + 4242};  // not us
+    cfg.control_uids = {zm_own_uid() + 4242};  // not us
     zm::WorkerLink link(/*monitor_id=*/18, path, cfg);
     std::atomic<int> commands{0}, talkback{0};
     link.setCommandHandler([&](const std::string&, const std::string&) {
@@ -745,13 +770,14 @@ TEST(WorkerLinkTest, ObserverCannotCommandOrTalk) {
     ASSERT_TRUE(read_msg(client, h, &body));
     EXPECT_EQ(h.type, static_cast<uint8_t>(ss::MessageType::Event));
 
-    ::close(client);
+    zm_closefd(client);
     link.stop();
 }
 
 // The default (no control_uids) accepts this process's own uid, which is what
 // every other test in this file relies on; make that explicit.
 TEST(WorkerLinkTest, OwnUidIsControlByDefault) {
+    ZM_NEEDS_CONTROL_PEER();
     const std::string path = temp_socket_path(955);
     zm::WorkerLink link(/*monitor_id=*/19, path);
     std::atomic<int> commands{0};
@@ -770,13 +796,14 @@ TEST(WorkerLinkTest, OwnUidIsControlByDefault) {
     ASSERT_EQ(h.type, static_cast<uint8_t>(ss::MessageType::Response));
     EXPECT_TRUE(json::parse(body.begin(), body.end())["ok"]);
     EXPECT_EQ(commands.load(), 1);
-    ::close(client);
+    zm_closefd(client);
     link.stop();
 }
 
 // The worker hello is the first frame; control peers see the control-only
 // fields and control_peer=true, observers see neither.
 TEST(WorkerLinkTest, WorkerHelloFirstAndTailoredToPeer) {
+    ZM_NEEDS_CONTROL_PEER();
     const std::string path = temp_socket_path(950);
     const std::string pub = R"({"state":"running","monitor_id":20,"pipeline_hash":"sha256:ab"})";
     const std::string extra = R"({"secrets_fingerprint":"sha256:cd"})";
@@ -792,7 +819,7 @@ TEST(WorkerLinkTest, WorkerHelloFirstAndTailoredToPeer) {
         ss::Header h;
         std::vector<uint8_t> body;
         EXPECT_TRUE(read_msg(client, h, &body));
-        ::close(client);
+        zm_closefd(client);
         link.stop();
         EXPECT_EQ(h.type, static_cast<uint8_t>(ss::MessageType::WorkerHello));
         return json::parse(body.begin(), body.end(), nullptr, false);
@@ -804,7 +831,7 @@ TEST(WorkerLinkTest, WorkerHelloFirstAndTailoredToPeer) {
     EXPECT_EQ(asControl["secrets_fingerprint"], "sha256:cd");
 
     zm::WorkerLink::Config observer;
-    observer.control_uids = {static_cast<uint32_t>(::geteuid()) + 4242};
+    observer.control_uids = {zm_own_uid() + 4242};
     const json asObserver = first_frame(observer);
     EXPECT_EQ(asObserver["control_peer"], false);
     EXPECT_FALSE(asObserver.contains("secrets_fingerprint"));
@@ -830,6 +857,6 @@ TEST(WorkerLinkTest, PeriodicStats) {
     uint64_t sent = 0, dropped = 0;
     EXPECT_TRUE(ss::ParseStats(body.data(), body.size(), sent, dropped));
 
-    ::close(client);
+    zm_closefd(client);
     link.stop();
 }

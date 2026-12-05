@@ -13,6 +13,10 @@
 #ifdef __APPLE__
 #include <coreml_provider_factory.h>
 #endif
+#ifdef ZM_WITH_DIRECTML
+#include <windows.h>
+#include <dml_provider_factory.h>   // DirectML EP (DX12) — Windows GPU inference
+#endif
 #ifdef ZMP_WITH_CUDA
 #include <cuda_runtime.h>
 #include "detect_engine.hpp"
@@ -51,6 +55,32 @@ static const std::array<const char*, 80> kCocoNames = {
     "refrigerator", "book", "clock", "vase", "scissors", "teddy bear",
     "hair drier", "toothbrush"
 };
+
+#ifdef ZM_WITH_DIRECTML
+// ORT loads DirectML.dll itself, with the default search order (exe folder, then
+// System32), so it can pick up the inbox copy instead of the version ORT pins.
+// Load the copy next to this plugin first; ORT's later load then reuses it.
+// Returns the path loaded, or empty if there is no copy beside the plugin.
+std::string preloadPluginDirectML() {
+    HMODULE self = nullptr;
+    if (!GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            reinterpret_cast<LPCSTR>(&preloadPluginDirectML), &self))
+        return {};
+    char buf[MAX_PATH];
+    const DWORD n = GetModuleFileNameA(self, buf, MAX_PATH);
+    if (n == 0 || n == MAX_PATH) return {};
+    std::string path(buf, n);
+    path = path.substr(0, path.find_last_of("\\/") + 1) + "DirectML.dll";
+    if (GetFileAttributesA(path.c_str()) == INVALID_FILE_ATTRIBUTES) return {};
+    return LoadLibraryA(path.c_str()) ? path : std::string{};
+}
+#endif
+
+// Ort::Session takes const ORTCHAR_T*: char on POSIX, wchar_t on Windows.
+std::basic_string<ORTCHAR_T> ortPath(const std::string& p) {
+    return std::basic_string<ORTCHAR_T>(p.begin(), p.end());
+}
 
 struct DetectOnnxCtx {
     zm_host_api_t* host = nullptr;
@@ -207,6 +237,30 @@ static int detect_onnx_start(zm_plugin_t* plugin, zm_host_api_t* host, void* hos
         ZM_LOG_WARN("detect_onnx: CoreML EP not available on this platform, falling back to CPU");
 #endif
     }
+
+    // DirectML execution provider — runs the model on any DX12 device (Intel
+    // Arc/Xe iGPU, AMD, NVIDIA) on Windows. Lowest-friction GPU path: no model
+    // conversion. DML requires the memory pattern optimizer off and sequential
+    // execution; if anything fails we leave the CPU EP in place.
+    if (ctx->ep == "dml" || ctx->ep == "directml") {
+#ifdef ZM_WITH_DIRECTML
+        const std::string dml = preloadPluginDirectML();
+        ZM_LOG_INFO("detect_onnx: DirectML.dll from %s",
+                    dml.empty() ? "the default search path (none beside the plugin)" : dml.c_str());
+        try {
+            ctx->sessionOptions.DisableMemPattern();
+            ctx->sessionOptions.SetExecutionMode(ORT_SEQUENTIAL);
+            Ort::ThrowOnError(OrtSessionOptionsAppendExecutionProvider_DML(
+                static_cast<OrtSessionOptions*>(ctx->sessionOptions), /*device_id=*/0));
+            ZM_LOG_INFO("detect_onnx: DirectML execution provider enabled (DX12 device 0)");
+        } catch (const std::exception& e) {
+            ZM_LOG_WARN("detect_onnx: DirectML EP unavailable, falling back to CPU: %s", e.what());
+        }
+#else
+        ZM_LOG_WARN("detect_onnx: ep=\"%s\" requested but built without ZM_WITH_DIRECTML; "
+                    "rebuild with -DZM_WITH_DIRECTML=ON. Falling back to CPU.", ctx->ep.c_str());
+#endif
+    }
 #ifdef ZMP_WITH_CUDA
     // CUDA execution provider — required for the zero-copy GPU detect path.
     if (ctx->ep == "cuda") {
@@ -263,7 +317,7 @@ static int detect_onnx_start(zm_plugin_t* plugin, zm_host_api_t* host, void* hos
     if (!ctx->engineReady && !ctx->remote && !ctx->modelPath.empty() && ctx->env) {
         try {
             ctx->session = std::make_unique<Ort::Session>(
-                *ctx->env, ctx->modelPath.c_str(), ctx->sessionOptions);
+                *ctx->env, ortPath(ctx->modelPath).c_str(), ctx->sessionOptions);
 
             Ort::AllocatorWithDefaultOptions allocator;
             auto inName = ctx->session->GetInputNameAllocated(0, allocator);
@@ -288,7 +342,7 @@ static int detect_onnx_start(zm_plugin_t* plugin, zm_host_api_t* host, void* hos
     if (ctx->reid && !ctx->reidModelPath.empty() && ctx->env) {
         try {
             ctx->reidSession = std::make_unique<Ort::Session>(
-                *ctx->env, ctx->reidModelPath.c_str(), ctx->sessionOptions);
+                *ctx->env, ortPath(ctx->reidModelPath).c_str(), ctx->sessionOptions);
             Ort::AllocatorWithDefaultOptions alloc;
             ctx->reidInputName = ctx->reidSession->GetInputNameAllocated(0, alloc).get();
             ctx->reidOutputName = ctx->reidSession->GetOutputNameAllocated(0, alloc).get();
@@ -697,12 +751,8 @@ static void detect_onnx_on_frame(zm_plugin_t* plugin, const void* buf, size_t si
     forwardFrame(ctx, buf, size);
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-#define ZM_PLUGIN_EXPORT __attribute__((visibility("default")))
-#else
-#define ZM_PLUGIN_EXPORT
-#endif
-
+// ZM_PLUGIN_EXPORT is provided by zm_plugin.h (handles MSVC __declspec(dllexport)
+// vs GCC/Clang visibility).
 ZM_PLUGIN_EXPORT void zm_plugin_init(zm_plugin_t* plugin) {
     plugin->version = 1;
     plugin->type = ZM_PLUGIN_DETECT;

@@ -176,7 +176,9 @@ TEST(Redactor, ReplacesSecretFormsAndUrlUserinfo) {
     EXPECT_EQ(r.patternCount(), 5u);
     EXPECT_EQ(r.apply("login with p@ss:w/d failed"), "login with *** failed");
     EXPECT_EQ(r.apply("GET rtsp://admin:p%40ss%3Aw%2Fd@10.0.0.5/102"), "GET rtsp://***@10.0.0.5/102");
-    EXPECT_EQ(r.apply(R"({"error":"bad key quo\"te\\x"})"), R"({"error":"bad key ***"})");
+    // Raw strings with \" inside a macro argument break MSVC's legacy preprocessor.
+    const std::string jsonErr = R"({"error":"bad key quo\"te\\x"})";
+    EXPECT_EQ(r.apply(jsonErr), R"({"error":"bad key ***"})");
     EXPECT_EQ(r.apply("abc rtsp://u:other@h/"), "abc rtsp://***@h/");
     EXPECT_EQ(r.apply("p@ss:w/dp@ss:w/d"), "******");
 

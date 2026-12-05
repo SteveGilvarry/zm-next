@@ -26,7 +26,9 @@ set_target_properties(decode_ffmpeg PROPERTIES
     CXX_VISIBILITY_PRESET hidden
     VISIBILITY_INLINES_HIDDEN ON
 )
-target_compile_options(decode_ffmpeg PRIVATE "-fvisibility=hidden")
+if(NOT MSVC)
+    target_compile_options(decode_ffmpeg PRIVATE "-fvisibility=hidden")
+endif()
 target_compile_features(decode_ffmpeg PRIVATE cxx_std_20)
 target_link_libraries(decode_ffmpeg PRIVATE ${ZM_FFMPEG_LIBS} zmcore swscale)
 

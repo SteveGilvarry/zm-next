@@ -7,18 +7,17 @@
 //   sends it as a Command right after connecting and prints the Response. Events
 //   answering a command (they carry "request_id") are printed at more length.
 
+#include "zm/net_compat.hpp"   // winsock2 first on Windows; POSIX sockets elsewhere
 #include "zm/stream_socket_protocol.hpp"
 
-#include <sys/socket.h>
-#include <sys/un.h>
-#include <unistd.h>
-#include <poll.h>
 #include <cstdint>
 #include <cstring>
 #include <ctime>
 #include <string>
 #include <vector>
 #include <iostream>
+#include <thread>
+#include <chrono>
 
 namespace ss = zm::stream_socket;
 
@@ -26,19 +25,26 @@ int main(int argc, char** argv) {
     // Line-buffer stdout so each printed frame/event is emitted immediately when
     // piped (not held in a block buffer and flushed in bursts) — keeps a live feed
     // through `wl_dump | grep ...` real-time.
+#ifdef _WIN32
+    // MSVC has no line buffering (_IOLBF means _IOFBF) and rejects size 0 with an
+    // invalid-parameter assert, so go unbuffered.
+    setvbuf(stdout, nullptr, _IONBF, 0);
+#else
     setvbuf(stdout, nullptr, _IOLBF, 0);
+#endif
     if (argc < 2) { std::cerr << "usage: wl_dump <socket> [seconds] [command-json]\n"; return 2; }
     const std::string path = argv[1];
     const int seconds = argc > 2 ? atoi(argv[2]) : 5;
     const std::string command = argc > 3 ? argv[3] : "";
 
-    int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    zm_net_init();   // WSAStartup on Windows; no-op on POSIX
+    int fd = static_cast<int>(::socket(AF_UNIX, SOCK_STREAM, 0));
     sockaddr_un addr{};
     addr.sun_family = AF_UNIX;
     std::strncpy(addr.sun_path, path.c_str(), sizeof(addr.sun_path) - 1);
     for (int i = 0; i < 200; ++i) {
         if (::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0) break;
-        struct timespec ts{0, 10'000'000}; nanosleep(&ts, nullptr);
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
         if (i == 199) { std::cerr << "could not connect to " << path << "\n"; return 1; }
     }
     std::cout << "connected to " << path << "\n";
@@ -54,7 +60,7 @@ int main(int argc, char** argv) {
         ss::SerializeHeader(ch, hb);
         std::string frame(reinterpret_cast<const char*>(hb), ss::kHeaderSize);
         frame += command;
-        if (::write(fd, frame.data(), frame.size()) != static_cast<ssize_t>(frame.size())) {
+        if (zm_writefd(fd, frame.data(), frame.size()) != static_cast<ssize_t>(frame.size())) {
             std::cerr << "failed to send command\n";
             return 1;
         }
@@ -70,10 +76,13 @@ int main(int argc, char** argv) {
     long mediaBytes = 0;
     time_t end = time(nullptr) + seconds;
     while (time(nullptr) < end) {
-        pollfd pfd{fd, POLLIN, 0};
-        if (::poll(&pfd, 1, 200) <= 0) continue;
+        pollfd pfd{};
+        pfd.fd = static_cast<decltype(pfd.fd)>(fd);
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        if (zm_poll(&pfd, 1, 200) <= 0) continue;
         char tmp[65536];
-        ssize_t n = ::read(fd, tmp, sizeof(tmp));
+        ssize_t n = zm_readfd(fd, tmp, sizeof(tmp));
         if (n <= 0) break;
         buf.append(tmp, n);
         while (buf.size() >= ss::kHeaderSize) {
@@ -156,6 +165,6 @@ int main(int argc, char** argv) {
               << " (" << mediaBytes << " bytes) keyframe=" << keyframe
               << " events=" << events << " stats=" << stats
               << " bye=" << bye << " other=" << other << " ---\n";
-    ::close(fd);
+    zm_closefd(fd);
     return 0;
 }

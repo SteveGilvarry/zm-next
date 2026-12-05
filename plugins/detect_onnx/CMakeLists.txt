@@ -97,6 +97,28 @@ if(ZM_WITH_VULKAN)
     message(STATUS "ZM_WITH_VULKAN=ON: building Vulkan compute HwBackend (ncnn-Vulkan)")
 endif()
 
+# ── DirectML path (Windows / DirectX 12). OFF by default. The lowest-friction GPU
+# inference path on Windows: ORT's DirectML EP runs YOLO on any DX12 device
+# (Intel Arc/Xe iGPU, AMD, NVIDIA) with no model conversion. The DML provider
+# factory ships in the onnxruntime-directml redistributable (dml_provider_factory.h
+# in the ORT include dir), so no extra link target is needed beyond ORT itself. ──
+option(ZM_WITH_DIRECTML "Build the DirectML (DX12) execution-provider path (Windows)" OFF)
+if(ZM_WITH_DIRECTML)
+    target_compile_definitions(detect_onnx PRIVATE ZM_WITH_DIRECTML)
+    message(STATUS "ZM_WITH_DIRECTML=ON: DirectML EP available (ep=\"dml\")")
+    # ORT delay-loads DirectML.dll, so vcpkg's dependency deploy misses it. Copy
+    # the version ORT pins next to the plugin; detect_onnx preloads it from there.
+    set(ZM_DIRECTML_DLL "${ONNXRUNTIME_ROOT}/bin/DirectML.dll")
+    if(EXISTS "${ZM_DIRECTML_DLL}")
+        add_custom_command(TARGET detect_onnx POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${ZM_DIRECTML_DLL}"
+                    "$<TARGET_FILE_DIR:detect_onnx>")
+    else()
+        message(WARNING "ZM_WITH_DIRECTML: no DirectML.dll at ${ZM_DIRECTML_DLL}; "
+                        "the DML EP will use whatever DirectML.dll Windows finds")
+    endif()
+endif()
+
 # ── Metal path (Apple). Objective-C++ .mm — only ever compiled on APPLE so Linux
 # never feeds the .mm to the C++ compiler. Gated additionally by ZM_WITH_METAL. ─────
 if(APPLE)
@@ -124,6 +146,12 @@ target_include_directories(detect_onnx PRIVATE
     ${ORT_INCLUDE}
 )
 
+# On Windows, the DirectML/D3D headers drag in <windows.h>, whose min/max macros
+# break std::min/std::max in detect_postprocess.hpp. Suppress them globally.
+if(WIN32)
+    target_compile_definitions(detect_onnx PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+endif()
+
 target_link_libraries(detect_onnx PRIVATE
     zmcore
     nlohmann_json::nlohmann_json
@@ -139,24 +167,36 @@ set_target_properties(detect_onnx PROPERTIES
     CXX_STANDARD_REQUIRED ON
 )
 
-target_compile_options(detect_onnx PRIVATE "-fvisibility=hidden")
+if(NOT MSVC)
+    target_compile_options(detect_onnx PRIVATE "-fvisibility=hidden")
+endif()
 
 # Shared inference protocol, server and client (no CUDA or ONNX Runtime): linked
 # by decode_detect's CUDA backend, the zm-infer daemon and the unit test.
 find_package(Threads REQUIRED)
-add_library(zm_infer_remote STATIC infer_remote.cpp)
+if(WIN32)
+    # The protocol code is POSIX sockets and the daemon is Linux + CUDA. Windows
+    # gets a client that reports the daemon as unavailable.
+    add_library(zm_infer_remote STATIC infer_remote_unavailable.cpp)
+else()
+    add_library(zm_infer_remote STATIC infer_remote.cpp)
+endif()
 target_include_directories(zm_infer_remote PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/core/include)
 target_link_libraries(zm_infer_remote PUBLIC zm_stream_protocol nlohmann_json::nlohmann_json Threads::Threads)
 set_target_properties(zm_infer_remote PROPERTIES
     CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON POSITION_INDEPENDENT_CODE ON
     CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
-target_compile_options(zm_infer_remote PRIVATE -Wall -Werror)
+if(NOT MSVC)
+    target_compile_options(zm_infer_remote PRIVATE -Wall -Werror)
+endif()
 target_link_libraries(detect_onnx PRIVATE zm_infer_remote)  # infer_endpoint works on CPU frames too
 
-add_executable(test_infer_remote tests/test_infer_remote.cpp)
-target_link_libraries(test_infer_remote PRIVATE zm_infer_remote GTest::gtest_main)
-set_target_properties(test_infer_remote PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
-add_test(NAME InferRemoteTest COMMAND $<TARGET_FILE:test_infer_remote>)
+if(NOT WIN32)
+    add_executable(test_infer_remote tests/test_infer_remote.cpp)
+    target_link_libraries(test_infer_remote PRIVATE zm_infer_remote GTest::gtest_main)
+    set_target_properties(test_infer_remote PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+    add_test(NAME InferRemoteTest COMMAND $<TARGET_FILE:test_infer_remote>)
+endif()
 
 # Unit tests for the pure pre/post-processing (no ONNX Runtime needed).
 add_executable(test_detect_postprocess tests/test_detect_postprocess.cpp)

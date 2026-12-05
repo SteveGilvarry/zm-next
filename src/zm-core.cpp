@@ -7,6 +7,7 @@
 #include "zm/WorkerHello.hpp"
 #include "zm/WorkerLink.hpp"
 #include "zm/platform.hpp"
+#include "zm/net_compat.hpp"  // zm_own_uid
 #include "zm_plugin.h"
 #include <nlohmann/json.hpp>
 #include <iostream>
@@ -18,7 +19,6 @@
 #include <chrono>
 #include <atomic>
 #include <csignal>
-#include <unistd.h>
 #include <vector>
 
 using namespace zm;
@@ -39,7 +39,9 @@ static std::atomic<bool> g_shutdown{false};
 // stop; SIGHUP is reserved for reload/logrotate and is a no-op for now (so the
 // supervising daemon's logrot signal doesn't kill the worker).
 extern "C" void handle_signal(int sig) {
+#ifdef SIGHUP
     if (sig == SIGHUP) return;
+#endif
     g_shutdown.store(true);
 }
 
@@ -222,13 +224,15 @@ int run(int argc, char** argv) {
     // Install signal handlers so the supervising daemon can stop us cleanly.
     std::signal(SIGTERM, handle_signal);
     std::signal(SIGINT, handle_signal);
+#ifdef SIGHUP
     std::signal(SIGHUP, handle_signal);
+#endif
 
     // Find pipeline file if only directory is given
     if (pipelineFile.empty() && !pipelinesDir.empty()) {
         for (const auto& entry : fs::directory_iterator(pipelinesDir)) {
             if (entry.path().extension() == ".json") {
-                pipelineFile = entry.path();
+                pipelineFile = entry.path().string();
                 std::cout << "Using pipeline: " << pipelineFile << std::endl;
                 break;
             }
@@ -284,7 +288,7 @@ int run(int argc, char** argv) {
         WorkerLink::Config linkCfg;
         if (!controlUids.empty()) {
             linkCfg.control_uids = controlUids;
-            linkCfg.control_uids.push_back(static_cast<uint32_t>(::geteuid()));
+            linkCfg.control_uids.push_back(zm_own_uid());
         }
         link = std::make_unique<WorkerLink>(static_cast<uint32_t>(monitorId), socketPath, linkCfg);
         w.link = link.get();

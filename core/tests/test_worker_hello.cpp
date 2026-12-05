@@ -6,7 +6,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
-#include <unistd.h>
+#include "zm/net_compat.hpp"
 
 using json = nlohmann::json;
 namespace fs = std::filesystem;
@@ -45,7 +45,7 @@ class WorkerHelloTest : public ::testing::Test {
 protected:
     fs::path dir;
     void SetUp() override {
-        dir = fs::temp_directory_path() / ("zm_hello_" + std::to_string(::getpid()));
+        dir = fs::temp_directory_path() / ("zm_hello_" + std::to_string(zm_getpid()));
         fs::create_directories(dir / "capture_rtsp_multi");
         fs::create_directories(dir / "output_mqtt");
         fs::create_directories(dir / "tracker");

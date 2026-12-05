@@ -2,12 +2,16 @@ cmake_minimum_required(VERSION 3.16)
 project(zmcore LANGUAGES CXX)
 
 # Core library
-include(FetchContent)
-FetchContent_Declare(
-  googletest
-  URL https://github.com/google/googletest/archive/release-1.12.0.zip
-)
-FetchContent_MakeAvailable(googletest)
+# GoogleTest: from vcpkg on Windows (find_package in the top-level CMakeLists), so
+# configuring there needs no network; fetched everywhere else.
+if(NOT WIN32)
+    include(FetchContent)
+    FetchContent_Declare(
+      googletest
+      URL https://github.com/google/googletest/archive/release-1.12.0.zip
+    )
+    FetchContent_MakeAvailable(googletest)
+endif()
 
 find_package(Boost REQUIRED)
 find_package(Threads REQUIRED)
@@ -19,7 +23,9 @@ find_package(nlohmann_json 3.2.0 REQUIRED)
 add_library(zm_stream_protocol STATIC src/stream_socket_protocol.cpp)
 target_include_directories(zm_stream_protocol PUBLIC include)
 target_compile_features(zm_stream_protocol PUBLIC cxx_std_20)
-target_compile_options(zm_stream_protocol PRIVATE -Wall -Werror)
+if(NOT MSVC)
+    target_compile_options(zm_stream_protocol PRIVATE -Wall -Werror)
+endif()
 
 add_library(zmcore STATIC
     src/PluginManager.cpp
@@ -40,10 +46,18 @@ target_include_directories(zmcore PUBLIC include)
 
 # C++20 and optimization flags
 target_compile_features(zmcore PUBLIC cxx_std_20)
-target_compile_options(zmcore PRIVATE -Wall -Werror)
-set(CMAKE_CXX_FLAGS_DEBUG "-g -O0")
-set(CMAKE_CXX_FLAGS_RELEASE "-O3 -march=native -flto")
+# GCC/Clang-only flags. MSVC uses its own defaults (set per-config by CMake) and
+# would mis-handle -g/-O0/-march/-flto and flood on /Wall, so gate them out.
+if(NOT MSVC)
+    target_compile_options(zmcore PRIVATE -Wall -Werror)
+    set(CMAKE_CXX_FLAGS_DEBUG "-g -O0")
+    set(CMAKE_CXX_FLAGS_RELEASE "-O3 -march=native -flto")
+endif()
 target_link_libraries(zmcore PRIVATE Threads::Threads nlohmann_json::nlohmann_json)
+# WorkerLink.cpp uses Winsock2 (AF_UNIX socket, WSAPoll, WSASend) on Windows.
+if(WIN32)
+    target_link_libraries(zmcore PUBLIC ws2_32)
+endif()
 # Canonical stream socket protocol — PUBLIC so consumers of zmcore (WorkerLink
 # users) can use the wire types.
 target_link_libraries(zmcore PUBLIC zm_stream_protocol)
@@ -61,7 +75,11 @@ add_test(NAME EventBusTest COMMAND $<TARGET_FILE:test_eventbus>)
 add_executable(test_plugin_manager tests/test_plugin_manager.cpp)
 # Pass CMake binary directory to test for plugin path resolution
 target_compile_definitions(test_plugin_manager PRIVATE TEST_CMAKE_BINARY_DIR="${CMAKE_BINARY_DIR}")
-target_link_libraries(test_plugin_manager PRIVATE zmcore GTest::gtest_main Threads::Threads dl)
+# libdl is POSIX-only (PluginManager uses LoadLibrary on Windows); link it only there.
+target_link_libraries(test_plugin_manager PRIVATE zmcore GTest::gtest_main Threads::Threads)
+if(NOT WIN32)
+    target_link_libraries(test_plugin_manager PRIVATE ${CMAKE_DL_LIBS})
+endif()
 add_test(NAME PluginManagerTest COMMAND $<TARGET_FILE:test_plugin_manager>)
 
 # Worker hello: SHA-256 vectors, plugin catalog, secret redaction, describe_plugins
