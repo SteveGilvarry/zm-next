@@ -72,7 +72,7 @@
         "multi_region": {
           "type": "boolean",
           "default": false,
-          "description": "CUDA: report one region per mover instead of one box around everything that changed, so zones and inference see each mover separately. min_cells then applies to each mover on its own."
+          "description": "CUDA: report one region per mover instead of one box around everything that changed, so zones and inference see each mover separately. min_cells then applies to each mover on its own and defaults to max(2, cells/8000)."
         },
         "persist_frames": {
           "type": "integer",

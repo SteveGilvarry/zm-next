@@ -95,7 +95,10 @@ public:
     // the grid back and runs connected components on the CPU for one box per mover.
     std::vector<Region> motion(const Surface& s) override {
         if (!s.plane_ptr[0]) return {};
-        if (minCells_ <= 0) minCells_ = std::max(8, (s.width / ds_) * (s.height / ds_) / 400);
+        if (minCells_ <= 0) {
+            const int cells = (s.width / ds_) * (s.height / ds_);
+            minCells_ = useRegions_ ? default_mover_cells(cells) : default_gate_cells(cells);
+        }
 
         static const bool envRegions = []{ const char* e = getenv("ZM_MOTION_REGIONS"); return e && *e == '1'; }();
         if (useRegions_ || envRegions) {

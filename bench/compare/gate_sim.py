@@ -174,7 +174,8 @@ def score(got, ref, span, slack=1):
 def zmc_seconds(run):
     """zmc alarm seconds per clip, in clip time."""
     t0 = float(open(os.path.join(run, "t0")).read())
-    alarms = {int(float(l.split("\t")[0])) for l in open(os.path.join(run, "zmc_alarm.tsv")) if l.strip()}
+    path = os.path.join(run, "zmc_alarm.tsv")
+    alarms = {int(float(l.split("\t")[0])) for l in open(path) if l.strip()} if os.path.exists(path) else set()
     out = {}
     for line in open(os.path.join(run, "clips.tsv")):
         name, off, dur = line.rstrip("\n").split("\t")
@@ -207,6 +208,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--run", required=True, help="run_motion_agreement.sh output directory")
     ap.add_argument("--dump", required=True, help="directory of <clip>.gate.jsonl files")
+    ap.add_argument("--zmc-sweep", help="run_zmc_sweep.sh output directory: score each zmc setting it tried "
+                                        "in place of the simulated gates")
     ap.add_argument("--events", help="directory of <clip>.<variant>.jsonl logs from real workers (evcount.py --log); "
                                      "scored in place of the simulated gates")
     a = ap.parse_args()
@@ -214,7 +217,7 @@ def main():
     ref = zmc_seconds(a.run)
     pct = lambda v: "  -" if v is None else f"{100 * v:3.0f}"
     total = {}
-    head = (f"  {'gate':38} {'s':>4} | zmc: rec prec same  ep hit extra | moving: rec prec same  ep hit extra"
+    head = (f"  {'gate':44} {'s':>4} | zmc: rec prec same  ep hit extra | moving: rec prec same  ep hit extra"
             f" | infers scale p10/50/90")
     for clip, (start, dur, alarms) in ref.items():
         path = os.path.join(a.dump, clip + ".gate.jsonl")
@@ -229,7 +232,14 @@ def main():
               f"recall {pct(zs['recall'])} precision {pct(zs['precision'])} same {pct(zs['same'])}")
         print(head)
         rows = []
-        if a.events:
+        if a.zmc_sweep:
+            sweep = zmc_seconds(a.zmc_sweep)[clip]
+            for line in open(os.path.join(a.zmc_sweep, "sets.tsv")):
+                mon, label = line.rstrip("\n").split("\t")
+                hits = {int(float(l.split("\t")[0])) for l in open(os.path.join(a.zmc_sweep, f"zmc_alarm.{mon}.tsv")) if l.strip()}
+                rows.append(("zmc " + label.replace(" filter=0.05", "").replace(" fx=3", "").replace(" frames=1", ""),
+                             {int(t - sweep[0]) for t in hits if 0 <= t - sweep[0] < sweep[1]} & span, None))
+        elif a.events:
             for name in sorted(os.listdir(a.events)):
                 if name.startswith(clip + ".") and name.endswith(".jsonl"):
                     rows.append((name[len(clip) + 1:-6], event_seconds(os.path.join(a.events, name)) & span, None))
@@ -245,7 +255,7 @@ def main():
             if t is not None:
                 v = sorted(t.scales)
                 extra = f"{t.infers:6} {v[len(v) // 10]:.2f}/{v[len(v) // 2]:.2f}/{v[len(v) * 9 // 10]:.2f}"
-            print(f"  {name:38} {len(got):4} | {pct(z['recall']):>8} {pct(z['precision']):>4} {pct(z['same']):>4} "
+            print(f"  {name:44} {len(got):4} | {pct(z['recall']):>8} {pct(z['precision']):>4} {pct(z['same']):>4} "
                   f"{ze[0]:3} {ze[1]:3} {ze[2]:5} | {pct(m['recall']):>11} {pct(m['precision']):>4} {pct(m['same']):>4} "
                   f"{me[0]:3} {me[1]:3} {me[2]:5} | {extra}")
             acc = total.setdefault(name, [0] * 12)
@@ -257,10 +267,10 @@ def main():
                    sum((s in got) == (s in mov_s) for s in span), ze[0] - ze[1], me[0] - me[1]]
             total[name] = [x + y for x, y in zip(acc, add)]
     print("\nall clips")
-    print(f"  {'gate':38} {'s':>5} | zmc: rec prec same missed-ep | moving: rec prec same missed-ep")
+    print(f"  {'gate':44} {'s':>5} | zmc: rec prec same missed-ep | moving: rec prec same missed-ep")
     for name, c in total.items():
         g = max(1, c[0])
-        print(f"  {name:38} {c[0]:5} | {100 * c[2] / max(1, c[3]):8.0f} {100 * c[4] / g:4.0f} {100 * c[5] / c[1]:4.0f} {c[10]:9} "
+        print(f"  {name:44} {c[0]:5} | {100 * c[2] / max(1, c[3]):8.0f} {100 * c[4] / g:4.0f} {100 * c[5] / c[1]:4.0f} {c[10]:9} "
               f"| {100 * c[6] / max(1, c[7]):11.0f} {100 * c[8] / g:4.0f} {100 * c[9] / c[1]:4.0f} {c[11]:9}")
 
 

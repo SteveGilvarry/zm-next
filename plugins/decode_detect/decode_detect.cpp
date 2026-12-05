@@ -68,6 +68,7 @@ struct Ctx {
     // frame size is known.
     zm::gate::Tuner tuner;
     int cfgCells = 0, cfgDownsample = 0, baseCells = 0;
+    bool multiRegion = false;
     FILE* gateDump = nullptr;   // ZM_GATE_DUMP: per-frame gate histogram and detections, for tuning work
 };
 constexpr uint64_t kStatsEvery = 250;
@@ -185,7 +186,9 @@ void on_decoded(void* vc, const void* buf, size_t size) {
     if (c->roiMotion) {
         if (c->baseCells == 0) {
             const int ds = c->cfgDownsample > 0 ? c->cfgDownsample : 8;
-            c->baseCells = c->cfgCells > 0 ? c->cfgCells : std::max(8, (s.width / ds) * (s.height / ds) / 400);
+            const int cells = (s.width / ds) * (s.height / ds);
+            c->baseCells = c->cfgCells > 0 ? c->cfgCells
+                         : c->multiRegion ? zm::hw::default_mover_cells(cells) : zm::hw::default_gate_cells(cells);
         }
         auto regions = be.motion(s);
         if (!c->tuner.accept(!regions.empty())) regions.clear();
@@ -268,6 +271,7 @@ int start(zm_plugin_t* plugin, zm_host_api_t* host, void* host_ctx, const char* 
             mp.luma_jump       = m.value("luma_jump", 0);
             mp.max_regions     = m.value("max_regions", 0);
             mp.regions         = m.value("multi_region", false) ? 1 : 0;
+            c->multiRegion     = mp.regions > 0;
             zm::gate::Config tc;
             tc.teach = m.value("self_tune", false);
             tc.persist_frames = std::max(1, m.value("persist_frames", tc.teach ? 3 : 1));

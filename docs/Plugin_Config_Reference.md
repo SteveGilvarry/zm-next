@@ -113,7 +113,7 @@ optional with the defaults shown. Common keys:
   (per-cell luma diff, 25; Vulkan 18), `min_cells` (max(8, cells/400)),
   `luma_jump` (suppress whole-scene exposure jumps above this, off; Metal),
   `multi_region` (false; CUDA: one region per mover instead of one box around
-  everything that changed, with `min_cells` applying to each mover), `max_regions` (cap on those regions, 8), `persist_frames` (1; consecutive
+  everything that changed; `min_cells` then applies to each mover and defaults to max(2, cells/8000)), `max_regions` (cap on those regions, 8), `persist_frames` (1; consecutive
   frames the gate must fire on before it counts; 3 drops the single-frame pulses
   at H.264 keyframes), `self_tune` (false; the detector adjusts `min_cells`: up
   while the gate fires and inference finds nothing that moved, down when a
