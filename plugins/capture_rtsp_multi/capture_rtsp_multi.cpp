@@ -100,7 +100,12 @@ static void rtsp_multi_stop(zm_plugin_t* plugin) {
     }
     
     ctx->log(ZM_LOG_INFO, "Multi-stream RTSP capture plugin stopped");
-    
+
+    // The callback is process-wide and points into this library. Hand logging
+    // back to FFmpeg before the host unloads us, or the next av_log() from any
+    // other plugin jumps into unmapped code.
+    av_log_set_callback(av_log_default_callback);
+
     delete ctx;
     plugin->instance = nullptr;
     

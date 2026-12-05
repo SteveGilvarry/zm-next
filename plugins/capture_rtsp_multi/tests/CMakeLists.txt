@@ -11,12 +11,16 @@ set_property(TARGET test_capture_rtsp_multi PROPERTY CXX_STANDARD_REQUIRED ON)
 target_include_directories(test_capture_rtsp_multi PRIVATE
     ${CMAKE_SOURCE_DIR}/core/include
     ${CMAKE_SOURCE_DIR}/plugins/capture_rtsp_multi
+    ${ZM_FFMPEG_INCLUDES}
 )
 
-# Link libraries
+# Link libraries. FFmpeg is linked so the test can call av_log() itself after
+# the plugin is unloaded (LogCallbackRemovedOnStop).
+target_link_directories(test_capture_rtsp_multi PRIVATE ${ZM_FFMPEG_LIBDIRS})
 target_link_libraries(test_capture_rtsp_multi 
     gtest 
     gtest_main
+    ${ZM_FFMPEG_LIBS}
     ${CMAKE_DL_LIBS}  # For dlopen/dlsym
 )
 
