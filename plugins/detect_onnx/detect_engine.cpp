@@ -20,30 +20,37 @@ namespace {
 // work stops finishing, so a stderr pipe nobody drains must not stall it: lines
 // go to a small queue (dropped when it is full) written by a thread of its own.
 void emit_async(std::string line) {
-    static std::mutex mu;
-    static std::condition_variable cv;
-    static std::queue<std::string> q;
-    static bool started = false;
-    std::lock_guard<std::mutex> lk(mu);
-    if (!started) {
-        started = true;
+    // Allocated once and never freed. The writer thread is detached and waits
+    // on `cv` for the life of the process; as plain statics these were destroyed
+    // at exit, and destroying a condition variable that still has a waiter
+    // blocks forever, so a worker that had run inference never exited.
+    struct State {
+        std::mutex mu;
+        std::condition_variable cv;
+        std::queue<std::string> q;
+        bool started = false;
+    };
+    static State& s = *new State;
+    std::lock_guard<std::mutex> lk(s.mu);
+    if (!s.started) {
+        s.started = true;
         std::thread([] {
             for (;;) {
                 std::string out;
                 {
-                    std::unique_lock<std::mutex> u(mu);
-                    cv.wait(u, [] { return !q.empty(); });
-                    out = std::move(q.front());
-                    q.pop();
+                    std::unique_lock<std::mutex> u(s.mu);
+                    s.cv.wait(u, [] { return !s.q.empty(); });
+                    out = std::move(s.q.front());
+                    s.q.pop();
                 }
                 std::fputs(out.c_str(), stderr);
                 std::fflush(stderr);
             }
         }).detach();
     }
-    if (q.size() < 32) {
-        q.push(std::move(line));
-        cv.notify_one();
+    if (s.q.size() < 32) {
+        s.q.push(std::move(line));
+        s.cv.notify_one();
     }
 }
 
