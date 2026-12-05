@@ -27,11 +27,17 @@ void StageRunner::deliver(const void* buf, size_t size) {
     const auto* p = static_cast<const uint8_t*>(buf);
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        std::vector<uint8_t> item;
         if (queue_.size() >= max_depth_) {
-            queue_.pop_front();  // drop oldest; keep the freshest frames
+            item = std::move(queue_.front());  // drop oldest; reuse its buffer
+            queue_.pop_front();
             dropped_.fetch_add(1, std::memory_order_relaxed);
+        } else if (!pool_.empty()) {
+            item = std::move(pool_.back());
+            pool_.pop_back();
         }
-        queue_.emplace_back(p, p + size);
+        item.assign(p, p + size);  // keeps capacity: no allocation once warm
+        queue_.push_back(std::move(item));
     }
     cv_.notify_one();
 }
@@ -62,6 +68,8 @@ void StageRunner::run() {
             }
         }
         processed_.fetch_add(1, std::memory_order_relaxed);
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (pool_.size() < kPoolMax) pool_.push_back(std::move(item));
     }
 }
 

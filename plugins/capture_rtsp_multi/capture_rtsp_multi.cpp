@@ -1,5 +1,6 @@
 #include "zm_plugin.h"
 #include "stream_manager.hpp"
+#include "url_credentials.hpp"
 
 #include <memory>
 #include <cstring>
@@ -10,11 +11,10 @@ static void* g_host_ctx = nullptr;
 
 // FFmpeg log callback that routes through ZoneMinder logging
 static void ffmpeg_log_callback(void* avcl, int level, const char* fmt, va_list args) {
+    // Only forward FFmpeg logs at INFO or higher; check before formatting.
+    if (level > AV_LOG_INFO) return;
     char buf[1024];
     vsnprintf(buf, sizeof(buf), fmt, args);
-    
-    // Only forward FFmpeg logs at INFO or higher
-    if (level > AV_LOG_INFO) return;
     
     zm_log_level_t zm_level;
     if (level <= AV_LOG_ERROR) zm_level = ZM_LOG_ERROR;
@@ -22,7 +22,8 @@ static void ffmpeg_log_callback(void* avcl, int level, const char* fmt, va_list 
     else zm_level = ZM_LOG_INFO;
     
     if (g_host_api && g_host_api->log) {
-        g_host_api->log(g_host_ctx, zm_level, buf);
+        // FFmpeg may quote the (credentialed) URL it is opening.
+        g_host_api->log(g_host_ctx, zm_level, zm::capture::redact_text(buf).c_str());
     }
 }
 
@@ -99,7 +100,12 @@ static void rtsp_multi_stop(zm_plugin_t* plugin) {
     }
     
     ctx->log(ZM_LOG_INFO, "Multi-stream RTSP capture plugin stopped");
-    
+
+    // The callback is process-wide and points into this library. Hand logging
+    // back to FFmpeg before the host unloads us, or the next av_log() from any
+    // other plugin jumps into unmapped code.
+    av_log_set_callback(av_log_default_callback);
+
     delete ctx;
     plugin->instance = nullptr;
     

@@ -12,23 +12,20 @@
 #include <chrono>
 #include <cstdint>
 
-// Forward-declare the generated protobuf Frame so this header stays protobuf-free.
-namespace zm { namespace worker { namespace v1 { class Frame; } } }
-
 namespace zm {
 
 // The per-monitor worker link: one Unix domain socket
-// (${ZM_PATH_SOCKS}/stream_{monitor_id}.sock) serving the worker_link.proto
-// contract to multiple consumers at once. Bidirectional on one connection:
-//   push  (server->client): Hello / Media / Keyframe / Stats / Event / Bye
-//   pull  (client->server): Subscribe / Command  ->  Response
+// (${ZM_PATH_SOCKS}/stream_{monitor_id}.sock) serving the canonical stream
+// socket protocol (zm/stream_socket_protocol.hpp) to multiple consumers at once.
+// Byte-compatible with the ZoneMinder zmc producer and the zm-api consumer.
+//   push  (server->client, canonical): Hello / Media / Keyframe / Stats / Event / Bye
+//   pull  (client->server, zm-next extension): Subscribe / Command -> Response, Talkback
 //
-// Wire unit: u32 pb_len, u32 payload_len, [Frame protobuf], [raw payload].
-// The bulk media payload rides ALONGSIDE the protobuf, never inside it: a single
-// refcounted buffer is shared across every consumer queue and written with
-// writev(), so the payload is never copied per-consumer and protobuf only ever
-// serializes the small metadata Frame. (Mirrors zmc's StreamSocket Message
-// design; preserves its zero-copy fan-out.)
+// Wire unit: [24-byte canonical header][payload]. For control frames
+// (Hello/Event/Stats/Bye) the header is followed by a small TLV/blob body kept
+// in `prefix`; for Media/Keyframe the header is `prefix` and the access unit is
+// the refcounted `payload` — one buffer shared across every consumer queue and
+// written with writev(), so the payload is never copied per-consumer.
 //
 // The producer never blocks on consumers: each consumer has a bounded queue; on
 // overflow the oldest non-control messages are dropped (observable as Frame
@@ -38,7 +35,11 @@ class WorkerLink {
 public:
     struct Config {
         std::string group;                 // socket group for chmod 0660; empty = leave default
-        std::vector<uint32_t> allowed_uids;// empty = allow all (filesystem perms still apply)
+        // Peers allowed to control the worker (Command, Talkback), checked by kernel
+        // peer credentials (SO_PEERCRED / getpeereid). Empty = only this process's
+        // own euid. Any other peer the socket's file mode admits is an observer: it
+        // gets media and events, and its Commands are answered "forbidden".
+        std::vector<uint32_t> control_uids;
         size_t max_clients = 8;
         size_t queue_max_bytes = 8 * 1024 * 1024;
         size_t queue_max_msgs = 256;
@@ -74,6 +75,12 @@ public:
     void setCommandHandler(CommandHandler handler);
     void setTalkbackHandler(TalkbackHandler handler);
 
+    // Worker hello (message type 0x14), sent as the first frame to every peer that
+    // connects after this call. `public_json` goes to every peer; the members of
+    // `control_extra_json` (an object) are merged in only for control peers; both
+    // get "control_peer": true|false. Empty public_json = send no hello.
+    void setWorkerHello(const std::string& public_json, const std::string& control_extra_json = "{}");
+
     // --- events ---------------------------------------------------------------
     // Publish a lifecycle/detection event from the in-process EventBus. For the
     // first slice we accept the raw plugin JSON and map it onto an Event frame;
@@ -100,10 +107,17 @@ public:
     void sendMedia(uint32_t stream, bool keyframe, int64_t pts_us,
                    std::shared_ptr<const std::vector<uint8_t>> payload);
 
+    // Whether sendMedia would use a frame: true for a video keyframe (it is cached
+    // for late joiners) or while any connected client subscribes to media. Lets
+    // the capture path skip copying frames nobody reads. Lock-free.
+    bool wantsMedia(bool video_keyframe) const {
+        return video_keyframe || media_clients_.load(std::memory_order_relaxed) > 0;
+    }
+
 private:
     // One serialized message shared across all consumer queues. `prefix` holds
-    // the 8-byte length header + the serialized protobuf Frame (built once);
-    // `payload` holds the refcounted media bytes (null for control/event frames).
+    // the 24-byte canonical header plus any TLV/blob body (built once); `payload`
+    // holds the refcounted media bytes (null for control/event frames).
     struct Message {
         std::vector<uint8_t> prefix;
         std::shared_ptr<const std::vector<uint8_t>> payload;
@@ -126,8 +140,8 @@ private:
         bool want_events = true;     // events on by default until a Subscribe arrives
         bool dead = false;           // marked on fatal I/O; reaped after iteration
         std::string inbuf;           // partial inbound wire unit
-        uint32_t uid = 0;
-        uint32_t pid = 0;
+        uint32_t uid = 0;            // peer uid from kernel credentials
+        bool control = false;        // uid is in control_uids (see Config)
     };
 
     void runLoop();
@@ -135,12 +149,18 @@ private:
     void onClientReadable(Client& c);
     void onClientWritable(Client& c);
     void enqueue(const MessagePtr& msg, bool video, bool audio, bool events);
-    void reapDead();             // close + erase clients marked dead (mutex held)
-    // Serialize a protobuf Frame (+ optional refcounted payload) into a shared
-    // Message: prefix = [u32 pb_len][u32 payload_len][Frame bytes].
-    MessagePtr buildFrameMessage(const zm::worker::v1::Frame& frame,
-                                 std::shared_ptr<const std::vector<uint8_t>> payload,
-                                 bool control);
+    void reapDead();
+    void countMediaClients();  // caller holds mutex_; refreshes media_clients_             // close + erase clients marked dead (mutex held)
+    // Build a control message (Hello/Event/Stats/Bye/Response): prefix = 24-byte
+    // canonical header + `body`, no media payload, never dropped.
+    MessagePtr makeControl(uint8_t type, uint8_t stream, uint8_t flags,
+                           uint32_t sequence, int64_t pts_us,
+                           std::vector<uint8_t> body, bool control = true);
+    // Build a media message (Media/Keyframe): prefix = 24-byte canonical header,
+    // `payload` is the refcounted access unit shared across consumer queues.
+    MessagePtr makeMedia(uint8_t type, uint8_t stream, uint8_t flags,
+                         uint32_t sequence, int64_t pts_us,
+                         std::shared_ptr<const std::vector<uint8_t>> payload);
 
     uint32_t monitor_id_;
     std::string socket_path_;
@@ -148,20 +168,34 @@ private:
     int listen_fd_{-1};
     std::thread thread_;
     std::atomic<bool> running_{false};
+    std::atomic<size_t> media_clients_{0};  // clients with want_video or want_audio; see countMediaClients()
 
     std::mutex mutex_;
     std::unordered_map<int, Client> clients_;
     CommandHandler handler_;
     TalkbackHandler talkbackHandler_;
+    // Handler calls collected while reading clients under mutex_ and run by
+    // runLoop after it releases the lock. A command handler dispatches onto the
+    // event bus, and a plugin may answer inline with an event that comes straight
+    // back into publishEventJson — which takes mutex_. Running handlers under the
+    // lock self-deadlocked the worker thread. Guarded by mutex_.
+    std::vector<std::function<void()>> deferred_;
+    std::string hello_public_json_;          // guarded by mutex_
+    std::string hello_control_extra_json_;   // guarded by mutex_
 
     uint32_t event_sequence_{0};
-    uint32_t media_sequence_{0};
+    uint32_t sequence_[2]{0, 0};     // per-stream media counter, indexed by wire StreamId (Video, Audio)
     uint32_t generation_{0};
-    MessagePtr snapshot_;            // replayed on connect
-    // Latest Hello per stream kind (video/audio), replayed when a client
-    // subscribes so a late consumer can initialize its decoder without waiting
-    // for the next generation bump.
-    std::unordered_map<uint32_t, MessagePtr> helloByStream_;
+    MessagePtr snapshot_;            // current-status EVENT, replayed on connect
+    MessagePtr worker_state_;        // latest worker_state EVENT, replayed on connect before snapshot_
+    // Cached HELLOs (per stream) + the most recent keyframe, replayed to each
+    // new consumer on connect so it can init its decoder and render immediately
+    // without waiting for the next generation bump / GOP.
+    MessagePtr hello_video_;
+    MessagePtr hello_audio_;
+    MessagePtr keyframe_;
+    std::vector<uint8_t> hello_video_body_;  // for change detection (skip no-op generation bumps)
+    std::vector<uint8_t> hello_audio_body_;
     std::chrono::steady_clock::time_point last_stats_;
 };
 

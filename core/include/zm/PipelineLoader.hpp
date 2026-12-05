@@ -6,24 +6,34 @@
 
 namespace zm {
 
+// Loads a plugin pipeline from a JSON file. zm-next has no DB connection — the
+// orchestrating daemon (zm-api) generates the pipeline config and pushes it to
+// the worker as a JSON file via --pipeline.
 class PipelineLoader {
 public:
-    // If isJson is true, treat path as JSON file, else as SQLite DB
-    PipelineLoader(const std::string& path, bool isJson = false);
+    explicit PipelineLoader(const std::string& path);
     ~PipelineLoader();
 
-    // For DB: load by monitorId. For JSON: monitorId ignored.
-    bool load(int monitorId = 0);
+    // Parse the pipeline file into a flat vector of PluginConfig.
+    bool load();
+
+    // Same, from a JSON document already in memory (the configure command's
+    // pipeline). `path` is unused.
+    bool loadText(const std::string& json_text);
 
     // Get parsed pipeline (vector of PluginConfig)
     const std::vector<PluginConfig>& getPipeline() const;
+
+    // The whole pipeline document as loaded (compact JSON), e.g. for the worker
+    // hello's pipeline_hash. Contains secrets: never log it.
+    const std::string& rawJson() const { return raw_json_; }
 
     // Progress info for last load
     void printProgress() const;
 private:
     std::string path_;
-    bool isJson_;
     std::vector<PluginConfig> pipeline_;
+    std::string raw_json_;
     // For progress/debug
     std::vector<std::string> progress_msgs_;
 };

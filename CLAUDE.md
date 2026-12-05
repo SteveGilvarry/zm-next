@@ -11,8 +11,15 @@ shared libraries communicating through a stable C ABI.
 
 ## Build & Test
 
-The project uses CMake + vcpkg (for `LibDataChannel`) and depends on Homebrew packages (FFmpeg ≥ 7.0,
-xsimd, nlohmann-json, Boost, SQLite3). `VCPKG_ROOT` must be set or vcpkg present at `~/vcpkg`.
+The project uses CMake and depends on Homebrew packages (FFmpeg ≥ 7.0, onnxruntime, xsimd,
+nlohmann-json, Boost, mosquitto). vcpkg is optional: the build uses it when `VCPKG_ROOT` is set or
+`~/vcpkg` exists (on Linux it supplies an FFmpeg built with VAAPI for the VAAPI backend).
+On macOS, `cmake/AppleSdk.cmake` pins one SDK (from `xcrun --show-sdk-path`) for compiler, linker
+and find modules, re-runs CMake when that SDK is updated or `xcode-select -s` switches it, and clears
+cached paths from any other SDK. Link system curl with `zm_link_system_curl(<target>)`, not
+`find_package(CURL)` (Homebrew pkg-config's libcurl.pc points at the Command Line Tools SDK). After
+changing `DEVELOPER_DIR` in the environment, re-run cmake. A Homebrew FFmpeg major upgrade still needs
+`./build.sh clean`.
 
 ```bash
 ./build.sh            # configure (Debug) + build into build/
@@ -27,20 +34,23 @@ mkdir -p build && cd build
 cmake -DCMAKE_BUILD_TYPE=Debug ..
 make -j$(sysctl -n hw.ncpu)
 ctest --output-on-failure          # all tests
-ctest -R ShmRingTest --output-on-failure   # single test by name
+ctest -R EventBusTest --output-on-failure  # single test by name
 ```
 
-Core test names (registered via `add_test`): `ShmRingTest`, `EventBusTest`, `PluginManagerTest`,
+Core test names (registered via `add_test`): `EventBusTest`, `PluginManagerTest`,
 `PipelineLoaderTest`, `MonitorTest`. Plugins register their own gtest executables under their `tests/`
 subdirs. Tests use GoogleTest, fetched automatically via CMake `FetchContent`.
 
 ### Running the engine
 
 ```bash
-# Run from the build/ directory — plugin paths are resolved relative to CWD as
-# plugins/<kind>/<kind>.dylib (see path resolution note below).
+# Plugins resolve as <dir of zm-core>/plugins/<kind>/<kind>.dylib (falling back to
+# ./plugins when that directory doesn't exist), so any working directory works.
 cd build
-./zm-core --pipeline ../pipelines/rtsp_basic_motion_webrtc.json
+./zm-core --pipeline ../pipelines/e2e_file_cascade.template.json --socket /tmp/zm.sock --monitor-id 1
+./wl_dump /tmp/zm.sock 7                      # watch Hello/Media/Event on the worker socket
+./zm-core --socket /tmp/zm.sock --monitor-id 1  # no pipeline: starts unconfigured, waits for
+./wl_dump /tmp/zm.sock 3 '{"cmd":"configure","request_id":1,"pipeline":{...},"secrets":{...}}'  # this
 ./zm-core --pipelines-dir ../pipelines        # picks first .json found
 ```
 
@@ -69,19 +79,26 @@ Plugin logging/event helpers (`zm_plugin_log_info`, `ZM_LOG_*` C++ macros, `zm_p
 
 ### Core library (`core/`, builds `libzmcore.a`)
 
-- **PipelineLoader** — parses a pipeline from JSON (`isJson=true`) or a SQLite DB. JSON uses a recursive
+- **PipelineLoader** — parses a pipeline from a JSON file (pushed by the orchestrating daemon; zm-next
+  has no DB connection). JSON uses a recursive
   tree of plugin nodes, each with `id`, `kind` (or explicit `path`), `cfg` (or `config`), and `children`;
   the loader **flattens** this tree into an ordered `vector<PluginConfig>`. When `kind` is given (not an
-  explicit `path`), the `.so`/`.dylib` is resolved as `plugins/<kind>/<kind><ext>` **relative to the
-  working directory** — hence run `zm-core` from `build/`.
-- **PluginManager** — `dlopen`s each plugin, calls `zm_plugin_init`, owns the `ShmRing` and
-  `CaptureThread`, and drives `startAll()` / `stopAll()`.
-- **CaptureThread** — runs the input plugin, pushes captured frames into a `ShmRing`, and fans them out
-  to output plugins.
-- **ShmRing** — lock-free shared-memory ring buffer (Boost.Interprocess, named `zm_shmring`) for
-  cross-process/thread frame transport.
+  explicit `path`), the `.so`/`.dylib` is resolved as `plugins/<kind>/<kind><ext>` next to the
+  executable (`zm::plugins_dir()` in `core/src/platform.cpp`), or relative to the working directory
+  if there's no `plugins/` beside the binary.
+- **PluginManager** — `dlopen`s each plugin, calls `zm_plugin_init`, owns the `CaptureThread` and one
+  `StageRunner` per other plugin, and drives `startAll()` / `stopAll()`.
+- **CaptureThread** — runs the input plugin and hands each captured frame straight from the plugin's
+  callback to the worker link (skipped when no client wants media, except keyframes) and to the input's
+  child stages. Nothing is buffered there; the shared-memory ring it used was removed 2026-09-15.
+- **StageRunner** — one thread and a bounded drop-oldest queue per stage, with recycled frame buffers.
 - **EventBus** — thread-safe in-process singleton pub/sub (`EventBus::instance()`) for metadata events.
-- **monitor.cpp** — `startMonitor(monitorId)` entry point for DB-backed pipelines.
+- **WorkerLink** (`core/src/WorkerLink.cpp`) — the per-monitor Unix-socket server speaking the canonical
+  stream-socket protocol (`core/src/stream_socket_protocol.cpp`): media + EVENT push, optional control.
+- **WorkerHello / WorkerConfig / Redactor** — the control session in `docs/Worker_Control_Protocol.md`:
+  the hello (0x14) and plugin catalog, `configure` validation against `plugins/<kind>/<kind>.schema.json`
+  with `$secret` resolution, and the secret filter on host log, `publish_evt` and the worker link.
+  Adding or renaming a plugin config key means updating its schema (`PluginSchemaCheck` fails otherwise).
 
 ### Plugins (`plugins/`, each builds a `SHARED`/`MODULE` lib with `PREFIX ""`)
 
@@ -93,9 +110,22 @@ settings via the cached `ZM_FFMPEG_INCLUDES` / `ZM_FFMPEG_LIBDIRS` / `ZM_FFMPEG_
 - `zones` — zone definitions + Boost.Geometry R-tree spatial indexing (ZoneMinder-format compatible).
 - `motion_pixel_diff` — SIMD (xsimd) pixel-difference motion detection; reads zones output.
 - `motion_hybrid` — older combined motion plugin (see its `MIGRATION_GUIDE.md`).
-- `output_webrtc` — H.264 WebRTC streaming via `LibDataChannel` (vcpkg).
-- `output_mse` — Media Source Extensions streaming output.
-- `store_filesystem` — writes media to disk.
+- `decode_detect` — fused hardware decode + on-GPU motion gate + detect (CUDA / Metal+ANE /
+  VAAPI / Vulkan backends in `plugins/detect_onnx/hw_backend_*`); see `docs/GPU_Pipeline.md`.
+- `zm-infer` (`src/zm-infer.cpp`, CUDA builds) — per-GPU shared inference daemon; `decode_detect` and
+  `detect_onnx` use it when `infer_endpoint` is set. Protocol, server and client are plain C++ in
+  `plugins/detect_onnx/infer_remote.{hpp,cpp}` (test: `InferRemoteTest`, runs without a GPU).
+- `detect_onnx`, `detect_pose`, `detect_seg`, `detect_openvocab`, `recognize_face`, `lpr`,
+  `audio_detect`, `tracker`, `analytics_rules` (incl. pose-based fall), `alert_policy`,
+  `describe_vlm`, `llm_event_review` — the AI tier; config keys in `docs/Plugin_Config_Reference.md`.
+- `privacy_mask` — static polygons and dynamic person/face/plate masking from detection events.
+- `output_mqtt`, `output_webhook` — event outputs. There is no live-video output plugin: media goes
+  over the worker socket to zm-api, which serves WebRTC / HLS / MSE. (`output_webrtc`, `output_mse`
+  and the Node `signaling/` bridge were removed 2026-09-13.)
+- `store` — unified recorder; `mode` = `continuous` (time-rotated segments) | `event`
+  (triggered pre/post-roll clips) | `both`. Writes media to disk and runs the zm-api
+  event-id assignment handshake (recording_opening → assign_recording → EventClip).
+  Replaces the former `store_filesystem` + `store_event`.
 - `hello` — minimal reference plugin / `PluginManager` test fixture.
 
 The modular motion design (`zones` → `motion_pixel_diff` → output, replacing monolithic motion plugins)
@@ -104,16 +134,9 @@ is documented in `docs/Motion_Architecture.md`.
 ### Pipelines (`pipelines/*.json`)
 
 Declarative pipeline graphs. Note `pipelines/` is gitignored except `*.template.json` (configs may
-contain camera credentials in `rtsp://` URLs). `rtsp_basic_motion_webrtc.json` is a representative
-capture → decode → motion → WebRTC chain.
-
-### WebRTC signaling (`signaling/`, Node.js)
-
-Separate Node service supporting the `output_webrtc`/`output_mse` plugins: `signaling-server.js`
-(WebSocket signaling, port 8080) + `webrtc-bridge.js` (bridge API, port 8081), launched together by
-`signaling/start-signaling.sh`. The plugins communicate with the bridge via `plugin-events/` /
-`plugin-responses/` directories. FFI guidance lives in `docs/Rust_WebRTC_FFI_Instructions.md` and
-`docs/WebRTC_FFI_API_Guide.md`. (`signaling/` is also gitignored.)
+contain camera credentials in `rtsp://` URLs). `e2e_file_cascade.template.json` is the camera-free
+reference (file → decode → motion → detect + recording, observed on the worker socket); the others
+cover GPU detect, fall alerts, person alerts and production layouts.
 
 ## Conventions
 

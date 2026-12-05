@@ -10,6 +10,10 @@
 #include <chrono>
 #include <cinttypes>  // for PRIu64
 
+extern "C" {
+#include <libavutil/log.h>
+}
+
 // Test data collection
 static std::map<uint32_t, std::vector<zm_frame_hdr_t>> captured_frames;
 static std::atomic<int> total_frames_received{0};
@@ -210,6 +214,21 @@ TEST_F(CaptureRtspMultiTest, MalformedJsonConfiguration) {
         // If it failed, that's also acceptable behavior
         EXPECT_EQ(plugin.instance, nullptr);
     }
+}
+
+// The plugin routes FFmpeg's process-wide log callback through the host. Once it
+// has stopped and been unloaded, FFmpeg must not still hold a pointer into it:
+// other plugins in the same worker keep logging through FFmpeg.
+TEST_F(CaptureRtspMultiTest, LogCallbackRemovedOnStop) {
+    const char* config = R"({"url": "rtsp://fake.example.com/stream1"})";
+    ASSERT_EQ(plugin.start(&plugin, &host_api, nullptr, config), 0);
+    plugin.stop(&plugin);
+    ASSERT_EQ(plugin.instance, nullptr);
+    dlclose(handle);
+    handle = nullptr;
+
+    av_log(nullptr, AV_LOG_ERROR, "logged after the capture plugin was unloaded\n");
+    SUCCEED();
 }
 
 // Main test function

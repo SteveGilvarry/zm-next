@@ -17,6 +17,7 @@
 // is expected and correct.
 
 #include "audio_topk.hpp"
+#include "logmel.hpp"
 
 #include <onnxruntime_cxx_api.h>
 
@@ -27,6 +28,7 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -37,6 +39,8 @@ extern "C" {
 #include <libavutil/channel_layout.h>
 #include <libavutil/samplefmt.h>
 #include <libavutil/opt.h>
+#include <libavutil/base64.h>
+#include <libavutil/mem.h>
 #include <libswresample/swresample.h>
 }
 
@@ -59,6 +63,13 @@ struct AudioDetectCtx {
     float confThreshold = 0.4f;
     int topK = 3;
     std::vector<std::string> labels; // class index -> label; empty -> class_<id>
+
+    // Input front-end: "waveform" (YAMNet-style, raw samples) or "logmel"
+    // (CED / EfficientAT — a log-mel spectrogram). For logmel, `mel` is built in
+    // start() from the mel_* config and runWindow() feeds [.., n_mels, n_frames].
+    bool useLogMel = false;
+    zm::audio::MelConfig melCfg;
+    std::unique_ptr<zm::audio::MelExtractor> mel;
 
     // Derived window sizes (samples).
     size_t windowSamples = 0;
@@ -125,6 +136,8 @@ const AVCodec* findAudioDecoder(const std::string& name) {
 struct AudioMeta {
     std::atomic<int> codec_id{(int)AV_CODEC_ID_NONE};
     std::atomic<bool> running{true};
+    std::mutex extradataMu;            // guards extradata (cb thread vs on_frame)
+    std::vector<uint8_t> extradata;    // decoder config, e.g. AAC AudioSpecificConfig
 };
 
 // Host event callback: learn the audio codec id from the capture plugin's audio
@@ -137,6 +150,18 @@ static void audio_meta_cb(void* user, const char* json_event) {
         if (j.value("event", std::string()) != "StreamMetadata") return;
         if (j.value("media", std::string()) != "audio") return;
         m->codec_id.store(j.value("codec_id", (int)AV_CODEC_ID_NONE));
+        // Capture base64-encodes the codec extradata (AAC AudioSpecificConfig,
+        // etc.) in the metadata event. Without it, AAC-over-RTSP packets carry no
+        // in-band config and the decoder yields no frames.
+        auto ed = j.value("extradata", std::string());
+        if (!ed.empty()) {
+            std::vector<uint8_t> raw(ed.size());  // base64 decodes to <= input length
+            int n = av_base64_decode(raw.data(), ed.c_str(), static_cast<int>(raw.size()));
+            if (n > 0) {
+                std::lock_guard<std::mutex> lk(m->extradataMu);
+                m->extradata.assign(raw.begin(), raw.begin() + n);
+            }
+        }
     } catch (...) {
         // ignore malformed events
     }
@@ -158,6 +183,20 @@ static bool ensureAudioDecoder(AudioDetectCtx* ctx) {
     ctx->codecCtx = avcodec_alloc_context3(dec);
     if (!ctx->codecCtx) return false;
     ctx->codecCtx->sample_rate = ctx->sampleRate;
+    // Apply the codec config (extradata) the capture plugin forwarded — required
+    // for AAC/RTSP where the AudioSpecificConfig is out-of-band (in the SDP).
+    if (ctx->meta) {
+        std::lock_guard<std::mutex> lk(ctx->meta->extradataMu);
+        if (!ctx->meta->extradata.empty()) {
+            const auto& ed = ctx->meta->extradata;
+            ctx->codecCtx->extradata = static_cast<uint8_t*>(
+                av_mallocz(ed.size() + AV_INPUT_BUFFER_PADDING_SIZE));
+            if (ctx->codecCtx->extradata) {
+                std::memcpy(ctx->codecCtx->extradata, ed.data(), ed.size());
+                ctx->codecCtx->extradata_size = static_cast<int>(ed.size());
+            }
+        }
+    }
     if (avcodec_open2(ctx->codecCtx, dec, nullptr) < 0) {
         avcodec_free_context(&ctx->codecCtx);
         ctx->codecCtx = nullptr;
@@ -251,16 +290,33 @@ void runWindow(AudioDetectCtx* ctx, const zm_frame_hdr_t* hdr) {
         Ort::MemoryInfo memInfo =
             Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
 
-        // Build input tensor with the model's actual rank: [1, N] or [N].
+        // Input tensor: either a raw waveform (YAMNet-style) or a log-mel
+        // spectrogram (CED/EfficientAT). The mel buffer must outlive the Run().
         std::vector<int64_t> inputShape;
-        if (ctx->inputRank == 2) {
-            inputShape = {1, static_cast<int64_t>(n)};
+        std::vector<float> melBuf;
+        const float* data = ctx->samples.data();
+        size_t dataLen = n;
+
+        if (ctx->useLogMel && ctx->mel) {
+            int frames = 0;
+            melBuf = ctx->mel->extract(ctx->samples.data(), n, frames);
+            if (frames <= 0 || melBuf.empty()) return;
+            const int64_t M = ctx->mel->n_mels();
+            const int64_t F = frames;
+            // Match the model's rank: [1,1,M,F] / [1,M,F] / [M,F].
+            if (ctx->inputRank >= 4)      inputShape = {1, 1, M, F};
+            else if (ctx->inputRank == 3) inputShape = {1, M, F};
+            else                          inputShape = {M, F};
+            data = melBuf.data();
+            dataLen = melBuf.size();
         } else {
-            inputShape = {static_cast<int64_t>(n)};
+            // Raw waveform: [1, N] or [N].
+            if (ctx->inputRank == 2) inputShape = {1, static_cast<int64_t>(n)};
+            else                     inputShape = {static_cast<int64_t>(n)};
         }
 
         Ort::Value inputTensor = Ort::Value::CreateTensor<float>(
-            memInfo, ctx->samples.data(), n,
+            memInfo, const_cast<float*>(data), dataLen,
             inputShape.data(), inputShape.size());
 
         const char* inputNames[] = {ctx->inputName.c_str()};
@@ -343,6 +399,15 @@ static int audio_detect_start(zm_plugin_t* plugin, zm_host_api_t* host,
             ctx->topK = j.value("top_k", 3);
             if (j.contains("labels") && j["labels"].is_array())
                 ctx->labels = j["labels"].get<std::vector<std::string>>();
+            ctx->useLogMel = (j.value("input_type", std::string("waveform")) == "logmel");
+            ctx->melCfg.n_fft = j.value("n_fft", 512);
+            ctx->melCfg.hop_length = j.value("hop_length", 160);
+            ctx->melCfg.n_mels = j.value("n_mels", 64);
+            ctx->melCfg.fmin = j.value("fmin", 0.f);
+            ctx->melCfg.fmax = j.value("fmax", 0.f);
+            ctx->melCfg.log_offset = j.value("mel_log_offset", 1e-6f);
+            ctx->melCfg.log10 = j.value("mel_log10", false);
+            ctx->melCfg.slaney = j.value("mel_slaney", false);
         } catch (const std::exception& e) {
             ZM_LOG_ERROR("audio_detect: failed to parse config: %s", e.what());
         }
@@ -355,6 +420,22 @@ static int audio_detect_start(zm_plugin_t* plugin, zm_host_api_t* host,
         static_cast<size_t>(ctx->windowSec * ctx->sampleRate);
     ctx->hopSamples = static_cast<size_t>(ctx->hopSec * ctx->sampleRate);
     if (ctx->windowSamples == 0) ctx->windowSamples = 1;
+
+    // Build the log-mel front-end (CED/EfficientAT). Uses the model's sample rate.
+    if (ctx->useLogMel) {
+        ctx->melCfg.sample_rate = ctx->sampleRate;
+        ctx->mel = std::make_unique<zm::audio::MelExtractor>(ctx->melCfg);
+        if (!ctx->mel->valid()) {
+            ZM_LOG_ERROR("audio_detect: invalid log-mel config (n_fft must be power of 2); "
+                         "falling back to waveform input");
+            ctx->useLogMel = false;
+            ctx->mel.reset();
+        } else {
+            ZM_LOG_INFO("audio_detect: log-mel front-end (n_fft=%d hop=%d n_mels=%d sr=%d)",
+                        ctx->melCfg.n_fft, ctx->melCfg.hop_length, ctx->melCfg.n_mels,
+                        ctx->sampleRate);
+        }
+    }
 
     // The audio decoder is created lazily (in on_frame) once the codec is known —
     // auto-detected from the audio StreamMetadata, or the configured fallback.
@@ -457,7 +538,6 @@ static void audio_detect_on_frame(zm_plugin_t* plugin, const void* buf, size_t s
         forwardFrame(ctx, buf, size);
         return;
     }
-
     // Wrap the compressed payload in an AVPacket (no ownership transfer; the
     // decoder copies what it needs during send_packet).
     av_packet_unref(ctx->pkt);

@@ -76,7 +76,7 @@ if(ZM_WITH_CUDA)
     target_compile_features(bench_backend PRIVATE cxx_std_17)
     target_include_directories(bench_backend PRIVATE ${CMAKE_SOURCE_DIR}/core/include ${DET} ${ONNXRUNTIME_ROOT}/include)
     target_link_directories(bench_backend PRIVATE ${ONNXRUNTIME_ROOT}/lib)
-    target_link_libraries(bench_backend PRIVATE PkgConfig::BFFMPEG onnxruntime CUDA::cudart Threads::Threads dl)
+    target_link_libraries(bench_backend PRIVATE PkgConfig::BFFMPEG onnxruntime CUDA::cudart Threads::Threads dl zm_infer_remote)
     set_target_properties(bench_backend PROPERTIES CUDA_ARCHITECTURES "${CMAKE_CUDA_ARCHITECTURES}")
 
     # (6) isolate the letterbox/resample step: GPU kernel vs CPU bilinear

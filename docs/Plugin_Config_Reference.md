@@ -1,5 +1,36 @@
 # Plugin Configuration Reference
 
+**Machine-readable:** 16 plugins ship `plugins/<kind>/<kind>.schema.json` (JSON Schema with types,
+defaults, ranges and secret markers), checked against the source by `tools/check_plugin_schemas.py`.
+Where a schema and this page disagree, the schema is closer to the code. A running worker returns
+them with the `describe_plugins` command.
+
+## Known config problems (found writing the schemas, 2026-09-14)
+
+Not fixed yet. Each was read from the source; the `zones` one was also reproduced by compiling it.
+
+- **zones can't load zones in the documented shape.** `zones_start` passes the `zones` array to a
+  loader that looks for a `zones` key inside it, so a plain `"zones": [...]` loads nothing. Zones
+  load only as `"zones": {"zones": [...]}` with PascalCase keys (`Id`, `Name`, `Coords`,
+  `MinBlobs`...). camelCase keys in that nested shape give a zone with no polygon and a Boost R-tree
+  assertion abort.
+- **motion_pixel_diff never uses zones.** Its zone parser is never called, so `zone_aware` has no
+  effect and `zone_motion` events are never published. `enable_filtering` is read but unused.
+- **decode_detect vs detect_onnx name the same motion settings differently:** `motion.downsample` /
+  `motion.pixel_threshold` / `motion.min_cells` vs `motion_downscale` / `motion_threshold` /
+  `motion_min_changed`.
+- **encode_ffmpeg's `stream_filter` is a single integer** (-1 = all), not an array like every other plugin.
+- **Unknown enum values can silently fall back** instead of failing, e.g. `privacy_mask.mode`
+  becomes black for anything other than `blur` or `pixelate`.
+- **Missing required settings start a plugin that does nothing:** `detect_onnx` without
+  `model_path` runs as a pass-through, and `output_webhook` without `url` posts nothing.
+- **Read but unused:** `capture_rtsp_multi.retry_delay_ms` (the reconnect policy sets the delay),
+  `decode_ffmpeg.hw_decode` (`hwaccel` is the working key), `motion_pixel_diff.enable_filtering`.
+- **Not documented below:** `llm_event_review` and `review_export` (see their schemas), and
+  `detect_onnx`'s motion / shared-engine keys and `ep: "cuda"`.
+
+## Overview
+
 Every plugin is configured via the JSON object on its pipeline node (`"config"`,
 or `"cfg"`), passed to the plugin's `start()` as a JSON string. All keys are
 optional with the defaults shown. Common keys:
@@ -15,9 +46,15 @@ optional with the defaults shown. Common keys:
   `-DZM_WITH_CUDA` build).
 
 ## Inputs
-- **capture_rtsp_multi** — `streams` (or single `url`), `transport` ("tcp"),
-  `hw_decode` (false), `forward_audio` (true), `max_retry_attempts` (5),
-  `retry_delay_ms` (2000).
+- **capture_rtsp_multi** — `streams` (or single `url`); per stream `url`,
+  `stream_id`, `username` / `password` (kept out of the URL, logs and events),
+  `transport` ("tcp"), `hw_decode` (false), `forward_audio` (true),
+  `max_retry_attempts` (5; -1 = forever; counts consecutive failures). Network
+  failures back off 1 s → 30 s; a 401/403 backs off 60 s → 15 min so a wrong
+  password can't lock the camera account. Publishes `connection_failed` /
+  `connection_restored` / `capture_failed` / `capture_resumed` (canonical codes
+  0x0101/0x0102/0x0105/0x0106) on transitions and `stream_auth_failed` (0x0402)
+  per rejected login. (`retry_delay_ms` is parsed but the backoff above governs.)
 - **capture_file** — `path` (required), `stream_id` (0), `loop` (true),
   `realtime` (true).
 
@@ -28,8 +65,25 @@ optional with the defaults shown. Common keys:
   decoder name; only set it to force a codec). `output_format`
   ("yuv420p" | "rgb24" | "gray"), `scale` ("orig" | "720p" | "WxH"), `threads`
   (0), `hwaccel` ("none" | "auto" | "cuda" | "videotoolbox" | "vaapi" | "qsv" |
-  "d3d11va"/"dxva2"). CUDA → zero-copy GPU surface; other hw → decode on GPU then
-  download to CPU; all fall back to software if the device is unavailable.
+  "d3d11va"/"dxva2"): decode on the GPU, then download to CPU so every downstream
+  plugin gets normal pixels; falls back to software if the device is unavailable.
+  `gpu_output` (false) emits CUDA / VideoToolbox frames as GPU descriptors
+  instead. Those are only valid inside the decoder's own `on_frame` call, so don't
+  set it in a pipeline (a queued child reads a freed frame); `decode_detect` sets
+  it for its internal decoder. For zero-copy detection use `decode_detect`.
+- **decode_detect** — fused hardware decode + on-GPU motion gate + detect in one
+  synchronous stage (see `docs/GPU_Pipeline.md`). `model_path`, `input_size` (640),
+  `conf_threshold` (0.25), `hw` ("auto" | "cuda" | "metal" | "vaapi" | "vulkan" |
+  "openvino"; auto picks the platform's backend and sets the inner decoder's
+  hwaccel to match), `roi_motion` (false; true = run the gate and infer only on
+  frames/regions that moved), `motion` (gate tunables, every key optional, omit to
+  keep the backend default): `downsample` (cell size px, 8), `pixel_threshold`
+  (per-cell luma diff, 25; Vulkan 18), `min_cells` (max(8, cells/400)),
+  `luma_jump` (suppress whole-scene exposure jumps above this, off; Metal),
+  `max_regions` (CUDA multi-region path, 8). `class_filter` ([ids]),
+  `stream_filter`, `codec` (override), `decode_path` (inner decode_ffmpeg
+  library). Logs `decode_detect stats` (frames/gated/infers/detections) every 250
+  frames and on stop.
 - **encode_ffmpeg** — `codec` (output: "h264" | "hevc"/"h265", default "h264"),
   `hwaccel` ("none" | "nvenc" | "videotoolbox" | "vaapi" | "qsv" | "amf") which
   resolves to the encoder (e.g. h265+nvenc → `hevc_nvenc`); `encoder` (explicit
@@ -46,11 +100,31 @@ optional with the defaults shown. Common keys:
   thresholds, ...).
 - **motion_pixel_diff** — `frame_width`/`frame_height`, `out_width`/`out_height`,
   pixel/blob thresholds, zone-aware options.
+- **privacy_mask** — obscures regions in decoded RGB24/gray frames, never the
+  caller's buffer. `frame_width`/`frame_height` (required), `mode` ("black" |
+  "blur" | "pixelate"; pixelate is the usual choice for identities),
+  `blur_size` (16; blur radius or pixelate block px), `stream_filter`.
+  Static: `regions` (array of polygons `[[x,y],...]`); place right after decode
+  so detection never sees them. Dynamic: `dynamic` object masks what detectors
+  found on each frame; place **downstream** of the detectors and before
+  encode/store/output (detectors publish before forwarding, so the boxes for a
+  frame arrive before the frame). Keys: `enabled` (true), `sources`
+  (["detection","tracked_detection","face","lpr"]), `classes` (["person"],
+  labels taken from detection events; empty = all), `min_confidence` (0.25,
+  detections only; faces and plates are always masked), `padding` (0.15 of box
+  size per side), `hold_ms` (400; reuse boxes from frames this close, covering
+  skipped or missed detections), `person_region` ("body" | "head"; head masks
+  the top `head_fraction`, 0.3, of person boxes). Logs `privacy_mask stats`
+  (frames/masked/boxes) every 500 frames and on stop. A frame the detectors
+  miss for longer than `hold_ms` passes unmasked.
 
 ## Detect / recognize
 - **detect_onnx** — `model_path`, `input_size` (640), `conf_threshold` (0.25),
   `class_filter`, `class_names` (COCO-80), `frame_width`/`frame_height`, `ep`,
-  `stream_filter`.
+  `stream_filter`. ReID (appearance embedding for the tracker): `reid` (false);
+  `reid_model_path` (optional OSNet-style ONNX — when set, emits a learned
+  embedding per box, else falls back to an HSV colour histogram),
+  `reid_input_w` (128) / `reid_input_h` (256).
 - **detect_openvocab** — `model_path`, `prompts` (class names baked into export),
   `input_size`, `conf_threshold`, `frame_width`/`frame_height`, `ep`,
   `stream_filter`.
@@ -67,35 +141,90 @@ optional with the defaults shown. Common keys:
   `conf_threshold`, dims, `ep`, `stream_filter`.
 - **audio_detect** — `model_path`, `codec` ("aac"), `audio_stream_id` (-1=any),
   `sample_rate` (16000), `window_sec` (1.0), `hop_sec` (0.5),
-  `conf_threshold` (0.4), `top_k` (3), `labels`.
+  `conf_threshold` (0.4), `top_k` (3), `labels`. `input_type` ("waveform"
+  YAMNet-style | "logmel" for CED/EfficientAT) — with a log-mel front-end:
+  `n_fft` (512, power of 2), `hop_length` (160), `n_mels` (64), `fmin` (0),
+  `fmax` (0=sr/2), `mel_log_offset` (1e-6), `mel_log10` (false), `mel_slaney` (false).
 
 ## Track / analytics / understand
-- **tracker** — `iou_threshold` (0.3), `max_age` (30), `min_hits` (3).
+- **tracker** — `iou_threshold` (0.3), `max_age` (30), `min_hits` (3),
+  `class_gated` (true), `appearance_threshold` (0=off) / `appearance_weight` (0.3) /
+  `embed_alpha` (0.1) for ReID; OC-SORT/ByteTrack: `det_high_thresh` (0.5,
+  high/low confidence split; 0 = single-stage), `low_iou_threshold` (0.2),
+  `ocm_weight` (0.2). Kalman motion + observation-centric recovery are always on.
 - **analytics_rules** — `rules`: array of
-  `{name, type:"intrusion"|"linecross"|"loiter", polygon|line, direction, seconds, classes, stream_id}`.
-- **describe_vlm** — `server_url` (OpenAI-compatible VLM), `model` ("moondream"),
-  `prompt`, `interval_sec` (10), `frame_width`/`frame_height`, `stream_filter`.
+  `{name, type:"intrusion"|"linecross"|"loiter"|"fall", polygon|line, direction, seconds, classes, stream_id}`.
+  intrusion/linecross/loiter consume the tracker's `tracked_detection`. **fall**
+  consumes detect_pose's `pose` events (needs detect_pose upstream, no extra
+  model) and fires once when a person goes from upright to down and stays down
+  and still: `seconds` (2.0, down this long), `polygon` (optional; only people
+  whose feet are inside), `tilt_deg` (55, torso angle from vertical),
+  `aspect` (1.0, bbox w/h), `min_signals` (2 of torso tilt / wide bbox / head at
+  or below hips), `keypoint_conf` (0.5), `max_drift` (0.5 bbox heights of
+  movement allowed while down; more restarts the clock, so crawling doesn't
+  fire), `require_upright` (true; must have been seen upright within
+  `upright_window_sec`, 5.0, so someone already lying down doesn't fire).
+  Emits `rule_type:"fall"` with `down_sec`, `drift`, `tilt_deg`, `bbox`;
+  `track_id` is the rule's own person id. Re-arms when the person is upright again.
+- **describe_vlm** — `server_url` (OpenAI-compatible VLM), `model`,
+  `prompt`, `interval_sec` (10), `frame_width`/`frame_height`, `stream_filter`,
+  `trigger_types` (e.g. `["detection"]`): when set, the VLM describes a frame
+  only after a matching upstream event fires (the YOLO→VLM cascade gate),
+  throttled to once per `interval_sec`; empty = legacy fixed-interval.
+  Multi-frame + structured output: `frames` (1; >1 sends that many keyframes with
+  per-frame timestamps so the VLM reasons over a sequence), `frame_interval_ms`
+  (700, spacing of the sampled keyframe ring), `json_output` (false; when true,
+  requests a strict JSON schema and emits `threat_level` + `scene_confidence` on
+  the event), `max_tokens` (128). Best with a temporally-aware model
+  (Qwen3-VL-4B-Instruct). Answers the `describe_now` worker command (see
+  "On-demand commands" below).
 
 ## Outputs / store
 - **output_mqtt** — `host` ("localhost"), `port` (1883), `base_topic`
   ("zm-next"), `client_id`, `username`, `password`, `qos` (0).
 - **output_webhook** — `url`, `timeout_ms` (2000), `auth_header`,
   `event_types` (filter; empty = all).
-- **output_webrtc** / **output_mse** — `port`, `stream_filter`, client limits
-  (video output is being superseded by the zm-api front door).
-- **store_filesystem** — `root`, `stream_filter` (records video + audio).
-- **store_event** — `root`, `pre_roll_sec` (5), `post_roll_sec` (10),
+- Live video is not a zm-next plugin. The worker socket carries compressed
+  media to zm-api, which serves WebRTC / HLS / MSE (`/api/v3/live/...`). The old
+  `output_webrtc` / `output_mse` plugins and their Node signaling bridge were
+  removed on 2026-09-13.
+- **store** — unified recorder. `mode` (`continuous` | `event` | `both`, default
+  `continuous`), `root`, `monitor_id`, `stream_filter`. Continuous: `max_secs` (300,
+  segment rotation). Event/both: `pre_roll_sec` (5), `post_roll_sec` (10),
   `trigger_types` (["motion","detection","audio_event","tracked_detection"]),
-  `max_buffer_sec` (15), `stream_filter`.
+  `max_buffer_sec` (15). Each clip/segment is a ZM event assigned an id by zm-api
+  via the recording_opening → assign_recording → EventClip handshake.
 - **store_snapshot** — `root`, `trigger_types`, `min_interval_ms` (2000),
   `jpeg_quality` (2–31, lower=better), `frame_width`/`frame_height`,
-  `stream_filter`.
+  `stream_filter`. Each snapshot publishes `EventSnapshot` (EVENT `0x0307`) with
+  `path`, `width`, `height`, `bytes`, `pts_usec`. Answers the `snapshot_now`
+  worker command. `trigger_types: ["none"]` gives a snapshot-on-command-only
+  instance.
+
+## On-demand commands (worker socket)
+
+zm-api can ask a running worker for work now, for an agent/MCP tool or a UI
+button. Send a Command (`0x11`) with a JSON body; zm-core replies at once with a
+Response (`0x12`) `{"ok":true,"message":"dispatched","request_id":N}`, then the
+plugin that owns the command publishes exactly one result EVENT carrying the same
+`request_id`, `on_demand:true` and `ok` (with `error` when `ok` is false). The
+result can arrive before or after the Response; match on `request_id`. Instances
+with a `stream_filter` only answer commands naming one of their streams; a
+command without `stream_id` goes to every instance. If no plugin in the pipeline
+owns the command, only the Response arrives, so callers should time out.
+
+| Command | Keys | Result EVENT |
+|---|---|---|
+| `snapshot_now` | `request_id`, `stream_id`?, `inline`? (true adds `jpeg_base64`) | `0x0307` `EventSnapshot`: `path`, `width`, `height`, `bytes`, `pts_usec` (store_snapshot). Ignores trigger list and throttle. |
+| `describe_now` | `request_id`, `stream_id`?, `prompt`? (one-off override) | `0x0302` `description`: `text`, `prompt`, `model`, `frames`, `pts_usec` (describe_vlm). Ignores trigger gate and cooldown and does not reset it. |
+
+Try it with `./wl_dump /tmp/zm.sock 5 '{"cmd":"snapshot_now","request_id":1}'`.
 
 ## Event flow (what produces/consumes what)
 
 Detectors publish events (`detection`, `pose`, `segmentation`, `face`, `lpr`,
 `audio_event`); **tracker** consumes `detection` → emits `tracked_detection`
 (adds `track_id`); **analytics_rules** consumes `tracked_detection` → emits
-`analytics`; **store_event** / **store_snapshot** / **output_mqtt** /
+`analytics`; **store** (mode=event/both) / **store_snapshot** / **output_mqtt** /
 **output_webhook** consume any of these as triggers. All cross-plugin events flow
 through the host event API (`subscribe_evt`/`publish_evt`).

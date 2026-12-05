@@ -40,6 +40,13 @@ if(ZM_WITH_CUDA)
     target_sources(detect_onnx PRIVATE
         hw_backend_cuda.cpp detect_cuda.cpp detect_cuda.cu detect_engine.cpp)
     target_link_libraries(detect_onnx PRIVATE CUDA::cudart)
+    # The CUDA decode/engine TUs use FFmpeg (av_frame_*, hwcontext) to handle
+    # NVDEC surfaces. Plugins load RTLD_LOCAL, so the symbols can't be borrowed
+    # from decode_ffmpeg at runtime — link avutil/avcodec ourselves or the plugin
+    # fails to load with "undefined symbol: av_frame_free".
+    target_include_directories(detect_onnx PRIVATE ${ZM_FFMPEG_INCLUDES})
+    target_link_directories(detect_onnx PRIVATE ${ZM_FFMPEG_LIBDIRS})
+    target_link_libraries(detect_onnx PRIVATE ${ZM_FFMPEG_LIBS})
     set_target_properties(detect_onnx PROPERTIES CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON)
 endif()
 
@@ -108,8 +115,15 @@ if(APPLE)
     if(ZM_WITH_METAL)
         enable_language(OBJCXX)
         target_sources(detect_onnx PRIVATE hw_backend_metal.mm)
+        # The .mm uses ARC for id<MTL*> objects (manual CFRelease for CV*/CF*).
+        # Apply -fobjc-arc only to the Objective-C++ source, not the .cpp TUs.
+        set_source_files_properties(hw_backend_metal.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
         target_compile_definitions(detect_onnx PRIVATE ZM_WITH_METAL)
-        target_link_libraries(detect_onnx PRIVATE
+        # The .mm holds the VideoToolbox surface via AVFrame (av_frame_clone/free),
+        # so it needs the FFmpeg headers + libavutil at link time.
+        target_include_directories(detect_onnx PRIVATE ${ZM_FFMPEG_INCLUDES})
+        target_link_directories(detect_onnx PRIVATE ${ZM_FFMPEG_LIBDIRS})
+        target_link_libraries(detect_onnx PRIVATE ${ZM_FFMPEG_LIBS}
             "-framework Metal" "-framework CoreVideo" "-framework VideoToolbox"
             "-framework CoreMedia" "-framework Foundation" "-framework QuartzCore")
         message(STATUS "ZM_WITH_METAL=ON: building Metal HwBackend (Apple)")
@@ -145,6 +159,23 @@ set_target_properties(detect_onnx PROPERTIES
 if(NOT MSVC)
     target_compile_options(detect_onnx PRIVATE "-fvisibility=hidden")
 endif()
+
+# Shared inference protocol, server and client (no CUDA or ONNX Runtime): linked
+# by decode_detect's CUDA backend, the zm-infer daemon and the unit test.
+find_package(Threads REQUIRED)
+add_library(zm_infer_remote STATIC infer_remote.cpp)
+target_include_directories(zm_infer_remote PUBLIC ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/core/include)
+target_link_libraries(zm_infer_remote PUBLIC zm_stream_protocol nlohmann_json::nlohmann_json Threads::Threads)
+set_target_properties(zm_infer_remote PROPERTIES
+    CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON POSITION_INDEPENDENT_CODE ON
+    CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+target_compile_options(zm_infer_remote PRIVATE -Wall -Werror)
+target_link_libraries(detect_onnx PRIVATE zm_infer_remote)  # infer_endpoint works on CPU frames too
+
+add_executable(test_infer_remote tests/test_infer_remote.cpp)
+target_link_libraries(test_infer_remote PRIVATE zm_infer_remote GTest::gtest_main)
+set_target_properties(test_infer_remote PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+add_test(NAME InferRemoteTest COMMAND $<TARGET_FILE:test_infer_remote>)
 
 # Unit tests for the pure pre/post-processing (no ONNX Runtime needed).
 add_executable(test_detect_postprocess tests/test_detect_postprocess.cpp)

@@ -92,6 +92,106 @@ TEST(TrackerTest, NonOverlappingGetsNewId) {
     EXPECT_EQ(tr.track_count(), 2u);
 }
 
+// Class gating: a track must NOT re-acquire an overlapping detection of a
+// different class. Otherwise a departed object's lingering track poaches a new
+// object of another type, fusing two identities under one id.
+TEST(TrackerTest, ClassGatedAssociationSplitsByClass) {
+    Tracker tr(0.3f, /*max_age=*/30, /*min_hits=*/1, /*class_gated=*/true);
+
+    // A "person" (class 0) occupies a box and is confirmed.
+    std::vector<Det> a = {makeDet(0, 0, 10, 10, /*cls=*/0)};
+    const int personId = tr.update(a)[0];
+    EXPECT_NE(personId, 0);
+
+    // Next frame a "car" (class 2) sits on the SAME box. With gating it cannot
+    // inherit the person's id — it must spawn a new, distinct track.
+    std::vector<Det> b = {makeDet(0, 0, 10, 10, /*cls=*/2)};
+    const int carId = tr.update(b)[0];
+    EXPECT_NE(carId, 0);
+    EXPECT_NE(carId, personId);
+    EXPECT_EQ(tr.track_count(), 2u);
+}
+
+// With gating OFF, the same overlapping cross-class detection re-uses the id
+// (documents the old behaviour the gate prevents).
+TEST(TrackerTest, UngatedAssociationAllowsCrossClassReuse) {
+    Tracker tr(0.3f, /*max_age=*/30, /*min_hits=*/1, /*class_gated=*/false);
+
+    const int id0 = tr.update({makeDet(0, 0, 10, 10, /*cls=*/0)})[0];
+    const int id1 = tr.update({makeDet(0, 0, 10, 10, /*cls=*/2)})[0];
+    EXPECT_EQ(id1, id0);              // same id across classes
+    EXPECT_EQ(tr.track_count(), 1u);
+}
+
+// Appearance gate: two SAME-class overlapping detections that look DIFFERENT
+// (orthogonal embeddings) must not share an id — this is the ReID fix for the
+// "two cars under one id" case that class gating alone can't catch.
+TEST(TrackerTest, AppearanceGateSplitsLookalikeOverlap) {
+    Tracker tr(0.3f, /*max_age=*/30, /*min_hits=*/1, /*class_gated=*/true,
+               /*appearance_threshold=*/0.5f, /*appearance_weight=*/0.3f);
+
+    Det a = makeDet(0, 0, 10, 10, /*cls=*/2);
+    a.embedding = {1.f, 0.f, 0.f};      // e.g. a white car
+    const int id0 = tr.update({a})[0];
+    EXPECT_NE(id0, 0);
+
+    Det b = makeDet(0, 0, 10, 10, /*cls=*/2);
+    b.embedding = {0.f, 1.f, 0.f};      // a different-looking car, same box+class
+    const int id1 = tr.update({b})[0];
+    EXPECT_NE(id1, 0);
+    EXPECT_NE(id1, id0);                 // appearance mismatch -> distinct id
+    EXPECT_EQ(tr.track_count(), 2u);
+}
+
+// Same class, same appearance, moving box -> stays one id (gate doesn't fragment
+// a real track whose colour is stable frame to frame).
+TEST(TrackerTest, AppearanceGateKeepsConsistentLook) {
+    Tracker tr(0.3f, 30, /*min_hits=*/1, /*class_gated=*/true,
+               /*appearance_threshold=*/0.5f, /*appearance_weight=*/0.3f);
+
+    Det a = makeDet(0, 0, 10, 10, /*cls=*/2);
+    a.embedding = {1.f, 0.f, 0.f};
+    const int id0 = tr.update({a})[0];
+
+    Det b = makeDet(1, 0, 10, 10, /*cls=*/2);
+    b.embedding = {0.9f, 0.1f, 0.f};    // nearly identical look
+    const int id1 = tr.update({b})[0];
+    EXPECT_EQ(id1, id0);
+    EXPECT_EQ(tr.track_count(), 1u);
+}
+
+// OC-SORT: a moving track survives a one-frame detection gap and re-acquires the
+// same id (KF coast + recovery), instead of fragmenting into a new track.
+TEST(TrackerTest, SurvivesGapKeepsId) {
+    Tracker tr(0.3f, /*max_age=*/5, /*min_hits=*/1, /*class_gated=*/true,
+               0.f, 0.f, 0.1f, /*det_high_thresh=*/0.5f, 0.2f, 0.2f);
+    const int id = tr.update({makeDet(0, 0, 10, 10, 0, 0.9f)})[0];
+    EXPECT_NE(id, 0);
+    tr.update({makeDet(5, 0, 10, 10, 0, 0.9f)});    // build rightward velocity
+    tr.update({makeDet(10, 0, 10, 10, 0, 0.9f)});
+    tr.update({});                                   // gap: object missed one frame
+    auto r = tr.update({makeDet(15, 0, 10, 10, 0, 0.9f)});  // reappears down-track
+    EXPECT_EQ(r[0], id);            // recovered the same identity
+    EXPECT_EQ(tr.track_count(), 1u);
+}
+
+// ByteTrack: a low-confidence detection recovers an existing track (second pass)
+// but a lone low-confidence detection does NOT spawn a new track.
+TEST(TrackerTest, ByteTrackLowConfRecoversButDoesNotSpawn) {
+    Tracker tr(0.3f, /*max_age=*/5, /*min_hits=*/1, /*class_gated=*/true,
+               0.f, 0.f, 0.1f, /*det_high_thresh=*/0.5f, 0.2f, 0.2f);
+    const int id = tr.update({makeDet(0, 0, 10, 10, 0, 0.9f)})[0];  // high-conf -> track
+    EXPECT_NE(id, 0);
+
+    auto r1 = tr.update({makeDet(1, 0, 10, 10, 0, /*conf=*/0.3f)});  // low-conf overlap
+    EXPECT_EQ(r1[0], id);                 // recovered (stage 2), same id
+    EXPECT_EQ(tr.track_count(), 1u);
+
+    auto r2 = tr.update({makeDet(500, 500, 10, 10, 0, /*conf=*/0.3f)});  // lone low-conf
+    EXPECT_EQ(r2[0], 0);                   // no track
+    EXPECT_EQ(tr.track_count(), 1u);      // and did not spawn
+}
+
 // Greedy association: each detection matches at most one track.
 TEST(TrackerTest, OneToOneAssociation) {
     Tracker tr(0.3f, 30, /*min_hits=*/1);

@@ -9,8 +9,8 @@
 ![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C?logo=cplusplus&logoColor=white)
 ![FFmpeg 7](https://img.shields.io/badge/FFmpeg-%E2%89%A57.0-007808?logo=ffmpeg&logoColor=white)
 ![ONNX Runtime](https://img.shields.io/badge/ONNX_Runtime-detect_tier-005CED?logo=onnx&logoColor=white)
-![CMake + vcpkg](https://img.shields.io/badge/build-CMake_%2B_vcpkg-064F8C?logo=cmake&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-25_ctest_suites-success)
+![CUDA](https://img.shields.io/badge/CUDA-zero--copy-76B900?logo=nvidia&logoColor=white)
+![CMake](https://img.shields.io/badge/build-CMake-064F8C?logo=cmake&logoColor=white)
 ![Platform](https://img.shields.io/badge/platform-macOS_%7C_Linux-lightgrey)
 ![License](https://img.shields.io/badge/license-AGPL--3.0_%2F_Commercial-blue)
 
@@ -30,25 +30,54 @@ one process per camera, and talks to over a single Unix-domain socket. The worke
 ingests a generated pipeline, serves one socket carrying media + events + control, and exits cleanly
 on a signal. All persistence, policy, auth, and viewer fan-out live upstream.
 
-```text
-        dashboard / mobile / zmNinjaNg / RTSP clients
-                          │  REST · HLS · WebRTC · RTSP   (the only public surface)
-                          ▼
-                  zm-api (control plane)        owns DB · config · auth · orchestration
-                          │
-                          │   ══ one Unix-domain socket per monitor, length-prefixed protobuf ══
-                          │   ◄── push:  Hello · Media · Keyframe · Stats · Event(detection) · Bye
-                          │   ──► pull:  Subscribe · Command · Talkback   ◄── Response
-                          ▼
-   ┌──────────────────────────── zm-core (one process per monitor) ────────────────────────────┐
-   │                                                                                            │
-   │   capture ──►  decode ──►  motion ──►  detect ──►  track ──►  analytics ──►  describe(VLM)  │
-   │      │            (each stage = its own thread + bounded drop-oldest queue)                │
-   │      └──►  store (filesystem / event / snapshot)          └──►  output (mqtt / webhook)     │
-   │                                                                                            │
-   │   every stage speaks the same C ABI · frames are zero-copy where possible (incl. GPU)      │
-   └────────────────────────────────────────────────────────────────────────────────────────────┘
+**System context** — the worker is the dumb, supervisable media+AI engine; the control plane owns everything stateful and is the only public surface.
+
+```mermaid
+flowchart TB
+    CL["🖥️ dashboard · 📱 mobile · zmNinjaNg · RTSP clients"]
+    API["⚙️ zm-api — control plane<br/><i>DB · config · auth · orchestration · viewer fan-out</i>"]
+    WK["🎬 zm-core — one worker process per monitor<br/><i>ingest pipeline · serve one socket · exit on signal</i>"]
+    CL <-->|"REST · HLS · WebRTC · RTSP"| API
+    API <==>|"one Unix socket / monitor<br/>Hello · Media · Keyframe · Event · Stats · Talkback"| WK
+
+    classDef edge fill:#0f172a,stroke:#334155,color:#e2e8f0
+    classDef plane fill:#1e1b4b,stroke:#818cf8,color:#e0e7ff
+    classDef worker fill:#052e2b,stroke:#14b8a6,color:#ccfbf1
+    class CL edge
+    class API plane
+    class WK worker
 ```
+
+**Inside the worker** — a graph of hot-swappable plugins, each on its own thread behind a bounded drop-oldest queue, all speaking one C ABI with frames zero-copy where possible (incl. GPU):
+
+```mermaid
+flowchart TB
+    cap["📷 capture<br/>RTSP · file"]
+    dec["🎞️ decode<br/>FFmpeg · NVDEC / VAAPI / VT"]
+    mo["🚦 motion gate<br/>SIMD pixel-diff"]
+    det["🧠 detect<br/>YOLO · pose · seg · open-vocab"]
+    trk["🎯 track<br/>OC-SORT + OSNet ReID"]
+    an["📐 analytics<br/>intrusion · line · loiter · fall"]
+    vlm["💬 describe<br/>VLM scene caption"]
+    aud["🔊 audio detect<br/>AudioSet events"]
+    st["💾 store<br/>continuous · event"]
+    out["📡 output<br/>MQTT · webhook<br/>socket → zm-api"]
+
+    cap --> dec --> mo --> det --> trk --> an --> vlm --> out
+    cap -. audio .-> aud
+    dec -. record .-> st
+    aud --> out
+    trk --> out
+
+    classDef io fill:#052e2b,stroke:#14b8a6,color:#ccfbf1
+    classDef ai fill:#1e1b4b,stroke:#818cf8,color:#e0e7ff
+    classDef sink fill:#3b2410,stroke:#f59e0b,color:#fde68a
+    class cap,dec,mo io
+    class det,trk,an,vlm,aud ai
+    class st,out sink
+```
+
+> ⚡ **On NVIDIA and Apple silicon**, `decode_detect` fuses hardware decode + on-GPU motion gate + YOLO into one zero-copy stage (NVDEC → CUDA → ORT CUDA EP; VideoToolbox → Metal → CoreML on the Neural Engine). Frames never leave GPU memory; only a ~28-byte motion verdict and the detection tensor come back. On NVIDIA a shared batched engine also coalesces frames **across cameras** into single inference passes. See [GPU_Pipeline.md](docs/GPU_Pipeline.md).
 
 ## ✨ Highlights
 
@@ -58,15 +87,18 @@ on a signal. All persistence, policy, auth, and viewer fan-out live upstream.
 - **🧵 Per-stage threading** — a slow AI detector can't stall recording or streaming. Each non-input
   plugin runs on its own thread with a **bounded, drop-oldest** queue (`queue_depth` per node), so
   load is shed at the stage that's overloaded, never propagated backwards.
-- **🔌 Schema-first worker contract** — a single `worker_link.proto` is the source of truth; the C++
-  worker and the Rust control plane both codegen from it. The bulk media payload rides *alongside*
-  the protobuf (`writev`, refcounted buffers) — **zero payload copies**.
+- **🔌 One canonical worker protocol** — a 24-byte binary stream-socket wire (byte-compatible with the
+  ZoneMinder `zmc` producer and the Rust control plane's consumer); media (Annex-B) + TLV `Hello`/`Event`
+  on one socket. The bulk media payload rides *alongside* the header (`writev`, refcounted buffers) —
+  **zero payload copies**.
 - **🎥 Codec & hardware aware** — `decode_ffmpeg` auto-detects the input codec (H.264/HEVC/MJPEG/…)
   from the stream handshake and supports configurable hwaccel (CUDA / VideoToolbox / VAAPI / QSV).
   Audio is carried end-to-end; two-way audio (talkback) is in the contract.
 - **🧠 An AI tier, not a bolt-on** — embedded ONNX Runtime detection (YOLO, open-vocab, pose,
-  segmentation, face, LPR), audio event detection, tracking, zone/line analytics, and VLM scene
-  description — all JSON-configurable, with an optional **GPU zero-copy** decode→inference path.
+  segmentation, face, LPR), AudioSet-style audio-event classification, **OC-SORT** tracking with
+  appearance (**OSNet ReID**) gating, zone/line analytics, and VLM scene description — all
+  JSON-configurable, with an optional **GPU zero-copy** decode→inference path (NVDEC → on-GPU
+  detect → cross-camera dynamic batching), validated on Linux/NVIDIA.
 - **✅ Proven end-to-end** — a runnable, camera-free proof drives capture → decode → motion → detect
   + recording and observes the worker socket; an integration smoke suite guards it in CI.
 
@@ -74,24 +106,24 @@ on a signal. All persistence, policy, auth, and viewer fan-out live upstream.
 
 | Stage | Plugins |
 |---|---|
-| **Input** | `capture_rtsp_multi` (multi-stream RTSP), `capture_file` (file replay, loop, audio) |
-| **Decode / Encode** | `decode_ffmpeg` (auto codec + hwaccel), `encode_ffmpeg` (H.264/HEVC, nvenc/videotoolbox/…) |
+| **Input** | `capture_rtsp_multi` (multi-stream RTSP + audio), `capture_file` (file replay, loop, audio) |
+| **Decode / Encode** | `decode_ffmpeg` (auto codec + hwaccel), `decode_detect` (fused NVDEC decode + on-GPU detect in one synchronous stage), `encode_ffmpeg` (H.264/HEVC, nvenc/videotoolbox/…) |
 | **Motion / pre-filter** | `motion_gate` (SIMD pixel-diff gate), `zones` (R-tree spatial index), `motion_pixel_diff`, `motion_hybrid` |
-| **Detect** | `detect_onnx` (YOLO, +CUDA zero-copy), `detect_openvocab`, `detect_pose`, `detect_seg` |
+| **Detect** | `detect_onnx` (YOLO + optional OSNet **ReID** embeddings, shared cross-camera batched engine; zero-copy GPU detection is `decode_detect`), `detect_openvocab`, `detect_pose`, `detect_seg` |
 | **Recognize** | `recognize_face` (detector + embedder gallery), `lpr` (plate detect + OCR) |
-| **Audio** | `audio_detect` (windowed audio event classification) |
-| **Track / Analyze / Understand** | `tracker` (IOU/SORT-style), `analytics_rules` (intrusion / line-cross / loiter), `describe_vlm` (scene description via a VLM server) |
-| **Output** | `output_webrtc`, `output_mse`, `output_mqtt`, `output_webhook` |
-| **Store** | `store_filesystem` (continuous, keyframe-aligned rotation), `store_event` (pre/post-roll), `store_snapshot` |
-| **Utility** | `overlay`, `privacy_mask`, `hello` (reference plugin) |
+| **Audio** | `audio_detect` (windowed audio-event classification; raw-waveform *or* log-mel front-end — YAMNet / PANNs / CED / EfficientAT) |
+| **Track / Analyze / Understand** | `tracker` (**OC-SORT**: Kalman + ByteTrack two-stage, appearance-gated ReID), `analytics_rules` (intrusion / line-cross / loiter / pose-based fall), `alert_policy` (collapse per-frame detections into per-object alerts), `describe_vlm` (scene description via a VLM server), `llm_event_review` (LLM montage review + track-close narrator) |
+| **Output** | `output_mqtt`, `output_webhook` (live video goes over the worker socket to zm-api, which serves WebRTC / HLS / MSE) |
+| **Store / Export** | `store` (`mode` = continuous keyframe-aligned rotation / event pre-roll+post-roll / both), `store_snapshot`, `review_export` (motion-synopsis tubes + plate refs for the renderer) |
+| **Utility** | `overlay`, `privacy_mask` (static polygons + dynamic person/face/plate masking), `hello` (reference plugin) |
 
 Every plugin's config keys are documented in **[docs/Plugin_Config_Reference.md](docs/Plugin_Config_Reference.md)**.
 
 ## 🚀 Quickstart
 
-**Prerequisites** — CMake, a C++20 toolchain, [vcpkg](https://github.com/microsoft/vcpkg)
-(`VCPKG_ROOT` set, or present at `~/vcpkg`), and Homebrew packages: FFmpeg ≥ 7.0, `onnxruntime`,
-`xsimd`, `nlohmann-json`, `boost`, `sqlite3`, `mosquitto`, `protobuf`.
+**Prerequisites** — CMake, a C++20 toolchain, and Homebrew packages: FFmpeg ≥ 7.0, `onnxruntime`,
+`xsimd`, `nlohmann-json`, `boost`, `mosquitto`. [vcpkg](https://github.com/microsoft/vcpkg) is
+optional (picked up from `VCPKG_ROOT` or `~/vcpkg`); on Linux it supplies an FFmpeg built with VAAPI.
 
 ```bash
 ./build.sh            # configure (Debug) + build into build/
@@ -131,7 +163,7 @@ a `cfg` object, an optional `queue_depth`, and `children`:
                 { "id": "detect", "kind": "detect_onnx", "cfg": { "model_path": "yolo.onnx" }, "queue_depth": 2 }
               ] }
           ] },
-        { "id": "store", "kind": "store_filesystem", "cfg": { "root": "/data/rec" }, "queue_depth": 120 }
+        { "id": "store", "kind": "store", "cfg": { "mode": "continuous", "root": "/data/rec" }, "queue_depth": 120 }
       ] }
   ]
 }
@@ -142,9 +174,12 @@ work the freshest frame, large (~120) for recorders that must not drop.
 
 ## 🔭 The worker socket
 
-One Unix-domain socket per monitor, length-prefixed protobuf, bidirectional (see
-[`proto/worker_link.proto`](proto/worker_link.proto)). Each wire unit is
-`u32 pb_len · u32 payload_len · [Frame] · [raw payload]` — metadata in protobuf, media alongside it.
+One Unix-domain socket per monitor, speaking the canonical binary stream-socket protocol
+(`core/include/zm/stream_socket_protocol.hpp`) — byte-compatible with the ZoneMinder `zmc` producer
+and the Rust control plane's consumer. Each message is a 24-byte little-endian header
+(`length · version · type · stream · flags · sequence · generation · pts_us`) followed by its
+payload: raw Annex-B for `Media`, a TLV list for `Hello`/`Event`. The media payload rides alongside
+the header (`writev`, refcounted) — never copied per consumer.
 
 - **server → client:** `Hello` (per-stream codec params, replayed on connect) · `Media` · `Keyframe`
   · `Stats` (per-consumer, drop accounting) · `Event` (lifecycle / health / **detection** / VLM
@@ -160,7 +195,7 @@ ctest --test-dir build -R WorkerLinkTest           # one suite by name
 ctest --test-dir build -R IntegrationSmoke         # end-to-end pipeline smoke
 ```
 
-**25 suites** cover the core (`ShmRing`, `EventBus`, `PluginManager`, `PipelineLoader`, `StageRunner`,
+**35 suites** cover the core (`EventBus`, `PluginManager`, `PipelineLoader`, `StageRunner`,
 `WorkerLink`), every plugin's pure logic, and a process-level **integration smoke test** that drives
 the built worker through baseline / HEVC / loop-replay / segment-rotation / dead-input / audio
 scenarios and asserts decode, recording, and socket behavior. The integration test skips itself
@@ -173,7 +208,9 @@ gracefully when FFmpeg isn't on the host. See **[docs/End_To_End_Proof.md](docs/
 | [End_To_End_Proof.md](docs/End_To_End_Proof.md) | The runnable proof + `wl_dump`, and the bugs it surfaced |
 | [Plugin_Config_Reference.md](docs/Plugin_Config_Reference.md) | Every plugin's JSON config keys |
 | [AI_Architecture.md](docs/AI_Architecture.md) | The detection/VLM tier and runtime choices |
-| [GPU_Pipeline.md](docs/GPU_Pipeline.md) | Zero-copy decode → inference (CUDA) |
+| [GPU_Pipeline.md](docs/GPU_Pipeline.md) | Zero-copy decode → motion → inference on CUDA, Apple Metal/ANE, VAAPI/Vulkan; measured gate numbers |
+| [Performance.md](docs/Performance.md) | Every measured performance number: date, commit, hardware, method |
+| [Worker_Control_Protocol.md](docs/Worker_Control_Protocol.md) | Proposal: authenticated worker hello, schema-validated configure, typed status and zm-api-independent worker lifetime |
 | [Motion_Architecture.md](docs/Motion_Architecture.md) | Modular `zones → motion → output` design |
 | [Two_Way_Audio.md](docs/Two_Way_Audio.md) | Talkback to camera speakers |
 | [ONVIF_Integration.md](docs/ONVIF_Integration.md) | Discovery / camera management (a control-plane concern) |
@@ -183,8 +220,8 @@ gracefully when FFmpeg isn't on the host. See **[docs/End_To_End_Proof.md](docs/
 
 ```text
 core/        the engine library (libzmcore) + WorkerLink + tests
-  include/zm_plugin.h    the plugin ABI — the contract between core and every plugin
-proto/       worker_link.proto + codegen (the worker contract)
+  include/zm_plugin.h                  the plugin ABI — core <-> every plugin
+  include/zm/stream_socket_protocol.hpp  the worker-socket wire protocol (the worker contract)
 plugins/     one directory per plugin (builds name.dylib, PREFIX "")
 pipelines/   declarative pipeline graphs (*.template.json are tracked)
 tools/       wl_dump — a ~100-line reference worker-socket consumer
@@ -195,11 +232,15 @@ src/         zm-core.cpp — the per-monitor worker entry point
 
 ## 🗺️ Status & roadmap
 
-ZM-Next is under active development. The capture → decode → motion → detect → record pipeline, the
-per-stage threading, and the protobuf worker contract are implemented and validated end-to-end. On
-the horizon: hardening for daemon supervision (watchdog/liveness, `SO_PEERCRED` access control,
-per-stage health metrics), GPU validation on Linux/NVIDIA, and per-camera cutover alongside legacy
-`zmc`/`zma`.
+ZM-Next is under active development. The capture → decode → motion → detect → track → record pipeline,
+the per-stage threading, and the canonical worker-socket contract are implemented and validated
+end-to-end. The **GPU zero-copy path is validated on Linux/NVIDIA** (RTX 50-series: NVDEC decode →
+on-GPU motion gate → on-GPU YOLO → OC-SORT + OSNet ReID, cross-camera dynamic batching through a
+shared inference engine) **and on Apple silicon** (M4 Pro: VideoToolbox → Metal motion gate → CoreML
+on the Neural Engine; the gate drops 78% of frames on a 4K night-street clip and cuts the worker from
+33% to 6% CPU). AudioSet audio classification runs on the live stream. On the horizon: hardening for daemon supervision
+(watchdog/liveness, `SO_PEERCRED` access control, per-stage health metrics), the ONNX Runtime TensorRT
+EP (fp16/INT8), and per-camera cutover alongside legacy `zmc`/`zma`.
 
 ## 📄 License
 
@@ -216,5 +257,5 @@ copyleft lineage. (`LICENSE` / `LICENSE-COMMERCIAL` files formalize the above.)
 ---
 
 <div align="center">
-<sub>Built on FFmpeg · ONNX Runtime · Boost.Interprocess · LibDataChannel · Protobuf · GoogleTest</sub>
+<sub>Built on FFmpeg · ONNX Runtime · Boost.Interprocess · GoogleTest</sub>
 </div>

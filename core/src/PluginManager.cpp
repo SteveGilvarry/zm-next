@@ -4,6 +4,7 @@
 #include "zm/PluginManager.hpp"
 #include "zm_plugin.h"
 #include "zm/EventBus.hpp"
+#include "zm/Redactor.hpp"
 #include "zm/StageRunner.hpp"
 #include <iostream>
 #include <cstring>
@@ -61,7 +62,8 @@ extern "C" void host_log(void* /*host_ctx*/, zm_log_level_t level, const char* m
     if (level == ZM_LOG_DEBUG) lvl = "DEBUG";
     else if (level == ZM_LOG_WARN) lvl = "WARN";
     else if (level == ZM_LOG_ERROR) lvl = "ERROR";
-    std::cout << "[PLUGIN][" << lvl << "] " << (msg ? msg : "(null)") << std::endl;
+    std::cout << "[PLUGIN][" << lvl << "] "
+              << (msg ? zm::Redactor::instance().apply(msg) : std::string("(null)")) << std::endl;
 }
 // Routes a plugin's output frame to its downstream stages. host_ctx is the
 // plugin's StageRunner; forwarding copies the frame into each child stage's
@@ -88,11 +90,16 @@ extern "C" void host_unsubscribe_evt(void* /*host_ctx*/, void* handle) {
         static_cast<zm::EventBus::SubscriptionId>(reinterpret_cast<uintptr_t>(handle)));
 }
 
+// Plugin events pass the redactor before any subscriber (other plugins, the
+// worker link) sees them.
+extern "C" void host_publish_evt(void* /*host_ctx*/, const char* json_event) {
+    if (!json_event) return;
+    zm::EventBus::instance().publish("plugin_event", zm::Redactor::instance().applyToEvent(json_event));
+}
+
 zm_host_api_t gHost = {
     /* log */ host_log,
-    /* publish_evt */ [](void* host_ctx, const char* json_event) -> void {
-        zm::EventBus::instance().publish("plugin_event", json_event);
-    },
+    /* publish_evt */ host_publish_evt,
     /* on_frame        */ chain_on_frame,
     /* subscribe_evt   */ host_subscribe_evt,
     /* unsubscribe_evt */ host_unsubscribe_evt,
@@ -101,12 +108,7 @@ zm_host_api_t gHost = {
 
 namespace zm {
 
-PluginManager::PluginManager() {
-    // Set up global host API for plugins (log and on_frame can be set elsewhere)
-    gHost.publish_evt = [](void* host_ctx, const char* json_event) -> void {
-        zm::EventBus::instance().publish("plugin_event", json_event);
-    };
-}
+PluginManager::PluginManager() {}
 
 PluginManager::~PluginManager() {
     for (auto &handle : handles_) {
@@ -203,17 +205,16 @@ void PluginManager::startAll() {
     for (size_t i = 0; i < pipeline_.size(); ++i)
         if (runners_[i]) runners_[i]->start();
 
-    // Ring + capture thread, delivering captured frames to the input's children.
-    ring_ = std::make_unique<ShmRing>(256, 1024*1024, ringName_);
-    captureThread_ = std::make_unique<CaptureThread>(&pipeline_[inputIdx].plugin, *ring_,
+    // Capture thread: runs the input plugin and hands its frames to the input's children.
+    captureThread_ = std::make_unique<CaptureThread>(&pipeline_[inputIdx].plugin,
                                                      childRunnersOf(inputIdx),
                                                      pipeline_[inputIdx].config.config_json, link_);
     captureThread_->start();
 }
 
 void PluginManager::stopAll() {
-    // Stop the frame pump first: this cancels the ring's blocking pop and joins
-    // the capture thread, whose run() stops the input plugin on exit.
+    // Stop capture first: the capture thread stops the input plugin, whose
+    // threads are joined, so no new frames reach the stages.
     if (captureThread_) {
         captureThread_->stop();
         captureThread_.reset();

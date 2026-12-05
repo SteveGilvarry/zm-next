@@ -33,9 +33,12 @@ endif()
 if(CMAKE_TOOLCHAIN_FILE AND EXISTS "${CMAKE_TOOLCHAIN_FILE}")
     message(STATUS "vcpkg toolchain configured: ${CMAKE_TOOLCHAIN_FILE}")
 else()
-    message(WARNING "vcpkg not found. Some dependencies may not be available.")
+    message(STATUS "vcpkg not found; using system/Homebrew packages (vcpkg is only needed for e.g. a VAAPI FFmpeg on Linux).")
 endif()
-project(zm-next-core LANGUAGES CXX)
+# One macOS SDK for compiler, linker and find modules; follows xcode-select /
+# DEVELOPER_DIR and re-configures when the SDK changes. Must precede project().
+include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/AppleSdk.cmake)
+project(zm-next-core VERSION 0.1.0 LANGUAGES CXX)
 
 # ========================================
 # SIMD CONFIGURATION
@@ -88,16 +91,15 @@ endif()
 
 # GTest from vcpkg. Resolved at the top level so the imported GTest::gtest_main
 # target is visible in every add_subdirectory below (core/, plugins/, bench/).
-find_package(GTest CONFIG REQUIRED)
+if(WIN32)
+    find_package(GTest CONFIG REQUIRED)
+endif()
 
 # Include CTest for add_test / enable_testing support
 include(CTest)
 enable_testing()
 
-# Worker interface contract (protobuf codegen from proto/worker_link.proto)
-add_subdirectory(proto)
-
-# Core library
+# Core library (includes the canonical stream socket protocol + WorkerLink)
 add_subdirectory(core)
 
 # Plugins
@@ -107,17 +109,64 @@ add_subdirectory(plugins)
 # MAIN EXECUTABLE
 # ========================================
 # Main runner for ZM pipelines
+find_package(nlohmann_json REQUIRED)
 add_executable(zm-core src/zm-core.cpp)
-target_link_libraries(zm-core PRIVATE zmcore)
+target_link_libraries(zm-core PRIVATE zmcore nlohmann_json::nlohmann_json)
+
+# Facts the worker hello reports. The commit is taken at configure time, so it
+# goes stale until CMake re-runs; hardware backends follow the build options.
+execute_process(COMMAND git rev-parse --short HEAD WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+                OUTPUT_VARIABLE ZM_NEXT_COMMIT OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+if(NOT ZM_NEXT_COMMIT)
+    set(ZM_NEXT_COMMIT "unknown")
+endif()
+set(ZM_HW_BACKEND_LIST "")
+if(ZM_WITH_CUDA)
+    list(APPEND ZM_HW_BACKEND_LIST cuda)
+endif()
+if(APPLE AND ZM_WITH_METAL)
+    list(APPEND ZM_HW_BACKEND_LIST metal)
+endif()
+if(ZM_WITH_VAAPI)
+    list(APPEND ZM_HW_BACKEND_LIST vaapi)
+endif()
+if(ZM_WITH_VULKAN)
+    list(APPEND ZM_HW_BACKEND_LIST vulkan)
+endif()
+if(ZM_WITH_OPENVINO)
+    list(APPEND ZM_HW_BACKEND_LIST openvino)
+endif()
+list(JOIN ZM_HW_BACKEND_LIST "," ZM_HW_BACKENDS)
+target_compile_definitions(zm-core PRIVATE
+    ZM_NEXT_VERSION="${PROJECT_VERSION}" ZM_NEXT_COMMIT="${ZM_NEXT_COMMIT}" ZM_HW_BACKENDS="${ZM_HW_BACKENDS}")
 target_include_directories(zm-core PRIVATE ${Boost_INCLUDE_DIRS} /opt/homebrew/include)
 
 # ========================================
 # TOOLS
 # ========================================
-# wl_dump: live worker-socket probe (connects, subscribes, prints framed protobuf).
-# Links zm_proto only (vcpkg protobuf, no Boost/Homebrew protobuf collision).
+# zm-infer: per-GPU shared inference daemon (one CUDA context + ORT session for
+# every worker on that GPU). CUDA builds only. See plugins/detect_onnx/infer_remote.hpp.
+if(ZM_WITH_CUDA)
+    find_path(ZMI_ORT_INCLUDE onnxruntime_cxx_api.h
+        PATHS ${ONNXRUNTIME_ROOT}/include/onnxruntime ${ONNXRUNTIME_ROOT}/include REQUIRED)
+    find_library(ZMI_ORT_LIB NAMES onnxruntime PATHS ${ONNXRUNTIME_ROOT}/lib REQUIRED)
+    add_executable(zm-infer src/zm-infer.cpp plugins/detect_onnx/detect_engine.cpp)
+    target_include_directories(zm-infer PRIVATE plugins/detect_onnx ${ZMI_ORT_INCLUDE})
+    target_link_libraries(zm-infer PRIVATE zm_infer_remote ${ZMI_ORT_LIB} CUDA::cudart)
+    target_compile_features(zm-infer PRIVATE cxx_std_17)
+    target_compile_definitions(zm-infer PRIVATE ZM_NEXT_VERSION="${PROJECT_VERSION}")
+endif()
+
+# zm_infer_probe: drives a running zm-infer the way workers do (register, submit,
+# timeouts) and reports answered/dropped and round-trip latency. No CUDA needed.
+add_executable(zm_infer_probe tools/zm_infer_probe.cpp)
+target_link_libraries(zm_infer_probe PRIVATE zm_infer_remote)
+target_compile_features(zm_infer_probe PRIVATE cxx_std_17)
+
+# wl_dump: live worker-socket probe — connects as a canonical consumer and prints
+# every framed message (Hello / Media / Keyframe / Stats / Event / Bye).
 add_executable(wl_dump tools/wl_dump.cpp)
-target_link_libraries(wl_dump PRIVATE zm_proto)
+target_link_libraries(wl_dump PRIVATE zm_stream_protocol)
 target_compile_features(wl_dump PRIVATE cxx_std_20)
 # wl_dump.cpp includes zm/net_compat.hpp (core/include) on all platforms.
 target_include_directories(wl_dump PRIVATE core/include)
@@ -131,7 +180,9 @@ endif()
 # gracefully if ffmpeg is unavailable. Depends on zm-core + wl_dump + plugins.
 add_test(NAME IntegrationSmoke
          COMMAND bash ${CMAKE_SOURCE_DIR}/tests/integration/integration_smoke.sh ${CMAKE_BINARY_DIR})
-set_tests_properties(IntegrationSmoke PROPERTIES TIMEOUT 120)
+# RUN_SERIAL: the script waits fixed times for each worker to produce output, and
+# failed about one run in five when it shared the CPUs with the other suites.
+set_tests_properties(IntegrationSmoke PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
 
 # ========================================
 # BENCHMARKS (optional)

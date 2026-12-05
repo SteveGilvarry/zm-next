@@ -1,6 +1,7 @@
 #pragma once
 
 #include "zm_plugin.h"
+#include "reconnect_policy.hpp"
 
 #ifdef __cplusplus
 extern "C" {
@@ -27,7 +28,9 @@ extern "C" {
 
 // Configuration for a single RTSP stream
 struct StreamConfig {
-    std::string url;               // RTSP URL
+    std::string url;               // RTSP URL (may still carry embedded userinfo; log only redacted)
+    std::string username;          // camera credentials, joined to the URL only at open time
+    std::string password;
     std::string transport;         // "tcp" or "udp"  
     uint32_t stream_id;           // Unique stream identifier
     bool hw_decode;               // Hardware decoding enabled
@@ -54,6 +57,8 @@ struct StreamState {
     std::thread capture_thread;
     
     // Connection/retry state
+    zm::capture::ReconnectPolicy policy;  // backoff + health events (reconnect_policy.hpp)
+    int last_error = 0;                   // AVERROR from the last failed connect
     int retry_count;
     int current_retry_delay_ms;
     std::chrono::steady_clock::time_point last_retry_time;
@@ -63,6 +68,9 @@ struct StreamState {
     uint64_t frames_captured;
     uint64_t packets_dropped;
     std::chrono::steady_clock::time_point start_time;
+    // Reused per-packet [zm_frame_hdr_t][payload] buffers (capture thread only).
+    std::vector<uint8_t> frame_buf;
+    std::vector<uint8_t> audio_frame_buf;
     
     StreamState() : fmt_ctx(nullptr), codec_ctx(nullptr), packet(nullptr), 
                    hw_device_ctx(nullptr), stream_id(0), video_stream_index(-1), audio_stream_index(-1),
@@ -137,6 +145,10 @@ private:
     void capture_loop(uint32_t stream_id);
     bool connect_stream(StreamState* state, const StreamConfig& config);
     void handle_stream_disconnect(uint32_t stream_id);
+    // Publish a health event from ReconnectPolicy as {"type":..., "stream_id", ...}.
+    void publish_health(uint32_t stream_id, const zm::capture::HealthEvent& ev, int av_error = 0);
+    // Sleep up to `ms`, returning early when the stream is stopped.
+    static void sleep_while_running(const StreamState* state, int64_t ms);
     
     // Frame processing and publishing
     void process_and_publish_frame(StreamState* state, const StreamConfig& config);

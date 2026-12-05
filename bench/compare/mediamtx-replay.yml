@@ -1,0 +1,19 @@
+# Replays the recorded camera clips as local RTSP cameras for identical-input
+# comparisons. Stream copy, looping, real-time (-re). RTSP on 127.0.0.1 only.
+logLevel: warn
+rtspAddress: 127.0.0.1:8554
+rtmp: no
+hls: no
+webrtc: no
+srt: no
+api: no
+paths:
+  replay1:
+    runOnInit: ffmpeg -nostdin -v error -re -stream_loop -1 -i /home/steve/bench/clips/cam1-day-20260914-zmrec.mp4 -c copy -an -f rtsp -rtsp_transport tcp rtsp://127.0.0.1:8554/replay1
+    runOnInitRestart: yes
+  replay2:
+    runOnInit: ffmpeg -nostdin -v error -re -stream_loop -1 -i /home/steve/bench/clips/cam2-day-20260914-1742.mp4 -c copy -an -f rtsp -rtsp_transport tcp rtsp://127.0.0.1:8554/replay2
+    runOnInitRestart: yes
+  replay4:
+    runOnInit: ffmpeg -nostdin -v error -re -stream_loop -1 -i /home/steve/bench/clips/cam4-day-20260914-1742.mp4 -c copy -an -f rtsp -rtsp_transport tcp rtsp://127.0.0.1:8554/replay4
+    runOnInitRestart: yes

@@ -1,0 +1,287 @@
+# Performance measurements
+
+Every number here was measured, with the date, commit, hardware and where the method lives. Numbers
+before 2026-06-27 predate the capture packet-leak fix (committed as `b1c635a`), and everything before
+2026-09-13 predates the `decode_ffmpeg` hardware-frame fix (`4cbae2f`); treat those as indicative
+and re-run before quoting them.
+
+**Not measured yet:** a CPU-only Linux box, live view in a browser (WebRTC), and motion event
+quality between classic ZoneMinder and zm-next. See "Wanted" at the end.
+
+Hardware used below:
+
+| Name | Hardware |
+|---|---|
+| CUDA box (warlock) | Ubuntu 24.04, AMD Ryzen 7 9700X (8 cores, 16 threads), 62 GB, NVIDIA RTX 5070 Ti 16 GB (192.168.0.61) |
+| M4 Pro | Apple MacBook Pro, M4 Pro, macOS |
+| zmdev | Ubuntu 24.04 VM, 4 vCPU, 15 GB, no GPU (192.168.0.45) |
+
+## Detection
+
+### Shared batched engine vs one inference session per camera
+
+2026-06-20, `26feeae`, CUDA box. Method: `bench/bench_engine.cpp` (`--per-thread` models the
+per-camera session), `bench/bench_engine_resources.py` samples CPU/GPU/VRAM/RAM.
+
+| Cameras | Per-camera sessions | Shared engine |
+|---|---|---|
+| 8 | CPU 241%, VRAM 1,827 MB, RAM 1,601 MB | CPU ~30%, RAM ~1.1 GB (flat) |
+| 1 → 8 | CPU 64% → 241%, VRAM 432 → 1,827 MB | flat |
+
+Throughput is the same (~1,250 inferences/s at 8 cameras). Per-camera sessions only win at 1–2
+cameras, where the batch linger adds latency. These are threads in one process sharing a CUDA
+context; separate worker processes per camera widen the gap.
+
+### Preprocess: NV12 → 640² letterboxed tensor
+
+2026-06-20, `51396ee`, CUDA box. Method: `bench/bench_preprocess.cpp`.
+
+| Path | Time per frame |
+|---|---|
+| CUDA kernel | ~0.005 ms |
+| CPU bilinear, one core | ~2.1 ms |
+
+The CPU cost is set by the 640² output, so it is the same for 4K and 720p sources.
+
+### Motion-gated and ROI-crop detection
+
+2026-06-20, `d8dad5e`, live 4K camera. Method: `bench/bench_roi_cascade.cpp`.
+
+- The motion gate skipped ~64% of inferences with no real events lost (idle frames are static).
+- ROI crops found 26 small or distant detections the full-frame 4K → 640 downscale missed, and lost
+  10 static objects outside the motion region.
+
+### GPU zero-copy cascade
+
+2026-06-20, `2e9460c` / `452a784`, CUDA box, live 4K camera. Method: `bench/bench_gpu_roi.cpp`.
+
+| Step | CPU path | GPU path |
+|---|---|---|
+| Inference including preprocess | ~9.4 ms | ~3.0 ms |
+| Motion check | — | ~0.4 ms per frame |
+
+### Single GPU, whole pipeline
+
+2026-06-21, `1c25af5`, CUDA box (5070 Ti only). Method and discussion: `docs/Mixed_GPU_Findings.md`.
+
+| Source | NVDEC decode | CUDA YOLO | Full pipeline | GPU util |
+|---|---|---|---|---|
+| 4K | 505 fps | 1.8 ms | 413 fps | 1–3% |
+| 720p | 2,065 fps | 1.81 ms | 404 fps | 1–3% |
+
+Detection-bound at ~400 fps either way. A shared batch-1 session saturates at ~540 inferences/s.
+
+### Mixed GPUs: AMD iGPU front half, NVIDIA inference
+
+2026-06-21, `1c25af5`, CUDA box. `docs/Mixed_GPU_Findings.md`.
+
+| Source | iGPU motion | iGPU preprocess | Front-half throughput |
+|---|---|---|---|
+| 4K | 1.89 ms | 0.84 ms | 261 fps |
+| 720p | 0.13 ms | 0.43 ms | 865 fps |
+
+In one process, sharing it with the AMD VAAPI/Vulkan stack slows ORT-CUDA YOLO from 1.8 ms to 30 ms
+(31 fps end to end vs 404 single-GPU). With separate processes the split reaches ~553 fps at 720p.
+
+### Apple Neural Engine inference
+
+2026-06-21, `1ec1383`, M4 Pro. YOLO26n at 640, median of 30. Method: `bench/metal/metal_coreml_infer.mm`.
+
+| Model | Neural Engine | GPU | CPU |
+|---|---|---|---|
+| fp16 | **1.95 ms** | 4.8 ms | 16.3 ms |
+| fp32 | 13.9 ms (falls back) | 4.3 ms | 13.8 ms |
+
+The Neural Engine only helps with an fp16 export.
+
+### Apple GPU motion gate in a real pipeline
+
+2026-09-13, `ec20e88`, M4 Pro. 4K 25 fps night-street clip, 30 s, `capture_file → decode_detect`
+(VideoToolbox → Metal → CoreML). Details: `docs/GPU_Pipeline.md`.
+
+| | Gate on | Gate off |
+|---|---|---|
+| Frames dropped by the gate | 563 / 726 (78%) | 0 |
+| Inferences | 163 | 723 |
+| zm-core CPU | 5.6% | 33.5% |
+
+### Shared inference daemon (`zm-infer`)
+
+2026-11-29, RTX 5070 Ti, CUDA 12.9, `yolo26n.onnx` exported with a dynamic batch, 640. Load from
+`tools/zm_infer_probe` (N clients, each submitting a 640 tensor and waiting for the answer, as a
+worker does); `zm-infer --max-wait-us 2000`, default `--max-batch 8`.
+
+Model load, including one warm-up Run per batch size 1-8:
+
+| CUDA JIT cache | Load |
+|---|---|
+| Warm (`~/.nv/ComputeCache`) | 0.9 s |
+| Empty | 41 s |
+
+Without the warm-up, each new batch size's first Run took ~5-9 s on live requests with an empty
+cache: 6 clients x 100 requests dropped half (43 s). The daemon runs as zm-api's user, so its cache
+only persists if that user has a writable home or `CUDA_CACHE_PATH` is set.
+
+6 clients x 100 requests, 1 s timeout, cache warm:
+
+| Daemon path | Answered | Wall | RTT p50 / p99 |
+|---|---|---|---|
+| Socket buffer → host copy → device staging → batch (`33bc1f7`) | 600 / 600 | 4.5-5.1 s | 42 / 100 ms |
+| Pinned socket buffer → batch (`e9611e8`) | 600 / 600 | 1.1 s | 9.7 / 47 ms |
+
+At that load the engine's profile line shows batches of 6 (of 8), ~620 requests/s, the copy into
+the batch ~1.0 ms against ~5 ms of Run, `copy_frac_p99` 0.24. That is a saturating synthetic load;
+the Phase 2 triggers in zm-api's plan also need a sustained fleet window.
+
+`detect_onnx` through the daemon matches a local session: the same clip (1280x720, two people)
+gives the same boxes within 0.1 px and confidence within 0.0005, frame for frame.
+
+## Classic ZoneMinder vs zm-api and zm-next
+
+2026-09-14/15, CUDA box. Classic ZoneMinder is the stream-socket fork (`feature/stream-socket-events`,
+package `1.39.22~20260914161717`), installed natively with Apache and MariaDB. zm-api is PR #127
+(`8ad9d5f`) in takeover mode, supervising `zmc` or zm-next workers. zm-next is `586f282`, CUDA
+Release build. Method and scripts: `bench/compare/README.md`. CPU is % of one core (the box has 16
+threads); memory is PSS summed over the group's processes; medians of 5-second samples over 90 s
+(live view) or 300 s (everything else).
+
+A local vLLM server held 8.5 GB of VRAM on this GPU throughout at ~0% use; GPU memory below is the
+increase over that.
+
+### Capture and motion, identical input
+
+Three cameras' recordings (15 minutes each: 3840×2160, 2688×1520 and 1280×720 H.264 at 10 fps)
+replayed by mediamtx as local RTSP cameras, so every row sees the same frames. Real cameras off.
+
+| Work | Engine | CPU | Memory | GPU |
+|---|---|---|---|---|
+| Record only, no decode | zmc, `Decoding=None` | 0.8% | 379 MB | |
+| Record only, no decode | zm-core, capture only (`586f282`) | 1.2% | 138 MB | |
+| Record only, no decode | zm-core, capture only, after the capture-path changes below | 0.7% | 28 MB | |
+| Record (continuous, passthrough) | zmc, `Recording=Always`, `Decoding=None` | 1.6% | 386 MB, writes 1.71 MiB/s | |
+| Record (continuous, passthrough) | zm-core: capture + `store`, after the capture-path changes | 0.9% | 37 MB, writes 1.67 MiB/s | |
+| Decode every frame | zmc, `Decoding=Always` | 33.1% | 573 MB | |
+| Motion detection | zmc, full-resolution analysis | 51.8% | 1,157 MB | |
+| Motion detection | zm-core: FFmpeg decode + `motion_gate` | 32.4% | 300 MB | |
+| Motion detection | zm-core: NVDEC decode, `motion_gate` on CPU | 14.3% | 614 MB | 1% util, +1.0 GB |
+| Motion gate + YOLO26n | zm-core: `decode_detect` (NVDEC, GPU gate, detect moving regions) | 4.2% | 3,317 MB | 2% util, +2.2 GB |
+| Motion gate + YOLO26n | zm-api default zm-next pipeline (same stage, zones from the ZM database) | 4.0% | 5,791 MB | 2% util, +2.2 GB |
+
+- Record only, 2026-09-15 before/after on the same replays (means of 60 samples): 1.17% → 0.72% CPU,
+  144 → 28 MB, against zmc's 0.80% and 379 MB. Changes: the shared-memory ring between capture and
+  the stages removed (two copies per packet, 122 MB per worker); the capture loop's per-packet sleeps
+  and the 2 ms/5 ms empty-ring polling gone; per-packet allocations replaced with reused buffers;
+  no worker-link copy when no client wants media (keyframes still cached); FFmpeg log level checked
+  before formatting. perf before: 17% of samples in sleep calls, 13% in `malloc`.
+- Recording rows, 2026-09-16, `f4478a2`, back to back (CPU means): both write the camera stream
+  as it arrives, so disk writes match; zm-core uses 59% of zmc's CPU and a tenth of its memory. zm-api
+  live HLS from these workers was checked before and after the capture-path changes (6 streams real
+  time, segments decode without errors).
+- zm-next's CPU motion path uses 63% of zmc's CPU and 26% of its memory; with NVDEC, 28% of the CPU.
+  (Measured before the capture-path changes.)
+- With detection, the full AI tier uses the least CPU of any analysing configuration. Its cost is
+  memory: each worker holds its own CUDA context and ONNX Runtime session, ~1.1 GB each.
+- Gate effectiveness varies by camera. Counters from the zm-api run (frames gated of 3,000): camera
+  104 97%, camera 102 89%, camera 101 (4K) **0%**: its gate never closed, so YOLO ran on every frame.
+  In the hand-written run only camera 104's counters were kept (99% gated); camera 101 produced 108
+  detection events against 3, so its gate was probably open there too. The same 4K clip also
+  tripped the CPU `motion_gate` on every frame, which points at the clip or the default thresholds at
+  4K, not at zm-api. (An earlier version of this page blamed camera 101's malformed zone. That was
+  wrong: `decode_detect` doesn't read zones.) The extra memory in the last row is unexplained.
+- Not comparable yet: motion events. With the template thresholds `motion_gate` flagged motion on
+  every frame of both 4K clips; classic alarmed 4, 78 and 52 times on the same clips. Sensitivity
+  needs matching before event counts mean anything.
+
+### Supervisor overhead, live cameras
+
+Four live Hikvision cameras (two 4K), capture only. zmc is the same binary under both supervisors.
+The two runs were a few hours apart (day vs dusk), so the zmc column is indicative; the daemon and
+supervisor columns are the point.
+
+| Supervisor | zmc CPU | Perl daemons | Supervisor process |
+|---|---|---|---|
+| zoneminder.service (zmdc.pl) | 37% | 8 processes, 0.6% | |
+| zm-api takeover | 35% | 4 processes (filters, stats, telemetry), 0% | zm-api 0%, 73 MB |
+
+### Live view
+
+Viewers run from another machine on the LAN (`bench/compare/viewers.py`); each viewer holds one
+stream per camera of a 4-camera grid. zms is classic MJPEG through Apache at 50% scale, 10 fps max.
+HLS is zm-api's live HLS at full resolution (one shared session per camera). Both rows below were
+measured back to back on the same evening, so the cameras delivered the same bitrate to each.
+
+| Viewers | Mode | Streaming CPU | System CPU | Server upload | Viewers got | First frame (median / worst) |
+|---|---|---|---|---|---|---|
+| 1 | zms | 11% | 46% | 31 Mbit/s | 6.7 fps | 50 ms / 55 ms |
+| 4 | zms | 48% | 85% | 122 Mbit/s | 6.6 fps | 53 ms / 3.0 s |
+| 8 | zms | 108% | 151% | 244 Mbit/s | 6.6 fps | 1.1 s / 4.6 s |
+| 1 | zm-api HLS | 0.7% | 28% | 6.5 Mbit/s | real time | 3.1 s (session start) |
+| 4 | zm-api HLS | 1.0% | 29% | 25 Mbit/s | real time | 0.08 s |
+| 8 | zm-api HLS | 1.4% | 30% | 50 Mbit/s | real time | 0.12 s |
+
+- zms costs ~13% of a core and ~30 Mbit/s per grid viewer, linearly; HLS stays near 1% because every
+  viewer shares the same segments. HLS rows cover 3 cameras: monitor 1 never produced an init
+  segment (see issues).
+- Earlier the same day, in daylight and under zoneminder.service, zms measured 17% / 73% / 173% CPU
+  and 62 / 239 / 508 Mbit/s at 1 / 4 / 8 viewers (9 fps): the cameras send more at day.
+- zms starts fastest for a lone viewer; HLS needs ~3 s to start a session, then later viewers join
+  at once.
+
+### Issues found while setting this up
+
+In zm-api (PR #127) on a stock install of the fork:
+
+1. `zm-api-db bridge` migrated the schema to ZoneMinder 1.39.33 while 1.39.22 was installed; the
+   1.39.24 step drops `Monitors.FrameSkip`, and every zmc then failed to load its monitor.
+2. zm-api (user `zoneminder`) couldn't read `/etc/zm/zm.conf` or `conf.d` (`www-data`/root, 0640)
+   and silently used placeholder database credentials.
+3. Takeover couldn't create `/run/zm/zmdc.sock`: ZoneMinder's tmpfiles rule makes `/run/zm` `www-data`.
+4. `ProtectHome=read-only` in the unit blocks event storage under `/home`.
+5. Default rate limit (burst 120, then one request per second per IP) is below what one HLS viewer
+   of a 4-camera grid makes (~2.4 requests/s).
+6. Monitor 1 (4K main stream, `SecondPath` set, `Decoding=Ondemand`) never serves an HLS `init.mp4`;
+   the session is reaped as idle after 90 s.
+7. zm-api puts `zones` (and, with shared inference on, `infer_endpoint` and `gpu_id`) into
+   `decode_detect`'s config. zm-next reads none of them, and `configure` would reject them as
+   unknown keys.
+
+In the benchmark itself: `viewers.py` first requested a zms replay buffer (`buffer=1000`), which the
+PHP UI doesn't; the swap files filled the root disk and invalidated that run. It was re-run without.
+
+## Memory
+
+### Worker memory with a CUDA session
+
+2026-06-27, CUDA box, 4 cameras. Source: zm-api `docs/ZMNEXT_SHARED_INFERENCE_PLAN.md`.
+
+- ~1.2–1.5 GB host RSS and ~0.7 GB VRAM per camera, mostly the ORT/CUDA arena and libraries.
+- Before the packet-leak fix: RSS climbed ~40 MB/min per 4K camera without bound.
+- After the fix: flat. The two 4K workers plateaued at ~1.38 GB; 4 cameras ~5.1 GB total.
+- The shared memory ring is a fixed 122 MB per worker.
+
+### zm-core with Metal + CoreML detection
+
+2026-09-13, `ec20e88`, M4 Pro, 4K clip through `decode_detect` (VideoToolbox decode, Metal motion, YOLO26n on CoreML): ~155–157 MB RSS at 30 s, gate on or off. macOS RSS; not comparable with Linux numbers.
+
+## Reliability
+
+### Camera authentication backoff
+
+2026-09-14, `13d706a`, M4 Pro, mediamtx camera with a wrong password.
+
+| | Before | After |
+|---|---|---|
+| Login attempts in 126 s | one every 1–30 s | 2 (62 s apart, logged by the camera) |
+| Stop during a retry wait | up to the wait (30 s) | 0.2 s |
+
+## Wanted
+
+| Measurement | Why | Method |
+|---|---|---|
+| Motion event quality, classic vs zm-next, same clips | Cost is measured; whether each flags the same movement isn't | tune `motion_gate` per resolution, then `bench/compare/run_replay.sh` and `run_zmnext_replay.sh` |
+| Night clips | Cameras halve frame rate and bitrate at night | record with the cameras in night mode, re-run the replay tiers |
+| Live view in a browser (WebRTC, hls.js), client CPU and glass-to-glass latency | `viewers.py` measures the server and delivery only | Playwright driving zm-web and the classic montage |
+| zm-api shared inference (`zm-infer`) on real cameras | Detection memory is ~1.1 GB per worker; the daemon is measured synthetically (Detection above) | the replay tiers with `infer_endpoint` set |
+| CPU-only Linux pipeline (decode, motion, record; + CPU YOLO) | zmdev and many ZoneMinder installs have no GPU | `bench/memory/` plus CPU sampling |
+| Re-run of the June CUDA numbers | Before the leak and decode fixes | the bench scripts above, on the CUDA box |
+| Shared ring size vs stream resolution | The fixed 122 MB ring may dominate at low resolutions | per-stream ring sizing, then `bench/memory/` |
