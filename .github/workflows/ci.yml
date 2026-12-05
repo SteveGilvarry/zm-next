@@ -54,12 +54,29 @@ jobs:
         run: ctest --test-dir build --output-on-failure -j4
 
   windows:
-    # MSVC + vcpkg, CPU ONNX Runtime from NuGet, every plugin.
-    # The DirectML path (ZM_WITH_DIRECTML) needs a GPU and is not built here.
-    name: Windows MSVC (Debug)
+    # MSVC + vcpkg, every plugin. Debug runs the tests on CPU ONNX Runtime.
+    # Release also builds the DirectML path (compiles without a GPU), runs the
+    # tests, installs with packaging/windows/install-zmnext.ps1 (load check +
+    # smoke test) and uploads the installed folder as zm-next-windows-x64.
+    name: Windows MSVC (${{ matrix.build_type }})
     runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - build_type: Debug
+            ort_package: microsoft.ml.onnxruntime
+            directml: 'OFF'
+            vcpkg_bin: debug\bin
+          - build_type: Release
+            ort_package: microsoft.ml.onnxruntime.directml
+            directml: 'ON'
+            vcpkg_bin: bin
     env:
       ORT_VERSION: 1.20.1
+      # detect_onnx's DirectML EP needs exactly this DirectML.dll; newer ones
+      # fail to initialise (AbiCustomRegistry 0x80070715).
+      DIRECTML_VERSION: 1.15.2
       VCPKG_DEFAULT_TRIPLET: x64-windows
       VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}\vcpkg-cache
     steps:
@@ -78,8 +95,9 @@ jobs:
             "ffmpeg[avcodec,avformat,avfilter,swscale,swresample]" `
             gtest nlohmann-json xsimd boost-geometry pkgconf mosquitto curl
       # Saved here, not at the end of the job, so a failed build still keeps it.
+      # One leg saves; both legs install the same packages.
       - name: Save vcpkg binary cache
-        if: steps.vcpkg-cache.outputs.cache-hit != 'true'
+        if: steps.vcpkg-cache.outputs.cache-hit != 'true' && matrix.build_type == 'Debug'
         uses: actions/cache/save@v4
         with:
           path: vcpkg-cache
@@ -87,25 +105,47 @@ jobs:
       - name: Fetch ONNX Runtime
         shell: pwsh
         run: |
-          $pkg = "microsoft.ml.onnxruntime"
+          $pkg = "${{ matrix.ort_package }}"
           Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/$pkg/$env:ORT_VERSION/$pkg.$env:ORT_VERSION.nupkg" -OutFile ort.zip
           Expand-Archive ort.zip -DestinationPath ort-pkg
           New-Item -ItemType Directory -Force -Path ort\include, ort\lib | Out-Null
           Copy-Item ort-pkg\build\native\include\* ort\include\
           Copy-Item ort-pkg\runtimes\win-x64\native\* ort\lib\
+          if ("${{ matrix.directml }}" -eq "ON") {
+            $dml = "microsoft.ai.directml"
+            Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/$dml/$env:DIRECTML_VERSION/$dml.$env:DIRECTML_VERSION.nupkg" -OutFile dml.zip
+            Expand-Archive dml.zip -DestinationPath dml-pkg
+            Copy-Item dml-pkg\bin\x64-win\DirectML.dll ort\lib\
+          }
       - uses: ilammy/msvc-dev-cmd@v1
       - name: Configure
         shell: pwsh
         run: >
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
           "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT\scripts\buildsystems\vcpkg.cmake"
           -DVCPKG_TARGET_TRIPLET=x64-windows
           "-DONNXRUNTIME_ROOT=$env:GITHUB_WORKSPACE\ort"
+          -DZM_WITH_DIRECTML=${{ matrix.directml }}
       - name: Build
         # -k 0: report every compile error in one run, not only the first.
         run: cmake --build build --parallel -- -k 0
       - name: Test
         shell: pwsh
         run: |
-          $env:PATH = "$env:GITHUB_WORKSPACE\ort\lib;$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows\debug\bin;$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows\bin;$env:PATH"
+          $env:PATH = "$env:GITHUB_WORKSPACE\ort\lib;$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows\${{ matrix.vcpkg_bin }};$env:PATH"
           ctest --test-dir build --output-on-failure
+      - name: Install and smoke test
+        if: matrix.build_type == 'Release'
+        shell: pwsh
+        # Short RunDir: socket paths must stay under the 108-byte AF_UNIX limit.
+        run: >
+          ./packaging/windows/install-zmnext.ps1 -SkipBuild -BuildDir build
+          -Dest "$env:RUNNER_TEMP\zm-next" -RunDir "$env:RUNNER_TEMP\zr"
+      - name: Upload install
+        if: matrix.build_type == 'Release'
+        uses: actions/upload-artifact@v4
+        with:
+          name: zm-next-windows-x64
+          path: ${{ runner.temp }}\zm-next
+          if-no-files-found: error
+          retention-days: 14
