@@ -2,6 +2,7 @@
 #include "zm/PipelineLoader.hpp"
 #include "zm/PluginManager.hpp"
 #include "zm/AlarmState.hpp"
+#include "zm/alarm_cause.hpp"
 #include "zm/EventBus.hpp"
 #include "zm/Redactor.hpp"
 #include "zm/WorkerConfig.hpp"
@@ -152,15 +153,10 @@ struct Worker {
         const std::string type = j["type"].get<std::string>();
         std::lock_guard<std::mutex> lock(alarmMu);
         if (!isTrigger(type)) return;
-        // Score 0-100 from the best detection confidence, 100 when there is none.
-        int score = 100;
-        if (j.contains("detections") && j["detections"].is_array() && !j["detections"].empty()) {
-            double best = 0;
-            for (const auto& d : j["detections"])
-                if (d.is_object()) best = std::max(best, d.value("confidence", 0.0));
-            score = static_cast<int>(best * 100 + 0.5);
-        }
-        if (auto t = alarm.activity(nowMs(), type, score)) publishAlarm(*t);
+        // ZoneMinder's cause and score: "Object:person, dog", best confidence 0-100.
+        CauseSummary why;
+        why.add(j);
+        if (auto t = alarm.activity(nowMs(), why.cause(), why.max_score())) publishAlarm(*t);
     }
 
     // Tell the recorder about a forced state. It keeps recording while it sees

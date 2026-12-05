@@ -31,6 +31,7 @@
 // Lifetime: state is leaked on stop() so an in-flight host callback never dangles.
 
 #include "event_trigger.hpp"
+#include "zm/alarm_cause.hpp"
 
 #include <zm_plugin.h>
 #include <nlohmann/json.hpp>
@@ -137,6 +138,7 @@ struct StoreState {
     bool recording = false;
     int64_t last_trigger_usec = 0;
     std::atomic<bool> suppressed{false};  // `trigger off` is in force
+    zm::CauseSummary why;                 // what triggered the open clip (guarded by mtx)
     bool warned_no_codec = false;
 
     // Open muxer.
@@ -495,6 +497,12 @@ void close_clip(StoreState* st) {
         side["path"] = path;
         side["duration_usec"] = duration;
         side["cause"] = cause;
+        if (!st->why.empty()) {
+            side["alarm_cause"] = st->why.cause();
+            side["labels"] = st->why.labels();
+            side["zones"] = st->why.zones();
+            side["max_score"] = st->why.max_score();
+        }
         side["descriptions"] = json::array();
         std::string joined;
         for (const auto& d : st->descriptions) {
@@ -525,6 +533,15 @@ void close_clip(StoreState* st) {
                    {"cause", cause},
                    {"duration", duration / 1e6},
                    {"frames", frames}};
+        // What triggered it over the whole clip, as ZoneMinder words it. Absent
+        // for a continuous segment nothing triggered.
+        if (!st->why.empty()) {
+            ev["alarm_cause"] = st->why.cause();
+            ev["labels"] = st->why.labels();
+            ev["zones"] = st->why.zones();
+            ev["max_score"] = st->why.max_score();
+            ev["triggers"] = st->why.triggers();
+        }
         st->host->publish_evt(st->host_ctx, ev.dump().c_str());
     }
     slog(st, ZM_LOG_INFO,
@@ -551,6 +568,7 @@ bool open_recording(StoreState* st, uint32_t stream_id, const std::string& cause
     if (!open_clip(st, stream_id, wall)) return false;
     st->recording = true;
     st->descriptions.clear();
+    st->why.clear();
     st->current_cause = cause;
     st->current_clip_token = std::to_string(st->monitor_id) + "-" +
                              std::to_string((long long)wall) + "-" +
@@ -697,6 +715,7 @@ void event_cb(void* user, const char* json_event) {
     if (!forced && !zm::storeevent::is_trigger(st->trigger_types, type)) return;
     if (st->suppressed.load()) return;
     // The forced alarm names its own cause (ZoneMinder's "Forced Web" and so on).
+    const json trigger_ev = j;
     if (forced) type = j.value("cause", std::string("Forced"));
 
     uint32_t sid = j.value("stream_id", 0u);
@@ -705,10 +724,15 @@ void event_cb(void* user, const char* json_event) {
     std::lock_guard<std::mutex> lk(st->mtx);
     int64_t now_usec = st->buffer.empty() ? st->last_pts : st->buffer.back().pts_usec;
 
+    auto note = [&] {
+        if (forced) st->why.add_forced(type, trigger_ev.value("score", 0));
+        else st->why.add(trigger_ev);
+    };
+
     if (st->mode == Mode::Both) {
         // Continuous file is (or will be) recording; a trigger just sets the
         // segment's cause (and its descriptions are captured above).
-        if (st->recording) st->current_cause = type;
+        if (st->recording) { st->current_cause = type; note(); }
         st->last_trigger_usec = now_usec;
         return;
     }
@@ -717,6 +741,7 @@ void event_cb(void* user, const char* json_event) {
     if (!st->recording) {
         open_recording(st, sid, type, /*with_preroll=*/true);
     }
+    note();
     st->last_trigger_usec = now_usec;
 }
 

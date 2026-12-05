@@ -66,6 +66,7 @@
   },
   "x-not-config": [
     "active",
+    "alarm_cause",
     "cause",
     "channels",
     "clip",
@@ -79,16 +80,21 @@
     "event_id",
     "extradata",
     "height",
+    "labels",
     "level",
+    "max_score",
     "media",
     "path",
     "pix_fmt",
     "profile",
     "sample_rate",
+    "score",
     "stream_id",
     "text",
+    "triggers",
     "type",
     "video_name",
-    "width"
+    "width",
+    "zones"
   ]
 }

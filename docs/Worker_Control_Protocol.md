@@ -306,11 +306,11 @@ canonical `0x0201` state_changed event, the same one zmc sends:
 |---|---|
 | `0x03` state id, `0x04` previous state id | ZoneMinder's `Monitor::State`: 1 IDLE, 3 ALARM, 4 ALERT (2 PREALARM is not used) |
 | `0x06` state name | `IDLE`, `ALARM`, `ALERT` |
-| `0x02` message | the cause: the trigger's event type (`detection`, `motion`, ...) or the forced cause; empty on a timeout |
+| `0x02` message | the cause, worded as ZoneMinder does: `Object:person, dog`, `Motion`, `Audio`, another trigger's type, or the forced cause; empty on a timeout |
 | `0x10` JSON detail | `{type, state, state_id, prev_state_id, cause, score, forced}` |
 
-`score` is 0-100 from the best detection confidence (100 for a trigger with no detections), or
-the forced score. A connecting client gets the latest state_changed after worker_state, in its
+`score` is 0-100 from the best detection confidence, the trigger event's own `score` when it has
+one, 0 when it carries neither, or the forced score. A connecting client gets the latest state_changed after worker_state, in its
 own slot, so it does not hide stream health.
 
 How the state moves:
