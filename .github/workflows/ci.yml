@@ -52,3 +52,51 @@ jobs:
         run: cmake --build build -j"$(nproc)"
       - name: Test
         run: ctest --test-dir build --output-on-failure -j4
+
+  windows:
+    # MSVC + vcpkg, CPU ONNX Runtime from NuGet, the default Windows plugin subset.
+    # The DirectML path (ZM_WITH_DIRECTML) needs a GPU and is not built here.
+    name: Windows MSVC (Debug)
+    runs-on: windows-2022
+    env:
+      ORT_VERSION: 1.20.1
+      VCPKG_DEFAULT_TRIPLET: x64-windows
+      VCPKG_DEFAULT_BINARY_CACHE: ${{ github.workspace }}\vcpkg-cache
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore vcpkg binary cache
+        uses: actions/cache@v4
+        with:
+          path: vcpkg-cache
+          key: vcpkg-x64-windows-v1
+      - name: Install dependencies
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path vcpkg-cache | Out-Null
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install `
+            "ffmpeg[avcodec,avformat,avfilter,swscale,swresample]" `
+            gtest nlohmann-json xsimd boost-geometry pkgconf
+      - name: Fetch ONNX Runtime
+        shell: pwsh
+        run: |
+          $pkg = "microsoft.ml.onnxruntime"
+          Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/$pkg/$env:ORT_VERSION/$pkg.$env:ORT_VERSION.nupkg" -OutFile ort.zip
+          Expand-Archive ort.zip -DestinationPath ort-pkg
+          New-Item -ItemType Directory -Force -Path ort\include, ort\lib | Out-Null
+          Copy-Item ort-pkg\build\native\include\* ort\include\
+          Copy-Item ort-pkg\runtimes\win-x64\native\* ort\lib\
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Configure
+        shell: pwsh
+        run: >
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
+          "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT\scripts\buildsystems\vcpkg.cmake"
+          -DVCPKG_TARGET_TRIPLET=x64-windows
+          "-DONNXRUNTIME_ROOT=$env:GITHUB_WORKSPACE\ort"
+      - name: Build
+        run: cmake --build build --parallel
+      - name: Test
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:GITHUB_WORKSPACE\ort\lib;$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows\debug\bin;$env:VCPKG_INSTALLATION_ROOT\installed\x64-windows\bin;$env:PATH"
+          ctest --test-dir build --output-on-failure
