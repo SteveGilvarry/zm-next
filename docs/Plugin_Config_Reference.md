@@ -81,7 +81,8 @@ optional with the defaults shown. Common keys:
   keep the backend default): `downsample` (cell size px, 8), `pixel_threshold`
   (per-cell luma diff, 25; Vulkan 18), `min_cells` (max(8, cells/400)),
   `luma_jump` (suppress whole-scene exposure jumps above this, off; Metal),
-  `max_regions` (CUDA multi-region path, 8). `class_filter` ([ids]),
+  `max_regions` (CUDA multi-region path, 8). `class_names` (labels by class id;
+  empty = COCO-80, set it for any other model), `class_filter` ([ids]),
   `stream_filter`, `codec` (override), `decode_path` (inner decode_ffmpeg
   library; defaults to the one in the plugins folder beside `zm-core`). Logs
   `decode_detect stats` (frames/gated/infers/detections/zone_gated/zone_dropped)

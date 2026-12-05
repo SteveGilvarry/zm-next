@@ -125,6 +125,14 @@
         "description": "Other ZoneMinder zone keys (max_pixel_threshold and so on) are accepted and ignored."
       }
     },
+    "class_names": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "default": [],
+      "description": "Labels indexed by class id; empty uses the COCO-80 names. Set it for any model that is not trained on COCO."
+    },
     "class_filter": {
       "type": "array",
       "items": {
