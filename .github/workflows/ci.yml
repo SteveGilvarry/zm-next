@@ -54,7 +54,7 @@ jobs:
         run: ctest --test-dir build --output-on-failure -j4
 
   windows:
-    # MSVC + vcpkg, CPU ONNX Runtime from NuGet, the default Windows plugin subset.
+    # MSVC + vcpkg, CPU ONNX Runtime from NuGet, every plugin.
     # The DirectML path (ZM_WITH_DIRECTML) needs a GPU and is not built here.
     name: Windows MSVC (Debug)
     runs-on: windows-2022
@@ -69,21 +69,21 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: vcpkg-cache
-          key: vcpkg-x64-windows-v1
+          key: vcpkg-x64-windows-v2
       - name: Install dependencies
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path vcpkg-cache | Out-Null
           & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install `
             "ffmpeg[avcodec,avformat,avfilter,swscale,swresample]" `
-            gtest nlohmann-json xsimd boost-geometry pkgconf
+            gtest nlohmann-json xsimd boost-geometry pkgconf mosquitto curl
       # Saved here, not at the end of the job, so a failed build still keeps it.
       - name: Save vcpkg binary cache
         if: steps.vcpkg-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
         with:
           path: vcpkg-cache
-          key: vcpkg-x64-windows-v1
+          key: vcpkg-x64-windows-v2
       - name: Fetch ONNX Runtime
         shell: pwsh
         run: |

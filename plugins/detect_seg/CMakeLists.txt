@@ -63,3 +63,6 @@ set_target_properties(test_seg_postprocess PROPERTIES
     CXX_STANDARD_REQUIRED ON
 )
 add_test(NAME DetectSegTest COMMAND $<TARGET_FILE:test_seg_postprocess>)
+
+# Windows: ONNX Runtime's DLLs beside the plugin (see plugins/CMakeLists.txt).
+zm_deploy_onnxruntime(detect_seg)

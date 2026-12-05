@@ -62,3 +62,6 @@ set_target_properties(test_pose_postprocess PROPERTIES
     CXX_STANDARD_REQUIRED ON
 )
 add_test(NAME DetectPoseTest COMMAND $<TARGET_FILE:test_pose_postprocess>)
+
+# Windows: ONNX Runtime's DLLs beside the plugin (see plugins/CMakeLists.txt).
+zm_deploy_onnxruntime(detect_pose)

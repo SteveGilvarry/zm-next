@@ -394,12 +394,6 @@ static void zones_on_frame(zm_plugin_t* plugin, const void* buf, size_t size) {
     }
 }
 
-#if defined(__GNUC__) || defined(__clang__)
-#define ZM_PLUGIN_EXPORT __attribute__((visibility("default")))
-#else
-#define ZM_PLUGIN_EXPORT
-#endif
-
 ZM_PLUGIN_EXPORT void zm_plugin_init(zm_plugin_t* plugin) {
     plugin->version = 1;
     plugin->type = ZM_PLUGIN_PROCESS;  // Process plugin that adds metadata

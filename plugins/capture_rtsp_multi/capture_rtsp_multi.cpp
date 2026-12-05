@@ -5,6 +5,33 @@
 #include <memory>
 #include <cstring>
 
+extern "C" {
+#include <libavutil/log.h>
+#include <libavutil/macros.h>
+#include <libavutil/version.h>
+}
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
+// FFmpeg's own default log callback, as a pointer that stays valid after this
+// plugin is unloaded. On Windows the FFmpeg headers don't mark functions
+// dllimport, so `av_log_default_callback` written here is the address of this
+// DLL's import stub, which disappears with us; ask avutil's DLL for the real one.
+using av_log_cb = void (*)(void*, int, const char*, va_list);
+static av_log_cb ffmpeg_default_log_callback() {
+#ifdef _WIN32
+    const char* dll = "avutil-" AV_STRINGIFY(LIBAVUTIL_VERSION_MAJOR) ".dll";
+    if (HMODULE avutil = GetModuleHandleA(dll)) {
+        if (FARPROC p = GetProcAddress(avutil, "av_log_default_callback"))
+            return reinterpret_cast<av_log_cb>(p);
+    }
+    return nullptr;  // av_log then drops messages instead of jumping into freed code
+#else
+    return av_log_default_callback;
+#endif
+}
+
 // Global pointers for FFmpeg to ZoneMinder log callback
 static zm_host_api_t* g_host_api = nullptr;
 static void* g_host_ctx = nullptr;
@@ -104,7 +131,7 @@ static void rtsp_multi_stop(zm_plugin_t* plugin) {
     // The callback is process-wide and points into this library. Hand logging
     // back to FFmpeg before the host unloads us, or the next av_log() from any
     // other plugin jumps into unmapped code.
-    av_log_set_callback(av_log_default_callback);
+    av_log_set_callback(ffmpeg_default_log_callback());
 
     delete ctx;
     plugin->instance = nullptr;
@@ -125,7 +152,7 @@ static void rtsp_multi_on_frame(zm_plugin_t* plugin, const void* buf, size_t siz
 // Plugin initialization
 extern "C" {
 
-__attribute__((visibility("default")))
+ZM_PLUGIN_EXPORT
 void zm_plugin_init(zm_plugin_t* plugin) {
     if (!plugin) {
         return;
@@ -143,7 +170,7 @@ void zm_plugin_init(zm_plugin_t* plugin) {
 }
 
 // Compatibility alias
-__attribute__((visibility("default")))
+ZM_PLUGIN_EXPORT
 void init_plugin(zm_plugin_t* plugin) {
     zm_plugin_init(plugin);
 }

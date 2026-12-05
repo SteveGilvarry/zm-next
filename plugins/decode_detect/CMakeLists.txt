@@ -76,3 +76,6 @@ target_include_directories(test_zone_filter PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(test_zone_filter PRIVATE GTest::gtest_main nlohmann_json::nlohmann_json)
 set_target_properties(test_zone_filter PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 add_test(NAME DecodeDetectZoneTest COMMAND $<TARGET_FILE:test_zone_filter>)
+
+# Windows: ONNX Runtime's DLLs beside the plugin (see plugins/CMakeLists.txt).
+zm_deploy_onnxruntime(decode_detect)

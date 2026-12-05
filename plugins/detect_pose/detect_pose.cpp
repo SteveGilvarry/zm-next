@@ -29,6 +29,7 @@
 #include <algorithm>
 
 #include "zm_plugin.h"
+#include "../common/ort_path.hpp"  // Ort::Session path type (wchar_t on Windows)
 
 using json = nlohmann::json;
 
@@ -144,7 +145,7 @@ static int detect_pose_start(zm_plugin_t* plugin, zm_host_api_t* host, void* hos
     if (!ctx->modelPath.empty() && ctx->env) {
         try {
             ctx->session = std::make_unique<Ort::Session>(
-                *ctx->env, ctx->modelPath.c_str(), ctx->sessionOptions);
+                *ctx->env, zm::ort_path(ctx->modelPath).c_str(), ctx->sessionOptions);
 
             Ort::AllocatorWithDefaultOptions allocator;
             auto inName = ctx->session->GetInputNameAllocated(0, allocator);
@@ -310,12 +311,6 @@ static void detect_pose_on_frame(zm_plugin_t* plugin, const void* buf, size_t si
 
     forwardFrame(ctx, buf, size);
 }
-
-#if defined(__GNUC__) || defined(__clang__)
-#define ZM_PLUGIN_EXPORT __attribute__((visibility("default")))
-#else
-#define ZM_PLUGIN_EXPORT
-#endif
 
 ZM_PLUGIN_EXPORT void zm_plugin_init(zm_plugin_t* plugin) {
     plugin->version = 1;

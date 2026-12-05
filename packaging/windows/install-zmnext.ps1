@@ -72,7 +72,9 @@ if (-not $SkipBuild) {
     }
     $cfg = @('-S', $Repo, '-B', $BuildDir, '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release',
              "-DCMAKE_TOOLCHAIN_FILE=$VcpkgRoot\scripts\buildsystems\vcpkg.cmake",
-             '-DVCPKG_TARGET_TRIPLET=x64-windows')
+             '-DVCPKG_TARGET_TRIPLET=x64-windows',
+             # Explicit: an older build dir has OFF cached from when it was the Windows default.
+             '-DZM_ALL_PLUGINS=ON')
     if ($OnnxRuntimeRoot) { $cfg += "-DONNXRUNTIME_ROOT=$OnnxRuntimeRoot" }
     if (-not $NoDirectML) { $cfg += '-DZM_WITH_DIRECTML=ON' }
     Step "configure $BuildDir (Release)"
@@ -160,6 +162,54 @@ if ($ServiceAccount) {
 }
 & icacls $RunDir /inheritance:r /grant:r @grants | Out-Null
 if ($LASTEXITCODE) { Fail "icacls failed on $RunDir; run from an elevated prompt or pass -RunDir" }
+
+# ── Load check ──────────────────────────────────────────────────────────────────
+# Load each installed plugin the way zm-core does (LOAD_WITH_ALTERED_SEARCH_PATH),
+# one per fresh process, and require its FFmpeg / ORT / DirectML DLLs to come from
+# Dest. A plugin missing its own onnxruntime.dll still *loads*, from System32's
+# older ORT, and only crashes later; this catches that. One process per plugin,
+# because a DLL already loaded by name is reused, which would hide a gap.
+Step "load check: each plugin's DLLs resolve inside $Dest"
+$probe = Join-Path ([IO.Path]::GetTempPath()) "zm-next-loadcheck-$PID.ps1"
+@'
+param([string]$Dest, [string]$Kind)
+Add-Type -Namespace ZmProbe -Name K -MemberDefinition @"
+[DllImport("kernel32", SetLastError=true, CharSet=CharSet.Unicode)]
+public static extern IntPtr LoadLibraryExW(string path, IntPtr file, uint flags);
+[DllImport("kernel32", CharSet=CharSet.Ansi)]
+public static extern IntPtr GetProcAddress(IntPtr module, string name);
+"@
+$alteredSearchPath = 0x8
+# zm-core.exe loads the app-local VC++ runtime first; do the same.
+Get-ChildItem $Dest -Filter *.dll -File | ForEach-Object {
+    [void][ZmProbe.K]::LoadLibraryExW($_.FullName, [IntPtr]::Zero, $alteredSearchPath)
+}
+$problems = @()
+$dll = Join-Path $Dest "plugins\$Kind\$Kind.dll"
+$h = [ZmProbe.K]::LoadLibraryExW($dll, [IntPtr]::Zero, $alteredSearchPath)
+if ($h -eq [IntPtr]::Zero) {
+    $problems += "load failed, Win32 error $([Runtime.InteropServices.Marshal]::GetLastWin32Error())"
+} elseif ([ZmProbe.K]::GetProcAddress($h, 'zm_plugin_init') -eq [IntPtr]::Zero) {
+    $problems += "does not export zm_plugin_init (export it with ZM_PLUGIN_EXPORT from zm_plugin.h)"
+}
+# These must come from the install even when Windows has its own copy (System32
+# ships an older onnxruntime.dll and DirectML.dll).
+(Get-Process -Id $PID).Modules | ForEach-Object {
+    if ($_.ModuleName -match '^(onnxruntime|directml|avcodec|avformat|avutil|avfilter|swscale|swresample|libvpl)' -and
+        -not $_.FileName.StartsWith($Dest, 'OrdinalIgnoreCase')) {
+        $problems += "$($_.ModuleName) loaded from outside the install: $($_.FileName)"
+    }
+}
+$problems
+'@ | Set-Content -Path $probe -Encoding UTF8
+$problems = @()
+foreach ($k in $kinds) {
+    $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $probe -Dest $Dest -Kind $k
+    if ($LASTEXITCODE) { $problems += "${k}: load check could not run (exit $LASTEXITCODE)" }
+    $problems += @($out | Where-Object { $_ } | ForEach-Object { "${k}: $_" })
+}
+Remove-Item $probe -ErrorAction SilentlyContinue
+if ($problems) { Fail ("plugin load check failed:`n  " + ($problems -join "`n  ")) }
 
 # ── Smoke test ──────────────────────────────────────────────────────────────────
 Step "smoke test"

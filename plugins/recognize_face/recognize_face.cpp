@@ -33,6 +33,7 @@
 #include <algorithm>
 
 #include "zm_plugin.h"
+#include "../common/ort_path.hpp"  // Ort::Session path type (wchar_t on Windows)
 
 using json = nlohmann::json;
 
@@ -85,7 +86,7 @@ std::unique_ptr<Ort::Session> makeSession(RecognizeFaceCtx* ctx, const std::stri
                                           std::string& outName) {
     if (path.empty() || !ctx->env) return nullptr;
     try {
-        auto session = std::make_unique<Ort::Session>(*ctx->env, path.c_str(),
+        auto session = std::make_unique<Ort::Session>(*ctx->env, zm::ort_path(path).c_str(),
                                                       ctx->sessionOptions);
         Ort::AllocatorWithDefaultOptions allocator;
         auto in = session->GetInputNameAllocated(0, allocator);
@@ -387,12 +388,6 @@ static void recognize_face_on_frame(zm_plugin_t* plugin, const void* buf, size_t
 
     forwardFrame(ctx, buf, size);
 }
-
-#if defined(__GNUC__) || defined(__clang__)
-#define ZM_PLUGIN_EXPORT __attribute__((visibility("default")))
-#else
-#define ZM_PLUGIN_EXPORT
-#endif
 
 ZM_PLUGIN_EXPORT void zm_plugin_init(zm_plugin_t* plugin) {
     plugin->version = 1;

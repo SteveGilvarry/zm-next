@@ -443,7 +443,7 @@ static void process_stop(zm_plugin_t* plugin) {
     plugin->instance = nullptr;
 }
 
-extern "C" __attribute__((visibility("default"))) void zm_plugin_init(zm_plugin_t* plugin) {
+extern "C" ZM_PLUGIN_EXPORT void zm_plugin_init(zm_plugin_t* plugin) {
     if (!plugin) return;
     plugin->version = ZM_PLUGIN_ABI_VERSION;
     plugin->type = ZM_PLUGIN_PROCESS;

@@ -1,6 +1,6 @@
 #include <gtest/gtest.h>
 #include "zm_plugin.h"
-#include <dlfcn.h>
+#include "zm/dl_compat.hpp"  // zm_dlopen & co, ZM_PLUGIN_EXT
 #include <memory>
 #include <cstring>
 #include <map>
@@ -57,20 +57,15 @@ protected:
         test_running = false;
         
         // Load the plugin library
-        const char* plugin_path = "plugins/capture_rtsp_multi/capture_rtsp_multi.so";
-        handle = dlopen(plugin_path, RTLD_LAZY);
-        if (!handle) {
-            // Try macOS naming
-            plugin_path = "plugins/capture_rtsp_multi/capture_rtsp_multi.dylib";
-            handle = dlopen(plugin_path, RTLD_LAZY);
-        }
-        
-        ASSERT_NE(handle, nullptr) << "Failed to load plugin: " << dlerror();
+        const std::string plugin_path =
+            std::string("plugins/capture_rtsp_multi/capture_rtsp_multi") + ZM_PLUGIN_EXT;
+        handle = zm_dlopen(plugin_path.c_str());
+        ASSERT_NE(handle, nullptr) << "Failed to load plugin: " << zm_dlerror();
         
         // Get plugin initialization function
         using init_fn_t = void(*)(zm_plugin_t*);
-        auto init_fn = (init_fn_t)dlsym(handle, "zm_plugin_init");
-        ASSERT_NE(init_fn, nullptr) << "zm_plugin_init not found: " << dlerror();
+        auto init_fn = (init_fn_t)zm_dlsym(handle, "zm_plugin_init");
+        ASSERT_NE(init_fn, nullptr) << "zm_plugin_init not found: " << zm_dlerror();
         
         // Initialize plugin
         init_fn(&plugin);
@@ -90,7 +85,7 @@ protected:
         }
         
         if (handle) {
-            dlclose(handle);
+            zm_dlclose(handle);
         }
     }
     
@@ -224,7 +219,7 @@ TEST_F(CaptureRtspMultiTest, LogCallbackRemovedOnStop) {
     ASSERT_EQ(plugin.start(&plugin, &host_api, nullptr, config), 0);
     plugin.stop(&plugin);
     ASSERT_EQ(plugin.instance, nullptr);
-    dlclose(handle);
+    zm_dlclose(handle);
     handle = nullptr;
 
     av_log(nullptr, AV_LOG_ERROR, "logged after the capture plugin was unloaded\n");

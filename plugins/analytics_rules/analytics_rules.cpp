@@ -510,7 +510,7 @@ void analytics_on_frame(zm_plugin_t* plugin, const void* buf, size_t size) {
 
 }  // namespace
 
-extern "C" __attribute__((visibility("default"))) void zm_plugin_init(
+extern "C" ZM_PLUGIN_EXPORT void zm_plugin_init(
     zm_plugin_t* plugin) {
     if (!plugin) return;
     plugin->version = 1;

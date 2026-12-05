@@ -8,6 +8,7 @@
 #include "detect_postprocess.hpp"
 #include "detect_cuda.hpp"   // CUDA zero-copy path (only active when ZM_WITH_CUDA)
 #include "infer_remote.hpp"  // RemoteInferClient: inference on the per-GPU zm-infer daemon
+#include "../common/ort_path.hpp"  // Ort::Session path type (wchar_t on Windows)
 
 #include <onnxruntime_cxx_api.h>
 #ifdef __APPLE__
@@ -77,10 +78,7 @@ std::string preloadPluginDirectML() {
 }
 #endif
 
-// Ort::Session takes const ORTCHAR_T*: char on POSIX, wchar_t on Windows.
-std::basic_string<ORTCHAR_T> ortPath(const std::string& p) {
-    return std::basic_string<ORTCHAR_T>(p.begin(), p.end());
-}
+using zm::ort_path;
 
 struct DetectOnnxCtx {
     zm_host_api_t* host = nullptr;
@@ -317,7 +315,7 @@ static int detect_onnx_start(zm_plugin_t* plugin, zm_host_api_t* host, void* hos
     if (!ctx->engineReady && !ctx->remote && !ctx->modelPath.empty() && ctx->env) {
         try {
             ctx->session = std::make_unique<Ort::Session>(
-                *ctx->env, ortPath(ctx->modelPath).c_str(), ctx->sessionOptions);
+                *ctx->env, ort_path(ctx->modelPath).c_str(), ctx->sessionOptions);
 
             Ort::AllocatorWithDefaultOptions allocator;
             auto inName = ctx->session->GetInputNameAllocated(0, allocator);
@@ -342,7 +340,7 @@ static int detect_onnx_start(zm_plugin_t* plugin, zm_host_api_t* host, void* hos
     if (ctx->reid && !ctx->reidModelPath.empty() && ctx->env) {
         try {
             ctx->reidSession = std::make_unique<Ort::Session>(
-                *ctx->env, ortPath(ctx->reidModelPath).c_str(), ctx->sessionOptions);
+                *ctx->env, ort_path(ctx->reidModelPath).c_str(), ctx->sessionOptions);
             Ort::AllocatorWithDefaultOptions alloc;
             ctx->reidInputName = ctx->reidSession->GetInputNameAllocated(0, alloc).get();
             ctx->reidOutputName = ctx->reidSession->GetOutputNameAllocated(0, alloc).get();

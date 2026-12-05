@@ -49,6 +49,7 @@ cmake -S "%SRC%" -B "%BUILD%" -G Ninja ^
   -DVCPKG_TARGET_TRIPLET=x64-windows ^
   "-DONNXRUNTIME_ROOT=%ORT%" ^
   -DZM_WITH_DIRECTML=ON ^
+  -DZM_ALL_PLUGINS=ON ^
   || (echo [win-build] configure FAILED & exit /b 1)
 if /i "%ACTION%"=="configure" goto :eof
 

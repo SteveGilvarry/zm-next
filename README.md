@@ -143,9 +143,9 @@ cd build
 ./wl_dump /tmp/stream_1.sock 7      # prints Hello / Media / Event / Stats
 ```
 
-**Windows** (MSVC + vcpkg, x64) builds a smaller plugin set (capture_file, decode_ffmpeg,
-motion_pixel_diff, detect_onnx with the DirectML GPU path). `win-build.bat` does a Debug build and
-runs the tests. To install, run `packaging\windows\install-zmnext.ps1` from an elevated prompt:
+**Windows** (MSVC + vcpkg, x64) builds every plugin; add `mosquitto` and `curl` to the vcpkg
+packages, and `-DZM_WITH_DIRECTML=ON` for GPU detection on any DX12 GPU. `win-build.bat` does a
+Debug build and runs the tests. To install, run `packaging\windows\install-zmnext.ps1` from an elevated prompt:
 it builds Release, installs a self-contained folder to `C:\Program Files\zm-next` (each plugin
 carries its own DLLs), creates `C:\ProgramData\zm-next` for worker sockets with a locked-down ACL,
 and finishes with a smoke test that loads every plugin. `-ServiceAccount` grants zm-api's account

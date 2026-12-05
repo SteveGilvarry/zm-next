@@ -53,3 +53,6 @@ target_compile_options(detect_openvocab PRIVATE "-fvisibility=hidden")
 
 # The pure pre/post-processing (detect_postprocess.hpp) is already unit-tested by
 # detect_onnx's DetectOnnxTest; no separate test target is added here.
+
+# Windows: ONNX Runtime's DLLs beside the plugin (see plugins/CMakeLists.txt).
+zm_deploy_onnxruntime(detect_openvocab)
