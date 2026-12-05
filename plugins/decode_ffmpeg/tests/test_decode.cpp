@@ -203,15 +203,17 @@ static std::vector<std::vector<uint8_t>> encode_clip(int seed, int frames) {
     return out;
 }
 
-// A capture can emit several streams (a camera's main and sub stream). Each needs
-// its own decoder: one decoder fed two interleaved streams decodes each stream's
-// P-frames against the other stream's reference pictures.
-TEST(DecodeFfmpeg, DecodesInterleavedStreamsSeparately) {
+// A capture can emit several streams (a camera's main and sub stream). One node
+// decodes one of them: fed through one decoder, each stream's P-frames would be
+// decoded against the other's pictures, and the children (motion) would compare
+// frames from different streams. stream_filter picks the stream; without it the
+// first stream seen is the one.
+TEST(DecodeFfmpeg, DecodesOneStreamPerNode) {
     const auto clip0 = encode_clip(0, 24);
     const auto clip1 = encode_clip(1, 24);
     ASSERT_EQ(clip0.size(), 24u);
     ASSERT_EQ(clip1.size(), 24u);
-    const std::string config = R"({"threads":1,"codec":"mpeg4","output_format":"yuv420p"})";
+    const std::string config = R"({"threads":1,"codec":"mpeg4","output_format":"yuv420p")";
 
     std::vector<std::pair<uint32_t, const std::vector<uint8_t>*>> feed0, feed1, interleaved;
     for (size_t i = 0; i < clip0.size(); ++i) {
@@ -220,23 +222,31 @@ TEST(DecodeFfmpeg, DecodesInterleavedStreamsSeparately) {
         interleaved.push_back({0, &clip0[i]});
         interleaved.push_back({1, &clip1[i]});
     }
-    const auto alone0 = decode_with(config, feed0);
-    const auto alone1 = decode_with(config, feed1);
+    const auto alone0 = decode_with(config + "}", feed0);
+    const auto alone1 = decode_with(config + "}", feed1);
     ASSERT_TRUE(alone0.count(0) && alone1.count(1));
     ASSERT_GE(alone0.at(0).size(), 20u);
     ASSERT_NE(alone0.at(0), alone1.at(1));
 
-    const auto both = decode_with(config, interleaved);
-    ASSERT_TRUE(both.count(0) && both.count(1));
-    EXPECT_EQ(both.at(0), alone0.at(0)) << "stream 0 pictures differ when interleaved with stream 1";
-    EXPECT_EQ(both.at(1), alone1.at(1)) << "stream 1 pictures differ when interleaved with stream 0";
+    // No stream_filter: stream 0 arrives first, so only stream 0 is decoded, and
+    // its pictures match decoding it alone.
+    const auto first = decode_with(config + "}", interleaved);
+    EXPECT_EQ(first.count(1), 0u);
+    ASSERT_TRUE(first.count(0));
+    EXPECT_EQ(first.at(0), alone0.at(0)) << "stream 0 pictures differ when interleaved with stream 1";
 
-    // stream_filter still picks which streams are decoded.
-    const auto only1 = decode_with(R"({"threads":1,"codec":"mpeg4","output_format":"yuv420p","stream_filter":[1]})",
-                                   interleaved);
+    // stream_filter [1]: the sub stream only.
+    const auto only1 = decode_with(config + R"(,"stream_filter":[1]})", interleaved);
     EXPECT_EQ(only1.count(0), 0u);
     ASSERT_TRUE(only1.count(1));
-    EXPECT_EQ(only1.at(1), alone1.at(1));
+    EXPECT_EQ(only1.at(1), alone1.at(1)) << "stream 1 pictures differ when interleaved with stream 0";
+
+    // A filter naming two streams (rejected at configure; a pipeline file skips
+    // that) decodes the first one listed.
+    const auto two = decode_with(config + R"(,"stream_filter":[1,0]})", interleaved);
+    EXPECT_EQ(two.count(0), 0u);
+    ASSERT_TRUE(two.count(1));
+    EXPECT_EQ(two.at(1), alone1.at(1));
 }
 int main(int argc, char** argv) {
     ::testing::InitGoogleTest(&argc, argv);

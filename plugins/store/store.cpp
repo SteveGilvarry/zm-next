@@ -113,7 +113,10 @@ struct StoreState {
     int post_roll_sec = 10;               // event: seconds after the last trigger
     int max_buffer_sec = 15;              // event: rolling-buffer cap
     std::vector<std::string> trigger_types;
-    std::vector<uint32_t> stream_filter;  // empty == accept all
+    // The one stream recorded (one muxer, one video track): stream_filter[0], or
+    // -1 until the first StreamMetadata or frame claims it.
+    std::atomic<int64_t> stream{-1};
+    std::atomic<bool> other_stream_warned{false};
 
     // Host.
     zm_host_api_t* host = nullptr;
@@ -247,10 +250,25 @@ std::vector<uint8_t> b64_decode(const std::string& b64) {
     return out;
 }
 
-bool stream_allowed(const StoreState* st, uint32_t sid) {
-    if (st->stream_filter.empty()) return true;
-    return std::find(st->stream_filter.begin(), st->stream_filter.end(), sid) !=
-           st->stream_filter.end();
+// Media and StreamMetadata from the recorded stream only. Without stream_filter
+// the first stream seen is claimed. Triggers are about the camera, not a stream,
+// so they don't come through here: motion on the sub stream records the main.
+bool stream_allowed(StoreState* st, uint32_t sid) {
+    int64_t want = st->stream.load();
+    if (want < 0) {
+        if (st->stream.compare_exchange_strong(want, sid)) {
+            slog(st, ZM_LOG_INFO, "store: recording stream %u (first seen)", sid);
+            return true;
+        }
+        // Lost the race: `want` now holds the winner.
+    }
+    if (want == static_cast<int64_t>(sid)) return true;
+    if (!st->other_stream_warned.exchange(true))
+        slog(st, ZM_LOG_WARN,
+             "store: not recording stream %u; this node records stream %lld. Set stream_filter to "
+             "choose, and add a store node per stream to record several.",
+             sid, static_cast<long long>(want));
+    return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -696,8 +714,7 @@ void event_cb(void* user, const char* json_event) {
     // Capture VLM scene descriptions that land during an active clip.
     if (type == "description") {
         std::lock_guard<std::mutex> lk(st->mtx);
-        if (st->recording && stream_allowed(st, j.value("stream_id", 0u)))
-            st->descriptions.push_back(json_event);
+        if (st->recording) st->descriptions.push_back(json_event);
         return;
     }
 
@@ -718,9 +735,6 @@ void event_cb(void* user, const char* json_event) {
     const json trigger_ev = j;
     if (forced) type = j.value("cause", std::string("Forced"));
 
-    uint32_t sid = j.value("stream_id", 0u);
-    if (!stream_allowed(st, sid)) return;
-
     std::lock_guard<std::mutex> lk(st->mtx);
     int64_t now_usec = st->buffer.empty() ? st->last_pts : st->buffer.back().pts_usec;
 
@@ -739,7 +753,10 @@ void event_cb(void* user, const char* json_event) {
 
     // Event mode: a trigger starts a clip (writing pre-roll) or extends post-roll.
     if (!st->recording) {
-        open_recording(st, sid, type, /*with_preroll=*/true);
+        // The clip is named after the recorded stream, not the one the
+        // trigger came from.
+        const int64_t rec = st->stream.load();
+        open_recording(st, rec < 0 ? 0u : static_cast<uint32_t>(rec), type, /*with_preroll=*/true);
     }
     note();
     st->last_trigger_usec = now_usec;
@@ -852,10 +869,14 @@ int handle_start(zm_plugin_t* plugin, zm_host_api_t* host, void* host_ctx,
             for (const auto& t : j["trigger_types"])
                 if (t.is_string()) st->trigger_types.push_back(t.get<std::string>());
         }
-        if (j.contains("stream_filter") && j["stream_filter"].is_array()) {
-            for (const auto& s : j["stream_filter"])
-                if (s.is_number_unsigned())
-                    st->stream_filter.push_back(s.get<uint32_t>());
+        // One stream per node. The schema caps stream_filter at one entry; a
+        // pipeline file that skips configure validation gets its first entry.
+        if (j.contains("stream_filter") && j["stream_filter"].is_array() &&
+            !j["stream_filter"].empty() && j["stream_filter"][0].is_number_unsigned()) {
+            st->stream.store(j["stream_filter"][0].get<uint32_t>());
+            if (j["stream_filter"].size() > 1)
+                slog(st, ZM_LOG_WARN, "store: stream_filter lists %zu streams; recording only stream %lld",
+                     j["stream_filter"].size(), static_cast<long long>(st->stream.load()));
         }
     } catch (...) {
         slog(st, ZM_LOG_ERROR, "store: invalid config JSON");

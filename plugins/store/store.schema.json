@@ -56,12 +56,13 @@
     },
     "stream_filter": {
       "type": "array",
+      "maxItems": 1,
       "items": {
         "type": "integer",
         "minimum": 0
       },
       "default": [],
-      "description": "Stream ids to record; empty records every stream."
+      "description": "The one stream id to record; empty records the first stream seen. Triggers from any stream count, so motion found on the sub stream records the main stream."
     }
   },
   "x-not-config": [

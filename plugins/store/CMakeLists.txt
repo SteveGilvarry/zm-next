@@ -52,3 +52,19 @@ target_include_directories(test_store_trigger PRIVATE ${CMAKE_CURRENT_SOURCE_DIR
 target_link_libraries(test_store_trigger PRIVATE GTest::gtest_main)
 set_target_properties(test_store_trigger PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 add_test(NAME StoreTriggerTest COMMAND $<TARGET_FILE:test_store_trigger>)
+
+# End to end: dlopens the store, records one stream, and checks a trigger from
+# another stream opens the clip. Encodes its clips with libavcodec's mpeg4.
+find_package(Threads REQUIRED)
+add_executable(test_store_streams tests/test_store_streams.cpp)
+target_compile_definitions(test_store_streams PRIVATE TEST_CMAKE_BINARY_DIR="${CMAKE_BINARY_DIR}")
+target_include_directories(test_store_streams PRIVATE ${CMAKE_SOURCE_DIR}/core/include ${ZM_FFMPEG_INCLUDES})
+target_link_directories(test_store_streams PRIVATE ${ZM_FFMPEG_LIBDIRS})
+target_link_libraries(test_store_streams PRIVATE ${ZM_FFMPEG_LIBS} zmcore nlohmann_json::nlohmann_json
+                      GTest::gtest_main Threads::Threads)
+if(NOT WIN32)
+    target_link_libraries(test_store_streams PRIVATE ${CMAKE_DL_LIBS})
+endif()
+set_target_properties(test_store_streams PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+add_dependencies(test_store_streams store)
+add_test(NAME StoreStreamsTest COMMAND $<TARGET_FILE:test_store_streams>)

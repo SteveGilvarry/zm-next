@@ -228,6 +228,15 @@ void validate_value(const json& value, const json& schema, const std::string& pa
     }
 
     if (value.is_array()) {
+        const auto items_text = [](const json& n) {
+            return number_text(n) + (n.get<double>() == 1 ? " item" : " items");
+        };
+        if (schema.contains("minItems") && schema["minItems"].is_number() &&
+            static_cast<double>(value.size()) < schema["minItems"].get<double>())
+            errors.push_back({path, "must have at least " + items_text(schema["minItems"])});
+        if (schema.contains("maxItems") && schema["maxItems"].is_number() &&
+            static_cast<double>(value.size()) > schema["maxItems"].get<double>())
+            errors.push_back({path, "must have at most " + items_text(schema["maxItems"])});
         for (size_t i = 0; i < value.size(); ++i) {
             const std::string childPath = path + "[" + std::to_string(i) + "]";
             if (schema.contains("items") && schema["items"].is_object())

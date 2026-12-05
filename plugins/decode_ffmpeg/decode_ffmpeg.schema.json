@@ -15,12 +15,13 @@
     },
     "stream_filter": {
       "type": "array",
+      "maxItems": 1,
       "items": {
         "type": "integer",
         "minimum": 0
       },
       "default": [],
-      "description": "Stream ids to decode; empty decodes every stream."
+      "description": "The one stream id to decode; empty decodes the first stream seen. Add a decode node per stream to analyse several."
     },
     "scale": {
       "type": "string",

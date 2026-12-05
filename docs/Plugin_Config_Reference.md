@@ -44,9 +44,22 @@ optional with the defaults shown. Common keys:
   capture emits several (say a camera's main stream as 0 and its sub stream as 1)
   only this one reaches zm-api; every stream still reaches the input's children.
   Absent = the first stream seen, with a warning in the log when another appears.
-  `decode_ffmpeg` keeps one decoder per stream, so it decodes every stream it is
-  given; set its `stream_filter` to skip the ones nothing downstream needs.
-- `stream_filter`: array of stream ids; empty/absent = all streams.
+- `stream_filter`: array of stream ids; empty/absent = all streams. `decode_ffmpeg`,
+  `decode_detect` and `store` take one stream each (at most one id; empty = the
+  first stream seen), since a decoder or a recording holds one picture size.
+- **Several streams from one camera.** The usual layout records the main stream
+  and analyses the sub stream, so only the small one is decoded:
+
+  ```
+  capture_rtsp_multi   streams: 0 = main, 1 = sub
+  ├─ store             stream_filter [0]   records main, compressed, never decoded
+  └─ decode_ffmpeg     stream_filter [1]   decodes sub
+     └─ motion_pixel_diff → detect_onnx
+  ```
+
+  A trigger is about the camera, not one stream: `store` records on motion or
+  detection from any stream, so an alarm found on the sub stream records the
+  main. To analyse both streams, add a second decode node with its own children.
 - `frame_width` / `frame_height`: required by plugins that read decoded pixels
   (the frame header has no dimensions), set to the decoder's output size.
 - `ep`: ONNX execution provider — `"cpu"` (default), `"coreml"`, `"cuda"` (a
@@ -68,10 +81,9 @@ optional with the defaults shown. Common keys:
 
 ## Decode / Encode (codec + hardware configurable)
 - **decode_ffmpeg** — input codec is **auto-detected** from the capture plugin's
-  StreamMetadata (so H264/HEVC/etc. cameras just work), per stream: each
-  `stream_id` gets its own decoder, so a main and a sub stream can both be
-  decoded, even with different codecs. `stream_filter` limits which streams are
-  decoded. `codec` is an OPTIONAL
+  StreamMetadata of the stream it decodes (so H264/HEVC/etc. cameras just work).
+  It decodes one stream: `stream_filter` names it (`[1]`), else the first stream
+  seen; others are skipped with a warning. `codec` is an OPTIONAL
   override ("h264" | "hevc"/"h265" | "mjpeg" | "av1" | "vp8"/"vp9", or any FFmpeg
   decoder name; only set it to force a codec). `output_format`
   ("yuv420p" | "rgb24" | "gray"), `scale` ("orig" | "720p" | "WxH"), `threads`
@@ -93,7 +105,7 @@ optional with the defaults shown. Common keys:
   `luma_jump` (suppress whole-scene exposure jumps above this, off; Metal),
   `max_regions` (CUDA multi-region path, 8). `class_names` (labels by class id;
   empty = COCO-80, set it for any other model), `class_filter` ([ids]),
-  `stream_filter`, `codec` (override), `decode_path` (inner decode_ffmpeg
+  `stream_filter` (one stream, as for decode_ffmpeg), `codec` (override), `decode_path` (inner decode_ffmpeg
   library; defaults to the one in the plugins folder beside `zm-core`). Logs
   `decode_detect stats` (frames/gated/infers/detections/zone_gated/zone_dropped)
   every 250 frames and on stop.
@@ -220,7 +232,8 @@ optional with the defaults shown. Common keys:
   `output_webrtc` / `output_mse` plugins and their Node signaling bridge were
   removed on 2026-09-13.
 - **store** — unified recorder. `mode` (`continuous` | `event` | `both`, default
-  `continuous`), `root`, `monitor_id`, `stream_filter`. Continuous: `max_secs` (300,
+  `continuous`), `root`, `monitor_id`, `stream_filter` (the one stream recorded;
+  empty = the first seen; triggers from any stream count). Continuous: `max_secs` (300,
   segment rotation). Event/both: `pre_roll_sec` (5), `post_roll_sec` (10),
   `trigger_types` (["motion","detection","audio_event","tracked_detection"]; a forced alarm from the worker's `trigger` command always records),
   `max_buffer_sec` (15). Each clip/segment is a ZM event assigned an id by zm-api

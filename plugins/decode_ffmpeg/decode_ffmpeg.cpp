@@ -10,6 +10,7 @@
 #include <atomic>
 #include <sstream>
 #include <map>
+#include <cstdint>
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -65,9 +66,10 @@ static std::string get_av_error_string(int errnum) {
     return std::string(errbuf);
 }
 
-// One decoder per capture stream. A capture can emit several streams (a camera's
-// main and sub stream); fed through one AVCodecContext, each stream's P-frames
-// would be decoded against the other stream's reference pictures.
+// The decoder for the one stream this node decodes. A capture can emit several
+// streams (a camera's main and sub stream). Each node decodes one of them, so its
+// children (motion, detect) only ever see one picture size from one camera. To
+// analyse two streams, add a decode node per stream.
 struct StreamDecoder {
     AVCodecContext* codec_ctx = nullptr;
     SwsContext* sws_ctx = nullptr;
@@ -86,13 +88,16 @@ struct StreamDecoder {
 
 struct DecoderCtx {
     int threads = 0;
-    std::vector<int> stream_filter;   // empty = decode every stream; else only these
+    // The stream this node decodes: stream_filter[0], or -1 until the first
+    // compressed video frame claims it (empty stream_filter).
+    int64_t stream = -1;
+    bool other_warned = false;           // logged once that other streams are skipped
     std::string scale = "orig";
     std::string output_format = "yuv420p";
     std::string codec_name = "h264";     // input codec fallback (h264/hevc/...)
     bool auto_codec = true;              // auto-detect input codec from StreamMetadata
-    std::map<uint32_t, std::unique_ptr<StreamDecoder>> decoders;  // by stream_id, made on first frame
-    bool hw_tried = false;               // hw device creation attempted (shared by all decoders)
+    std::unique_ptr<StreamDecoder> dec;  // made on the stream's first frame
+    bool hw_tried = false;               // hw device creation attempted
     struct DecodeMeta* meta = nullptr;   // leaked auto-detect state (callback-shared)
     void* meta_sub = nullptr;            // host event subscription handle
     bool hw_decode = false;
@@ -107,7 +112,7 @@ struct DecoderCtx {
     // pipeline the host copies the descriptor into a child's queue and the child
     // reads it after the frame is gone, so it stays off by default.
     bool gpu_output = false;
-    AVBufferRef* hw_device_ctx = nullptr;   // one device, referenced by every decoder
+    AVBufferRef* hw_device_ctx = nullptr;
     AVPixelFormat out_pix_fmt = AV_PIX_FMT_YUV420P;
     std::vector<uint8_t> frame_buf;
     zm_host_api_t* host = nullptr;
@@ -115,7 +120,7 @@ struct DecoderCtx {
     std::mutex mtx;
     std::atomic<bool> running{true};
     ~DecoderCtx() {
-        decoders.clear();  // codec contexts drop their device refs first
+        dec.reset();  // the codec context drops its device ref first
         if (hw_device_ctx) av_buffer_unref(&hw_device_ctx);
     }
 };
@@ -195,7 +200,7 @@ static void decode_meta_cb(void* user, const char* json_event) {
     }
 }
 
-// Create the shared hw device once, on the first decoder that wants it. Frames
+// Create the hw device once, when the decoder is first made. Frames
 // are downloaded to CPU unless gpu_output is set (CUDA / VideoToolbox
 // descriptors for a synchronous consumer).
 static void ensure_hw_device(DecoderCtx* ctx) {
@@ -224,12 +229,11 @@ static void ensure_hw_device(DecoderCtx* ctx) {
     log(ctx->host, ctx->host_ctx, 4, "decode_ffmpeg: hardware decode (" + ctx->hwaccel + ")");
 }
 
-// The decoder for `stream_id`, created on its first frame with the codec from
-// that stream's StreamMetadata when available, else the configured fallback.
-// Null while no decoder can be made yet.
+// The decoder for `stream_id` (the node's stream), created on its first frame
+// with the codec from that stream's StreamMetadata when available, else the
+// configured fallback. Null while no decoder can be made yet.
 static StreamDecoder* ensure_decoder(DecoderCtx* ctx, uint32_t stream_id) {
-    auto it = ctx->decoders.find(stream_id);
-    if (it != ctx->decoders.end()) return it->second.get();
+    if (ctx->dec) return ctx->dec.get();
 
     StreamCodecInfo info;
     const bool have_meta = ctx->meta && ctx->meta->lookup(stream_id, info);
@@ -281,8 +285,8 @@ static StreamDecoder* ensure_decoder(DecoderCtx* ctx, uint32_t stream_id) {
         (codec->name ? codec->name : "?") + " (" + (ctx->auto_codec ? "auto" : "configured") +
         "), output_format=" + ctx->output_format + ", hwaccel=" + ctx->hwaccel +
         ", stream=" + std::to_string(stream_id));
-    // Metadata stays subscribed: another stream may start later.
-    return ctx->decoders.emplace(stream_id, std::move(dec)).first->second.get();
+    ctx->dec = std::move(dec);
+    return ctx->dec.get();
 }
 static int process_start(zm_plugin_t* plugin, zm_host_api_t* host, void* host_ctx, const char* json_cfg) {
     using json = nlohmann::json;
@@ -293,8 +297,16 @@ static int process_start(zm_plugin_t* plugin, zm_host_api_t* host, void* host_ct
     try {
         auto cfg = json::parse(json_cfg ? json_cfg : "{}");
         ctx->threads = cfg.value("threads", 0);
-        if (cfg.contains("stream_filter") && cfg["stream_filter"].is_array())
-            ctx->stream_filter = cfg["stream_filter"].get<std::vector<int>>();
+        // One stream per node. The schema caps stream_filter at one entry; a
+        // pipeline file that skips configure validation gets its first entry.
+        if (cfg.contains("stream_filter") && cfg["stream_filter"].is_array() &&
+            !cfg["stream_filter"].empty()) {
+            ctx->stream = cfg["stream_filter"][0].get<int64_t>();
+            if (cfg["stream_filter"].size() > 1)
+                log(host, host_ctx, 2, "decode_ffmpeg: stream_filter lists " +
+                    std::to_string(cfg["stream_filter"].size()) + " streams; decoding only stream " +
+                    std::to_string(ctx->stream) + ". Add a decode node per stream.");
+        }
         ctx->scale = cfg.value("scale", "orig");
         ctx->output_format = cfg.value("output_format", "yuv420p");
         // "codec" is an OPTIONAL override; without it the input codec is
@@ -359,13 +371,23 @@ static void process_on_frame(zm_plugin_t* plugin, const void* buf, size_t size) 
         if (ctx->host && ctx->host->on_frame) ctx->host->on_frame(ctx->host_ctx, buf, size);
         return;
     }
-    // Only decode the configured streams. A capture may fan out several streams
-    // (e.g. a 4K record-only stream + a 720p detect stream); drop the rest here so
-    // we never decode the expensive one. Recording reads compressed frames directly.
-    if (!ctx->stream_filter.empty()) {
-        bool want = false;
-        for (int s : ctx->stream_filter) if (s == static_cast<int>(hdr->stream_id)) { want = true; break; }
-        if (!want) return;
+    // Decode one stream. A capture may fan out several (e.g. a 4K record-only
+    // stream + a 720p detect stream); drop the rest here so we never decode the
+    // expensive one. Recording reads compressed frames directly. Without
+    // stream_filter the first stream seen is the one.
+    if (ctx->stream < 0) {
+        ctx->stream = hdr->stream_id;
+        log(ctx->host, ctx->host_ctx, 4, "decode_ffmpeg: decoding stream " +
+            std::to_string(ctx->stream) + " (first seen)");
+    }
+    if (static_cast<int64_t>(hdr->stream_id) != ctx->stream) {
+        if (!ctx->other_warned) {
+            ctx->other_warned = true;
+            log(ctx->host, ctx->host_ctx, 2, "decode_ffmpeg: skipping stream " +
+                std::to_string(hdr->stream_id) + "; this node decodes stream " +
+                std::to_string(ctx->stream) + ". Set stream_filter to choose, and add a decode node per stream.");
+        }
+        return;
     }
     // Create the decoder on first use (codec auto-detected from StreamMetadata,
     // else the configured fallback). Skip the frame until a decoder can be made.

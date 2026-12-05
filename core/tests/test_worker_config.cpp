@@ -31,7 +31,8 @@ Catalog test_catalog() {
     PluginInfo trk;
     trk.kind = "tracker";
     trk.schema = json::parse(R"({"type":"object","additionalProperties":false,
-        "properties":{"iou_threshold":{"type":"number","exclusiveMinimum":0,"maximum":1}}})");
+        "properties":{"iou_threshold":{"type":"number","exclusiveMinimum":0,"maximum":1},
+                      "stream_filter":{"type":"array","minItems":1,"maxItems":1,"items":{"type":"integer"}}}})");
     cat.plugins.push_back(trk);
     PluginInfo noSchema;
     noSchema.kind = "capture_file";
@@ -86,6 +87,21 @@ TEST(WorkerConfig, IntegralFloatCountsAsInteger) {
     const auto errors = validate_pipeline(pipeline_with({{"url", "rtsp://h/"}, {"max_retry_attempts", 5.0}}),
                                           cat, json::object());
     EXPECT_TRUE(errors.empty()) << dump(errors);
+}
+
+TEST(WorkerConfig, ArrayItemCountsChecked) {
+    const auto cat = test_catalog();
+    const auto with = [&](const json& sf) {
+        return validate_pipeline(pipeline_with({{"url", "rtsp://h/"}},
+                                               json::array({{{"kind", "tracker"}, {"cfg", {{"stream_filter", sf}}}}})),
+                                 cat, json::object());
+    };
+    EXPECT_TRUE(with(json::array({1})).empty());
+    auto errors = with(json::array({0, 1}));
+    EXPECT_TRUE(has_error(errors, "plugins[0].children[0].cfg.stream_filter", "must have at most 1 item")) << dump(errors);
+    EXPECT_EQ(errors.size(), 1u) << dump(errors);
+    errors = with(json::array());
+    EXPECT_TRUE(has_error(errors, "plugins[0].children[0].cfg.stream_filter", "must have at least 1 item")) << dump(errors);
 }
 
 TEST(WorkerConfig, SecretsMustBeReferencesAndExist) {
