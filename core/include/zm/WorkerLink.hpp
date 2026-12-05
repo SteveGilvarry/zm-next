@@ -193,6 +193,7 @@ private:
     uint32_t generation_{0};
     MessagePtr snapshot_;            // current-status EVENT, replayed on connect
     MessagePtr worker_state_;        // latest worker_state EVENT, replayed on connect before snapshot_
+    MessagePtr alarm_state_;         // latest state_changed EVENT (alarm state), replayed after worker_state_
     // Cached HELLOs (per stream) + the most recent keyframe, replayed to each
     // new consumer on connect so it can init its decoder and render immediately
     // without waiting for the next generation bump / GOP.

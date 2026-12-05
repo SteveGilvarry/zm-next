@@ -6,7 +6,7 @@
 //
 // Semantics of an EMPTY trigger_types list: it falls back to the built-in
 // DEFAULT trigger set ("motion", "detection", "audio_event",
-// "tracked_detection"). This mirrors the plugin's documented default config
+// "tracked_detection", "trigger"; the last is the worker's forced alarm). This mirrors the plugin's documented default config
 // value, so a plugin configured with no "trigger_types" key behaves the same as
 // one configured with the explicit default array. (To disable triggering
 // entirely, configure a list that contains no matching event types, e.g.
@@ -23,12 +23,13 @@ namespace zm {
 namespace storeevent {
 
 // The built-in default trigger types, used when the configured list is empty.
-inline const std::array<std::string_view, 4>& default_trigger_types() {
-    static const std::array<std::string_view, 4> kDefaults = {
+inline const std::array<std::string_view, 5>& default_trigger_types() {
+    static const std::array<std::string_view, 5> kDefaults = {
         std::string_view("motion"),
         std::string_view("detection"),
         std::string_view("audio_event"),
         std::string_view("tracked_detection"),
+        std::string_view("trigger"),
     };
     return kDefaults;
 }

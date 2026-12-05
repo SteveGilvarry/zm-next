@@ -450,6 +450,7 @@ void WorkerLink::acceptClient() {
     push(hello_video_);
     push(hello_audio_);
     push(worker_state_);
+    push(alarm_state_);
     push(snapshot_);
     push(keyframe_);
     auto [it, _] = clients_.emplace(cfd, std::move(c));
@@ -657,7 +658,16 @@ void WorkerLink::publishEventJson(const std::string& unredacted_event_json) {
     ev.has_wall_clock = true;
     // Lifecycle events surface human-readable detail in `message`; analysis/AI
     // events carry their structured payload in the JSON detail TLV.
-    if (carries_json_detail(ev.code))
+    if (ev.code == ss::kEventStateChanged && obj && j.contains("state_id")) {
+        // The alarm state, in the canonical TLVs zmc sends: ids and name, with
+        // the cause as the message. The whole JSON goes along as detail for
+        // consumers that want the score and whether it was forced.
+        ev.state_id = j.value("state_id", 0u);            ev.has_state_id = true;
+        ev.prev_state_id = j.value("prev_state_id", 0u);  ev.has_prev_state_id = true;
+        ev.state_name = j.value("state", std::string());
+        ev.message = j.value("cause", std::string());
+        ev.json_detail = raw_event_json;
+    } else if (carries_json_detail(ev.code))
         ev.json_detail = raw_event_json;
     else
         ev.message = raw_event_json;
@@ -674,7 +684,9 @@ void WorkerLink::publishEventJson(const std::string& unredacted_event_json) {
                                  ss::BuildEvent(ev));
     enqueue(msg, /*video=*/false, /*audio=*/false, /*events=*/true);
     // worker_state has its own slot so it doesn't hide the latest stream health.
+    // So does the alarm state.
     if (ev.code == ss::kEventWorkerState) worker_state_ = msg;
+    else if (ev.code == ss::kEventStateChanged) alarm_state_ = msg;
     else if (is_health) snapshot_ = msg;
 }
 
