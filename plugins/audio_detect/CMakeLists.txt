@@ -72,3 +72,6 @@ set_target_properties(test_audio_topk PROPERTIES
     CXX_STANDARD_REQUIRED ON
 )
 add_test(NAME AudioDetectTest COMMAND $<TARGET_FILE:test_audio_topk>)
+
+# Windows: ONNX Runtime's DLLs beside the plugin (see plugins/CMakeLists.txt).
+zm_deploy_onnxruntime(audio_detect)

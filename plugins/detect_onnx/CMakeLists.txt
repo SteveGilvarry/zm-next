@@ -108,27 +108,12 @@ if(ZM_WITH_DIRECTML)
     message(STATUS "ZM_WITH_DIRECTML=ON: DirectML EP available (ep=\"dml\")")
 endif()
 
-# Windows: put ORT's DLLs next to the plugin, which is where zm_dlopen resolves a
-# plugin's dependencies. vcpkg only deploys DLLs it installed, and ORT comes from
-# ONNXRUNTIME_ROOT, so without this the inbox System32 onnxruntime.dll (an older
-# ORT that lacks this build's API version) is loaded and detect_onnx crashes.
-# DirectML.dll is delay-loaded by ORT; detect_onnx preloads it from here.
-if(WIN32)
-    set(_zm_ort_dlls onnxruntime.dll onnxruntime_providers_shared.dll)
-    if(ZM_WITH_DIRECTML)
-        list(APPEND _zm_ort_dlls DirectML.dll)
-    endif()
-    foreach(_dll ${_zm_ort_dlls})
-        set(_src "${ONNXRUNTIME_ROOT}/bin/${_dll}")
-        if(EXISTS "${_src}")
-            add_custom_command(TARGET detect_onnx POST_BUILD
-                COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_src}"
-                        "$<TARGET_FILE_DIR:detect_onnx>")
-        elseif(NOT _dll STREQUAL "onnxruntime_providers_shared.dll")
-            message(WARNING "detect_onnx: no ${_dll} in ${ONNXRUNTIME_ROOT}/bin; "
-                            "Windows will load whatever ${_dll} it finds")
-        endif()
-    endforeach()
+# Windows: ORT's DLLs beside the plugin (see zm_deploy_onnxruntime). detect_onnx
+# preloads the DirectML.dll copied here before enabling the DML EP.
+if(ZM_WITH_DIRECTML)
+    zm_deploy_onnxruntime(detect_onnx DIRECTML)
+else()
+    zm_deploy_onnxruntime(detect_onnx)
 endif()
 
 # ── Metal path (Apple). Objective-C++ .mm — only ever compiled on APPLE so Linux

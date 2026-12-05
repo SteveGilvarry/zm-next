@@ -205,7 +205,7 @@ void output_mqtt_on_frame(zm_plugin_t* /*plugin*/, const void* /*buf*/,
 
 }  // namespace
 
-extern "C" __attribute__((visibility("default"))) void zm_plugin_init(zm_plugin_t* plugin) {
+extern "C" ZM_PLUGIN_EXPORT void zm_plugin_init(zm_plugin_t* plugin) {
     if (!plugin) return;
     plugin->version = ZM_PLUGIN_ABI_VERSION;
     plugin->type = ZM_PLUGIN_OUTPUT;

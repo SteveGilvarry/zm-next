@@ -59,3 +59,6 @@ set_target_properties(test_lpr_decode PROPERTIES
     CXX_STANDARD_REQUIRED ON
 )
 add_test(NAME LprTest COMMAND $<TARGET_FILE:test_lpr_decode>)
+
+# Windows: ONNX Runtime's DLLs beside the plugin (see plugins/CMakeLists.txt).
+zm_deploy_onnxruntime(lpr)

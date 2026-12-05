@@ -102,6 +102,9 @@ endif()
 # target is visible in every add_subdirectory below (core/, plugins/, bench/).
 if(WIN32)
     find_package(GTest CONFIG REQUIRED)
+    # Everywhere on Windows: keep <windows.h> from defining min/max macros (they
+    # break std::min/std::max) and pulling in winsock 1, and expose M_PI.
+    add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN _USE_MATH_DEFINES)
 endif()
 
 # Include CTest for add_test / enable_testing support

@@ -6,6 +6,38 @@ project(plugins)
 # worker reads the manifest and schemas at runtime for its hello and the
 # describe_plugins command (docs/Worker_Control_Protocol.md), so only plugins
 # built here are ever advertised, never stale libraries left in the build tree.
+# zm_deploy_onnxruntime(<target> [DIRECTML]): on Windows, copy ONNX Runtime's
+# DLLs (and DirectML.dll, which ORT delay-loads) next to a plugin that links ORT.
+# zm_dlopen resolves a plugin's dependencies from its own folder; vcpkg only
+# deploys DLLs it installed, and ORT comes from ONNXRUNTIME_ROOT. Without the copy
+# Windows loads the inbox System32 onnxruntime.dll, an older ORT without this
+# build's API version, and the plugin crashes. No-op elsewhere.
+function(zm_deploy_onnxruntime target)
+    if(NOT WIN32)
+        return()
+    endif()
+    cmake_parse_arguments(ARG "DIRECTML" "" "" ${ARGN})
+    set(_dlls onnxruntime.dll onnxruntime_providers_shared.dll)
+    if(ARG_DIRECTML)
+        list(APPEND _dlls DirectML.dll)
+    endif()
+    foreach(_dll ${_dlls})
+        set(_src "")
+        foreach(_dir bin lib)   # redistributable zips use bin\, the NuGet layout lib\
+            if(NOT _src AND EXISTS "${ONNXRUNTIME_ROOT}/${_dir}/${_dll}")
+                set(_src "${ONNXRUNTIME_ROOT}/${_dir}/${_dll}")
+            endif()
+        endforeach()
+        if(_src)
+            add_custom_command(TARGET ${target} POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different "${_src}" "$<TARGET_FILE_DIR:${target}>")
+        elseif(NOT _dll STREQUAL "onnxruntime_providers_shared.dll")
+            message(WARNING "${target}: no ${_dll} under ${ONNXRUNTIME_ROOT}/bin or /lib; "
+                            "Windows will load whatever ${_dll} it finds")
+        endif()
+    endforeach()
+endfunction()
+
 set(ZM_PLUGIN_KINDS "")
 macro(zm_add_plugin kind)
     add_subdirectory(${kind})
@@ -17,14 +49,10 @@ macro(zm_add_plugin kind)
     endif()
 endmacro()
 
-# On Windows the default is a small subset that needs few dependencies and still
-# runs capture -> decode -> motion -> detect, plus the PluginManager test (hello).
-# -DZM_ALL_PLUGINS=ON builds the rest there; every other platform builds them all.
-if(WIN32)
-    option(ZM_ALL_PLUGINS "Build the full plugin set, not just the Windows subset" OFF)
-else()
-    option(ZM_ALL_PLUGINS "Build the full plugin set, not just the Windows subset" ON)
-endif()
+# Every platform builds the full set. -DZM_ALL_PLUGINS=OFF builds only the subset
+# below (capture -> decode -> motion -> detect, plus hello for the PluginManager
+# test), which needs fewer dependencies (no mosquitto, curl or Boost.Geometry).
+option(ZM_ALL_PLUGINS "Build the full plugin set, not just the minimal subset" ON)
 
 zm_add_plugin(hello)
 zm_add_plugin(decode_ffmpeg)

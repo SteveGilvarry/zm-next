@@ -59,3 +59,6 @@ set_target_properties(test_face_match PROPERTIES
     CXX_STANDARD_REQUIRED ON
 )
 add_test(NAME RecognizeFaceTest COMMAND $<TARGET_FILE:test_face_match>)
+
+# Windows: ONNX Runtime's DLLs beside the plugin (see plugins/CMakeLists.txt).
+zm_deploy_onnxruntime(recognize_face)
