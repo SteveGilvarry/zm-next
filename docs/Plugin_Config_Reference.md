@@ -42,8 +42,9 @@ optional with the defaults shown. Common keys:
 - `stream_filter`: array of stream ids; empty/absent = all streams.
 - `frame_width` / `frame_height`: required by plugins that read decoded pixels
   (the frame header has no dimensions), set to the decoder's output size.
-- `ep`: ONNX execution provider — `"cpu"` (default) or `"coreml"` (CUDA via the
-  `-DZM_WITH_CUDA` build).
+- `ep`: ONNX execution provider — `"cpu"` (default), `"coreml"`, `"cuda"` (a
+  `-DZM_WITH_CUDA` build) or `"dml"` / `"directml"` (Windows, a `-DZM_WITH_DIRECTML`
+  build; runs on any DX12 GPU).
 
 ## Inputs
 - **capture_rtsp_multi** — `streams` (or single `url`); per stream `url`,

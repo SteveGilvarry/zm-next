@@ -8,7 +8,9 @@
 
 #include <nlohmann/json.hpp>
 
-#if !defined(_WIN32)
+#if defined(_WIN32)
+#include "zm/win_identity.hpp"
+#else
 #include <sys/types.h>
 #include <fcntl.h>
 #endif
@@ -109,13 +111,10 @@ bool is_status_code(uint16_t code) {
     return code != 0 && code != ss::kEventSnapshot && (code & 0xFF00) != 0x0300;
 }
 
+#if !defined(_WIN32)
 // The connecting process's uid from kernel credentials; false if unavailable.
 bool peer_uid(int fd, uint32_t& uid) {
-#if defined(_WIN32)
-    // AF_UNIX on Windows carries no peer credentials: every peer is an observer.
-    (void)fd; (void)uid;
-    return false;
-#elif defined(__linux__)
+#if defined(__linux__)
     ucred cred{};
     socklen_t len = sizeof(cred);
     if (::getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &len) != 0) return false;
@@ -129,6 +128,7 @@ bool peer_uid(int fd, uint32_t& uid) {
     return true;
 #endif
 }
+#endif
 
 } // namespace
 
@@ -403,13 +403,22 @@ void WorkerLink::acceptClient() {
     Client c;
     c.fd = cfd;
     // Control is decided once, from kernel credentials, when the peer connects.
-    // A peer whose uid can't be read is an observer.
+    // A peer whose uid (SID on Windows) can't be read is an observer.
+#if defined(_WIN32)
+    if (zm::peer_sid(static_cast<uintptr_t>(cfd), c.sid)) {
+        const auto& allowed = cfg_.control_sids;
+        c.control = allowed.empty()
+                        ? c.sid == zm::own_sid()
+                        : std::find(allowed.begin(), allowed.end(), c.sid) != allowed.end();
+    }
+#else
     if (peer_uid(cfd, c.uid)) {
         const auto& allowed = cfg_.control_uids;
         c.control = allowed.empty()
                         ? c.uid == zm_own_uid()
                         : std::find(allowed.begin(), allowed.end(), c.uid) != allowed.end();
     }
+#endif
     // Canonical consumers (zm-api, zmc-style) send no client->server messages, so
     // fan out everything by default; the optional Subscribe extension can narrow
     // it later. New consumers get HELLO(s), then the current-status snapshot, then
