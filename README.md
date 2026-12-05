@@ -11,7 +11,6 @@
 ![ONNX Runtime](https://img.shields.io/badge/ONNX_Runtime-detect_tier-005CED?logo=onnx&logoColor=white)
 ![CUDA](https://img.shields.io/badge/CUDA-zero--copy-76B900?logo=nvidia&logoColor=white)
 ![CMake](https://img.shields.io/badge/build-CMake-064F8C?logo=cmake&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-29_passing-success?logo=githubactions&logoColor=white)
 ![Platform](https://img.shields.io/badge/platform-macOS_%7C_Linux-lightgrey)
 ![License](https://img.shields.io/badge/license-AGPL--3.0_%2F_Commercial-blue)
 
@@ -196,7 +195,7 @@ ctest --test-dir build -R WorkerLinkTest           # one suite by name
 ctest --test-dir build -R IntegrationSmoke         # end-to-end pipeline smoke
 ```
 
-**27 suites** cover the core (`EventBus`, `PluginManager`, `PipelineLoader`, `StageRunner`,
+**35 suites** cover the core (`EventBus`, `PluginManager`, `PipelineLoader`, `StageRunner`,
 `WorkerLink`), every plugin's pure logic, and a process-level **integration smoke test** that drives
 the built worker through baseline / HEVC / loop-replay / segment-rotation / dead-input / audio
 scenarios and asserts decode, recording, and socket behavior. The integration test skips itself

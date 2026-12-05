@@ -112,6 +112,9 @@ settings via the cached `ZM_FFMPEG_INCLUDES` / `ZM_FFMPEG_LIBDIRS` / `ZM_FFMPEG_
 - `motion_hybrid` — older combined motion plugin (see its `MIGRATION_GUIDE.md`).
 - `decode_detect` — fused hardware decode + on-GPU motion gate + detect (CUDA / Metal+ANE /
   VAAPI / Vulkan backends in `plugins/detect_onnx/hw_backend_*`); see `docs/GPU_Pipeline.md`.
+- `zm-infer` (`src/zm-infer.cpp`, CUDA builds) — per-GPU shared inference daemon; `decode_detect` and
+  `detect_onnx` use it when `infer_endpoint` is set. Protocol, server and client are plain C++ in
+  `plugins/detect_onnx/infer_remote.{hpp,cpp}` (test: `InferRemoteTest`, runs without a GPU).
 - `detect_onnx`, `detect_pose`, `detect_seg`, `detect_openvocab`, `recognize_face`, `lpr`,
   `audio_detect`, `tracker`, `analytics_rules` (incl. pose-based fall), `alert_policy`,
   `describe_vlm`, `llm_event_review` — the AI tier; config keys in `docs/Plugin_Config_Reference.md`.
