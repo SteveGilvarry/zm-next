@@ -85,19 +85,20 @@ public:
         if (p.pixel_threshold > 0) thr_ = p.pixel_threshold;
         if (p.min_cells > 0)       minCells_ = p.min_cells;
         if (p.max_regions > 0)     maxRegions_ = p.max_regions;
+        if (p.regions > 0)         useRegions_ = true;
     }
 
     // Motion gate. DEFAULT: cuda_motion_bbox_gpudiff — fully GPU-resident (downsample
     // AND diff on the device, prev grid stays device-resident, only a ~24B verdict
-    // crosses PCIe), returning ONE merged ROI. Set ZM_MOTION_REGIONS=1 for the
-    // opt-in cuda_motion_regions_cpudiff multi-mover path, which copies the full grid
-    // back and runs connected-components on the CPU to yield separate per-mover boxes.
+    // crosses PCIe), returning ONE merged ROI. MotionParams.regions (or
+    // ZM_MOTION_REGIONS=1) selects cuda_motion_regions_cpudiff instead, which copies
+    // the grid back and runs connected components on the CPU for one box per mover.
     std::vector<Region> motion(const Surface& s) override {
         if (!s.plane_ptr[0]) return {};
         if (minCells_ <= 0) minCells_ = std::max(8, (s.width / ds_) * (s.height / ds_) / 400);
 
-        static const bool useRegions = []{ const char* e = getenv("ZM_MOTION_REGIONS"); return e && *e == '1'; }();
-        if (useRegions) {
+        static const bool envRegions = []{ const char* e = getenv("ZM_MOTION_REGIONS"); return e && *e == '1'; }();
+        if (useRegions_ || envRegions) {
             auto regions = zm::detect::cuda_motion_regions_cpudiff(s.plane_ptr[0], s.linesize[0], s.width, s.height,
                                                            prevGrid_, ds_, thr_, minCells_, maxRegions_);
             std::vector<Region> out; out.reserve(regions.size());
@@ -172,6 +173,7 @@ private:
     std::vector<uint8_t> prevGrid_;            // per-instance motion state (regions opt-in path)
     zm::detect::GpuDiffState* gpuDiff_ = nullptr;  // device-resident prev grid (default gpudiff path), lazily created
     int ds_ = 8, thr_ = 25, minCells_ = 0, maxRegions_ = 8;
+    bool useRegions_ = false;
     MotionStats stats_;                        // last gpudiff call
     bool haveStats_ = false;
 };

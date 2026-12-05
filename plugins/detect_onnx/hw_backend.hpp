@@ -62,7 +62,9 @@ struct MotionParams {
     int pixel_threshold = 0;  // per-cell |luma diff| that counts as changed
     int min_cells = 0;        // changed cells needed before the gate fires
     int luma_jump = 0;        // suppress a frame whose mean luma jumps by more than this (exposure change)
-    int max_regions = 0;      // cap for the multi-region path (CUDA ZM_MOTION_REGIONS=1)
+    int max_regions = 0;      // cap for the multi-region path
+    int regions = 0;          // 1 = one region per mover instead of one merged box (CUDA); there
+                              // min_cells is the size a single mover needs, not the frame total
 };
 
 // What the gate measured on the last motion() call. hist[d] counts the grid

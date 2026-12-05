@@ -92,8 +92,8 @@ output.
   (`zm::hw::MotionParams`): `downsample` (cell size in px, default 8), `pixel_threshold` (per-cell
   luma diff, default 25, Vulkan 18), `min_cells` (default `max(8, cells/400)`), `luma_jump`
   (exposure-change suppression, default off; Metal only for now), `max_regions` (CUDA multi-region
-  path, default 8). Omit a key to keep the backend default. CUDA's multi-region path is still
-  selected by `ZM_MOTION_REGIONS=1` in the environment, not by config.
+  path, default 8). Omit a key to keep the backend default. CUDA's multi-region path (one
+  region per mover) is selected by `motion.multi_region`, or `ZM_MOTION_REGIONS=1` in the environment.
 - **Don't mix two GPU stacks in one process.** Running the AMD VAAPI/Vulkan stack and ORT-CUDA in
   the same process slows CUDA inference from 1.8 ms to 30 ms. Splitting decode and inference across
   GPUs only pays with separate processes. See `docs/Mixed_GPU_Findings.md`.

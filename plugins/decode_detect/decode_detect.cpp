@@ -267,6 +267,7 @@ int start(zm_plugin_t* plugin, zm_host_api_t* host, void* host_ctx, const char* 
             mp.min_cells       = m.value("min_cells", 0);
             mp.luma_jump       = m.value("luma_jump", 0);
             mp.max_regions     = m.value("max_regions", 0);
+            mp.regions         = m.value("multi_region", false) ? 1 : 0;
             zm::gate::Config tc;
             tc.teach = m.value("self_tune", false);
             tc.persist_frames = std::max(1, m.value("persist_frames", tc.teach ? 3 : 1));
