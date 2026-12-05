@@ -43,7 +43,9 @@ set_target_properties(motion_pixel_diff PROPERTIES
     CXX_STANDARD_REQUIRED ON
 )
 
-target_compile_options(motion_pixel_diff PRIVATE "-fvisibility=hidden")
+if(NOT MSVC)
+    target_compile_options(motion_pixel_diff PRIVATE "-fvisibility=hidden")
+endif()
 target_compile_definitions(motion_pixel_diff PRIVATE 
     BOOST_GEOMETRY_NO_ROBUSTNESS
 )

@@ -18,22 +18,19 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
-#if defined(_WIN32)
-#include <process.h>   // _getpid
-#endif
 
 namespace ss = zm::stream_socket;
 using json = nlohmann::json;
 
 namespace {
 
-inline int zm_getpid() {
+// AF_UNIX on Windows carries no peer credentials, so every peer is an observer
+// there and the tests that need a control peer cannot run.
 #if defined(_WIN32)
-    return _getpid();
+#define ZM_NEEDS_CONTROL_PEER() GTEST_SKIP() << "no peer credentials on Windows"
 #else
-    return ::getpid();
+#define ZM_NEEDS_CONTROL_PEER() (void)0
 #endif
-}
 
 int connect_client(const std::string& path) {
     zm_net_init();
@@ -180,6 +177,7 @@ TEST(WorkerLinkTest, SnapshotOnConnectThenEvent) {
 }
 
 TEST(WorkerLinkTest, CommandRequestResponse) {
+    ZM_NEEDS_CONTROL_PEER();
     const std::string path = temp_socket_path();
     zm::WorkerLink link(/*monitor_id=*/1, path);
     link.setCommandHandler([](const std::string& name, const std::string& args) {
@@ -471,6 +469,7 @@ TEST(WorkerLinkTest, RecordingOpeningEvent) {
 // command handler with the cmd name + full payload; when the handler dispatches
 // it onto the event bus (as zm-core does), a bus subscriber receives it.
 TEST(WorkerLinkTest, CmdStyleCommandDispatchedToBus) {
+    ZM_NEEDS_CONTROL_PEER();
     const std::string path = temp_socket_path(990);
     zm::WorkerLink link(/*monitor_id=*/15, path);
 
@@ -523,6 +522,7 @@ TEST(WorkerLinkTest, CmdStyleCommandDispatchedToBus) {
 // this self-deadlocked and the socket went dead (found with store_snapshot's
 // snapshot_now). Both the Response and the result EVENT must now arrive.
 TEST(WorkerLinkTest, CommandAnsweredSynchronouslyDoesNotDeadlock) {
+    ZM_NEEDS_CONTROL_PEER();
     // A deadlock would hang link.stop() too; fail loudly instead of hanging ctest.
     std::atomic<bool> finished{false};
     std::thread watchdog([&] {
@@ -729,7 +729,7 @@ TEST(WorkerLinkTest, WorkerStateAndHealthBothReplayedOnConnect) {
 TEST(WorkerLinkTest, ObserverCannotCommandOrTalk) {
     const std::string path = temp_socket_path(960);
     zm::WorkerLink::Config cfg;
-    cfg.control_uids = {static_cast<uint32_t>(::geteuid()) + 4242};  // not us
+    cfg.control_uids = {zm_own_uid() + 4242};  // not us
     zm::WorkerLink link(/*monitor_id=*/18, path, cfg);
     std::atomic<int> commands{0}, talkback{0};
     link.setCommandHandler([&](const std::string&, const std::string&) {
@@ -777,6 +777,7 @@ TEST(WorkerLinkTest, ObserverCannotCommandOrTalk) {
 // The default (no control_uids) accepts this process's own uid, which is what
 // every other test in this file relies on; make that explicit.
 TEST(WorkerLinkTest, OwnUidIsControlByDefault) {
+    ZM_NEEDS_CONTROL_PEER();
     const std::string path = temp_socket_path(955);
     zm::WorkerLink link(/*monitor_id=*/19, path);
     std::atomic<int> commands{0};
@@ -802,6 +803,7 @@ TEST(WorkerLinkTest, OwnUidIsControlByDefault) {
 // The worker hello is the first frame; control peers see the control-only
 // fields and control_peer=true, observers see neither.
 TEST(WorkerLinkTest, WorkerHelloFirstAndTailoredToPeer) {
+    ZM_NEEDS_CONTROL_PEER();
     const std::string path = temp_socket_path(950);
     const std::string pub = R"({"state":"running","monitor_id":20,"pipeline_hash":"sha256:ab"})";
     const std::string extra = R"({"secrets_fingerprint":"sha256:cd"})";
@@ -829,7 +831,7 @@ TEST(WorkerLinkTest, WorkerHelloFirstAndTailoredToPeer) {
     EXPECT_EQ(asControl["secrets_fingerprint"], "sha256:cd");
 
     zm::WorkerLink::Config observer;
-    observer.control_uids = {static_cast<uint32_t>(::geteuid()) + 4242};
+    observer.control_uids = {zm_own_uid() + 4242};
     const json asObserver = first_frame(observer);
     EXPECT_EQ(asObserver["control_peer"], false);
     EXPECT_FALSE(asObserver.contains("secrets_fingerprint"));

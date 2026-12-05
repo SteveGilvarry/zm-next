@@ -7,6 +7,7 @@
 #include "zm/WorkerHello.hpp"
 #include "zm/WorkerLink.hpp"
 #include "zm/platform.hpp"
+#include "zm/net_compat.hpp"  // zm_own_uid
 #include "zm_plugin.h"
 #include <nlohmann/json.hpp>
 #include <iostream>
@@ -18,7 +19,6 @@
 #include <chrono>
 #include <atomic>
 #include <csignal>
-#include <unistd.h>
 #include <vector>
 
 using namespace zm;
@@ -288,7 +288,7 @@ int run(int argc, char** argv) {
         WorkerLink::Config linkCfg;
         if (!controlUids.empty()) {
             linkCfg.control_uids = controlUids;
-            linkCfg.control_uids.push_back(static_cast<uint32_t>(::geteuid()));
+            linkCfg.control_uids.push_back(zm_own_uid());
         }
         link = std::make_unique<WorkerLink>(static_cast<uint32_t>(monitorId), socketPath, linkCfg);
         w.link = link.get();

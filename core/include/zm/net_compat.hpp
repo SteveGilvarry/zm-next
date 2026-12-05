@@ -10,6 +10,7 @@
 //   zm_last_error()  -> errno (POSIX) / WSAGetLastError() (Windows)
 //   ZM_EWOULDBLOCK / ZM_EAGAIN / ZM_EINTR  -> matching error constants
 //   zm_net_init()    -> WSAStartup once (no-op on POSIX)
+//   zm_getpid() / zm_own_uid()  -> process id / effective uid (0 on Windows)
 //   struct iovec, pollfd, POLLIN/POLLOUT/POLLHUP/POLLERR  -> provided on both
 
 #if defined(_WIN32)
@@ -24,6 +25,7 @@
 #include <ws2tcpip.h>
 #include <afunix.h>
 #include <io.h>
+#include <process.h>
 #include <basetsd.h>
 #include <cstdint>
 #include <cstddef>
@@ -76,6 +78,9 @@ inline ssize_t zm_writev(int fd, const iovec* iov, int iovcnt) {
     return static_cast<ssize_t>(sent);
 }
 inline int zm_closefd(int fd) { return ::closesocket((SOCKET)fd); }
+inline int zm_getpid() { return ::_getpid(); }
+// Windows has no uid, and AF_UNIX there carries no peer credentials to compare with.
+inline uint32_t zm_own_uid() { return 0; }
 inline int zm_unlink(const char* path) { return ::_unlink(path); }
 inline std::string zm_strerror(int err) {
     char* msg = nullptr;
@@ -101,6 +106,7 @@ inline std::string zm_strerror(int err) {
 #include <unistd.h>
 #include <poll.h>
 #include <cerrno>
+#include <cstdint>
 #include <cstring>
 #include <string>
 
@@ -115,6 +121,8 @@ inline ssize_t zm_writev(int fd, const iovec* iov, int iovcnt) {
     return ::writev(fd, iov, iovcnt);
 }
 inline int  zm_closefd(int fd) { return ::close(fd); }
+inline int  zm_getpid() { return static_cast<int>(::getpid()); }
+inline uint32_t zm_own_uid() { return static_cast<uint32_t>(::geteuid()); }
 inline int  zm_unlink(const char* path) { return ::unlink(path); }
 inline std::string zm_strerror(int err) { return std::strerror(err); }
 

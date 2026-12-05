@@ -109,15 +109,6 @@ bool is_status_code(uint16_t code) {
     return code != 0 && code != ss::kEventSnapshot && (code & 0xFF00) != 0x0300;
 }
 
-// This process's effective uid. Never compared on Windows, where peer_uid() fails.
-uint32_t own_uid() {
-#if defined(_WIN32)
-    return 0;
-#else
-    return static_cast<uint32_t>(::geteuid());
-#endif
-}
-
 // The connecting process's uid from kernel credentials; false if unavailable.
 bool peer_uid(int fd, uint32_t& uid) {
 #if defined(_WIN32)
@@ -416,7 +407,7 @@ void WorkerLink::acceptClient() {
     if (peer_uid(cfd, c.uid)) {
         const auto& allowed = cfg_.control_uids;
         c.control = allowed.empty()
-                        ? c.uid == own_uid()
+                        ? c.uid == zm_own_uid()
                         : std::find(allowed.begin(), allowed.end(), c.uid) != allowed.end();
     }
     // Canonical consumers (zm-api, zmc-style) send no client->server messages, so

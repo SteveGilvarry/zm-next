@@ -139,7 +139,10 @@ endif()
 list(JOIN ZM_HW_BACKEND_LIST "," ZM_HW_BACKENDS)
 target_compile_definitions(zm-core PRIVATE
     ZM_NEXT_VERSION="${PROJECT_VERSION}" ZM_NEXT_COMMIT="${ZM_NEXT_COMMIT}" ZM_HW_BACKENDS="${ZM_HW_BACKENDS}")
-target_include_directories(zm-core PRIVATE ${Boost_INCLUDE_DIRS} /opt/homebrew/include)
+target_include_directories(zm-core PRIVATE ${Boost_INCLUDE_DIRS})
+if(APPLE)
+    target_include_directories(zm-core PRIVATE /opt/homebrew/include)
+endif()
 
 # ========================================
 # TOOLS
@@ -159,9 +162,11 @@ endif()
 
 # zm_infer_probe: drives a running zm-infer the way workers do (register, submit,
 # timeouts) and reports answered/dropped and round-trip latency. No CUDA needed.
-add_executable(zm_infer_probe tools/zm_infer_probe.cpp)
-target_link_libraries(zm_infer_probe PRIVATE zm_infer_remote)
-target_compile_features(zm_infer_probe PRIVATE cxx_std_17)
+if(NOT WIN32)
+    add_executable(zm_infer_probe tools/zm_infer_probe.cpp)
+    target_link_libraries(zm_infer_probe PRIVATE zm_infer_remote)
+    target_compile_features(zm_infer_probe PRIVATE cxx_std_17)
+endif()
 
 # wl_dump: live worker-socket probe — connects as a canonical consumer and prints
 # every framed message (Hello / Media / Keyframe / Stats / Event / Bye).
@@ -178,11 +183,14 @@ endif()
 # Integration smoke test: drives the built zm-core + plugins through capture_file
 # scenarios (decode/record/socket) and asserts end-to-end behavior. Skips itself
 # gracefully if ffmpeg is unavailable. Depends on zm-core + wl_dump + plugins.
-add_test(NAME IntegrationSmoke
-         COMMAND bash ${CMAKE_SOURCE_DIR}/tests/integration/integration_smoke.sh ${CMAKE_BINARY_DIR})
-# RUN_SERIAL: the script waits fixed times for each worker to produce output, and
-# failed about one run in five when it shared the CPUs with the other suites.
-set_tests_properties(IntegrationSmoke PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
+# The script is POSIX shell (signals, /tmp sockets), so Windows skips it.
+if(NOT WIN32)
+    add_test(NAME IntegrationSmoke
+             COMMAND bash ${CMAKE_SOURCE_DIR}/tests/integration/integration_smoke.sh ${CMAKE_BINARY_DIR})
+    # RUN_SERIAL: the script waits fixed times for each worker to produce output, and
+    # failed about one run in five when it shared the CPUs with the other suites.
+    set_tests_properties(IntegrationSmoke PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
+endif()
 
 # ========================================
 # BENCHMARKS (optional)

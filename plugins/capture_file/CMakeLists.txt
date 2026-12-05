@@ -16,7 +16,9 @@ endif()
 # Remove lib prefix to match expected plugin naming convention.
 set_target_properties(capture_file PROPERTIES PREFIX "")
 
-target_compile_options(capture_file PRIVATE "-fvisibility=hidden")
+if(NOT MSVC)
+    target_compile_options(capture_file PRIVATE "-fvisibility=hidden")
+endif()
 
 set_property(TARGET capture_file PROPERTY CXX_STANDARD 17)
 set_property(TARGET capture_file PROPERTY CXX_STANDARD_REQUIRED ON)
