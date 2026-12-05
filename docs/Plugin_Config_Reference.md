@@ -44,8 +44,8 @@ optional with the defaults shown. Common keys:
   capture emits several (say a camera's main stream as 0 and its sub stream as 1)
   only this one reaches zm-api; every stream still reaches the input's children.
   Absent = the first stream seen, with a warning in the log when another appears.
-  Pair it with `stream_filter` on `decode_ffmpeg`: one decoder fed two streams
-  produces garbage.
+  `decode_ffmpeg` keeps one decoder per stream, so it decodes every stream it is
+  given; set its `stream_filter` to skip the ones nothing downstream needs.
 - `stream_filter`: array of stream ids; empty/absent = all streams.
 - `frame_width` / `frame_height`: required by plugins that read decoded pixels
   (the frame header has no dimensions), set to the decoder's output size.
@@ -68,7 +68,10 @@ optional with the defaults shown. Common keys:
 
 ## Decode / Encode (codec + hardware configurable)
 - **decode_ffmpeg** — input codec is **auto-detected** from the capture plugin's
-  StreamMetadata (so H264/HEVC/etc. cameras just work). `codec` is an OPTIONAL
+  StreamMetadata (so H264/HEVC/etc. cameras just work), per stream: each
+  `stream_id` gets its own decoder, so a main and a sub stream can both be
+  decoded, even with different codecs. `stream_filter` limits which streams are
+  decoded. `codec` is an OPTIONAL
   override ("h264" | "hevc"/"h265" | "mjpeg" | "av1" | "vp8"/"vp9", or any FFmpeg
   decoder name; only set it to force a codec). `output_format`
   ("yuv420p" | "rgb24" | "gray"), `scale` ("orig" | "720p" | "WxH"), `threads`

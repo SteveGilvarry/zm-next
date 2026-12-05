@@ -72,6 +72,7 @@
     "codec_id",
     "event",
     "extradata",
-    "media"
+    "media",
+    "stream_id"
   ]
 }

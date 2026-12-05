@@ -7,17 +7,33 @@
 #include <cstring>
 #include <filesystem>
 #include <atomic>
+#include <map>
+#include <mutex>
+#include <string>
+extern "C" {
+#include <libavcodec/avcodec.h>
+#include <libavutil/frame.h>
+}
 using namespace std::filesystem;
 
 static std::vector<std::vector<uint8_t>> packets;
 static std::atomic<int> yuv_frames{0};
+static std::mutex out_mtx;
+static std::map<uint32_t, std::vector<uint64_t>> frames_by_stream;   // FNV-1a hash of each decoded frame, per stream_id
 
 static void stub_log(void*, zm_log_level_t lvl, const char* msg) { printf("[%d] %s\n", lvl, msg); }
 static void stub_publish_evt(void*, const char* json) { printf("Event: %s\n", json); }
 static void stub_on_frame(void*, const void* frame, size_t sz) {
     if (sz < sizeof(zm_frame_hdr_t)) return;
     const zm_frame_hdr_t* hdr = (const zm_frame_hdr_t*)frame;
-    if (hdr->bytes > 0) yuv_frames++;
+    // Count only decoded output, not compressed frames passed through.
+    if (hdr->bytes == 0 || hdr->hw_type == ZM_FRAME_COMPRESSED) return;
+    yuv_frames++;
+    std::lock_guard<std::mutex> lk(out_mtx);
+    const auto* px = static_cast<const uint8_t*>(frame) + sizeof(zm_frame_hdr_t);
+    uint64_t h = 1469598103934665603ull;
+    for (uint32_t i = 0; i < hdr->bytes && sizeof(zm_frame_hdr_t) + i < sz; ++i) h = (h ^ px[i]) * 1099511628211ull;
+    frames_by_stream[hdr->stream_id].push_back(h);
 }
 
 // Helper: load H264 packets from file (raw stream)
@@ -72,6 +88,7 @@ TEST(DecodeFfmpeg, DecodesSampleH264) {
         std::vector<uint8_t> buf(sizeof(zm_frame_hdr_t) + pkt.size());
         zm_frame_hdr_t* hdr = reinterpret_cast<zm_frame_hdr_t*>(buf.data());
         memset(hdr, 0, sizeof(zm_frame_hdr_t));
+        hdr->hw_type = ZM_FRAME_COMPRESSED;
         hdr->bytes = pkt.size();
         memcpy(buf.data() + sizeof(zm_frame_hdr_t), pkt.data(), pkt.size());
         plugin.on_frame(&plugin, buf.data(), buf.size());
@@ -83,6 +100,7 @@ TEST(DecodeFfmpeg, DecodesSampleH264) {
         std::vector<uint8_t> buf(sizeof(zm_frame_hdr_t) + pkt.size());
         zm_frame_hdr_t* hdr = reinterpret_cast<zm_frame_hdr_t*>(buf.data());
         memset(hdr, 0, sizeof(zm_frame_hdr_t));
+        hdr->hw_type = ZM_FRAME_COMPRESSED;
         hdr->bytes = pkt.size();
         memcpy(buf.data() + sizeof(zm_frame_hdr_t), pkt.data(), pkt.size());
         plugin.on_frame(&plugin, buf.data(), buf.size());
@@ -92,6 +110,134 @@ TEST(DecodeFfmpeg, DecodesSampleH264) {
     zm_dlclose(handle);
 }
 
+// Loads the plugin, starts it with `config`, feeds each (stream_id, packet) in
+// order as a compressed frame, stops it, and returns decoded frames per stream.
+static std::map<uint32_t, std::vector<uint64_t>> decode_with(const std::string& config,
+                                           const std::vector<std::pair<uint32_t, const std::vector<uint8_t>*>>& feed) {
+    path pluginPath = path(TEST_CMAKE_BINARY_DIR) / "plugins" / "decode_ffmpeg" /
+                      (std::string("decode_ffmpeg") + ZM_PLUGIN_EXT);
+    void* handle = zm_dlopen(pluginPath.string().c_str());
+    EXPECT_NE(handle, nullptr) << zm_dlerror();
+    if (!handle) return {};
+    auto init_fn = (void (*)(zm_plugin_t*))zm_dlsym(handle, "zm_plugin_init");
+    zm_plugin_t plugin{};
+    init_fn(&plugin);
+    zm_host_api_t host = {0};
+    host.log = stub_log;
+    host.publish_evt = stub_publish_evt;
+    host.on_frame = stub_on_frame;
+    {
+        std::lock_guard<std::mutex> lk(out_mtx);
+        frames_by_stream.clear();
+    }
+    EXPECT_EQ(plugin.start(&plugin, &host, nullptr, config.c_str()), 0);
+    for (const auto& [stream, pkt] : feed) {
+        std::vector<uint8_t> buf(sizeof(zm_frame_hdr_t) + pkt->size());
+        auto* hdr = reinterpret_cast<zm_frame_hdr_t*>(buf.data());
+        memset(hdr, 0, sizeof(zm_frame_hdr_t));
+        hdr->stream_id = stream;
+        hdr->hw_type = ZM_FRAME_COMPRESSED;
+        hdr->bytes = static_cast<uint32_t>(pkt->size());
+        memcpy(buf.data() + sizeof(zm_frame_hdr_t), pkt->data(), pkt->size());
+        plugin.on_frame(&plugin, buf.data(), buf.size());
+    }
+    plugin.stop(&plugin);
+    zm_dlclose(handle);
+    std::lock_guard<std::mutex> lk(out_mtx);
+    return frames_by_stream;
+}
+
+// Encodes `frames` pictures of a moving pattern with FFmpeg's built-in mpeg4
+// encoder (one keyframe per 12, P-frames between, no B-frames). `seed` changes
+// the background so two clips never share a picture.
+static std::vector<std::vector<uint8_t>> encode_clip(int seed, int frames) {
+    std::vector<std::vector<uint8_t>> out;
+    const AVCodec* enc = avcodec_find_encoder(AV_CODEC_ID_MPEG4);
+    EXPECT_NE(enc, nullptr);
+    if (!enc) return out;
+    AVCodecContext* c = avcodec_alloc_context3(enc);
+    c->width = 64;
+    c->height = 48;
+    c->pix_fmt = AV_PIX_FMT_YUV420P;
+    c->time_base = AVRational{1, 25};
+    c->gop_size = 12;
+    c->max_b_frames = 0;
+    EXPECT_EQ(avcodec_open2(c, enc, nullptr), 0);
+    AVFrame* f = av_frame_alloc();
+    f->format = c->pix_fmt;
+    f->width = c->width;
+    f->height = c->height;
+    av_frame_get_buffer(f, 0);
+    AVPacket* pkt = av_packet_alloc();
+    auto drain = [&] {
+        while (avcodec_receive_packet(c, pkt) == 0) {
+            out.emplace_back(pkt->data, pkt->data + pkt->size);
+            av_packet_unref(pkt);
+        }
+    };
+    for (int n = 0; n < frames; ++n) {
+        av_frame_make_writable(f);
+        for (int y = 0; y < c->height; ++y)
+            for (int x = 0; x < c->width; ++x)
+            {
+                // A static gradient (different per seed) with a small block moving
+                // across it: most macroblocks are skipped, so P-frames lean on the
+                // previous picture.
+                const bool block = x >= 2 * n && x < 2 * n + 8 && y >= 16 && y < 24;
+                f->data[0][y * f->linesize[0] + x] =
+                    block ? 255 : static_cast<uint8_t>(seed ? 200 - 2 * x - y : 30 + 2 * x + y);
+            }
+        for (int p = 1; p < 3; ++p)
+            for (int y = 0; y < c->height / 2; ++y)
+                for (int x = 0; x < c->width / 2; ++x)
+                    f->data[p][y * f->linesize[p] + x] = static_cast<uint8_t>(128 + seed * 20 * p);
+        f->pts = n;
+        avcodec_send_frame(c, f);
+        drain();
+    }
+    avcodec_send_frame(c, nullptr);
+    drain();
+    av_packet_free(&pkt);
+    av_frame_free(&f);
+    avcodec_free_context(&c);
+    return out;
+}
+
+// A capture can emit several streams (a camera's main and sub stream). Each needs
+// its own decoder: one decoder fed two interleaved streams decodes each stream's
+// P-frames against the other stream's reference pictures.
+TEST(DecodeFfmpeg, DecodesInterleavedStreamsSeparately) {
+    const auto clip0 = encode_clip(0, 24);
+    const auto clip1 = encode_clip(1, 24);
+    ASSERT_EQ(clip0.size(), 24u);
+    ASSERT_EQ(clip1.size(), 24u);
+    const std::string config = R"({"threads":1,"codec":"mpeg4","output_format":"yuv420p"})";
+
+    std::vector<std::pair<uint32_t, const std::vector<uint8_t>*>> feed0, feed1, interleaved;
+    for (size_t i = 0; i < clip0.size(); ++i) {
+        feed0.push_back({0, &clip0[i]});
+        feed1.push_back({1, &clip1[i]});
+        interleaved.push_back({0, &clip0[i]});
+        interleaved.push_back({1, &clip1[i]});
+    }
+    const auto alone0 = decode_with(config, feed0);
+    const auto alone1 = decode_with(config, feed1);
+    ASSERT_TRUE(alone0.count(0) && alone1.count(1));
+    ASSERT_GE(alone0.at(0).size(), 20u);
+    ASSERT_NE(alone0.at(0), alone1.at(1));
+
+    const auto both = decode_with(config, interleaved);
+    ASSERT_TRUE(both.count(0) && both.count(1));
+    EXPECT_EQ(both.at(0), alone0.at(0)) << "stream 0 pictures differ when interleaved with stream 1";
+    EXPECT_EQ(both.at(1), alone1.at(1)) << "stream 1 pictures differ when interleaved with stream 0";
+
+    // stream_filter still picks which streams are decoded.
+    const auto only1 = decode_with(R"({"threads":1,"codec":"mpeg4","output_format":"yuv420p","stream_filter":[1]})",
+                                   interleaved);
+    EXPECT_EQ(only1.count(0), 0u);
+    ASSERT_TRUE(only1.count(1));
+    EXPECT_EQ(only1.at(1), alone1.at(1));
+}
 int main(int argc, char** argv) {
     ::testing::InitGoogleTest(&argc, argv);
     return RUN_ALL_TESTS();

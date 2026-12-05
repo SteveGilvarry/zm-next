@@ -9,6 +9,7 @@
 #include <thread>
 #include <atomic>
 #include <sstream>
+#include <map>
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -64,6 +65,25 @@ static std::string get_av_error_string(int errnum) {
     return std::string(errbuf);
 }
 
+// One decoder per capture stream. A capture can emit several streams (a camera's
+// main and sub stream); fed through one AVCodecContext, each stream's P-frames
+// would be decoded against the other stream's reference pictures.
+struct StreamDecoder {
+    AVCodecContext* codec_ctx = nullptr;
+    SwsContext* sws_ctx = nullptr;
+    int sws_src_w = 0, sws_src_h = 0;    // what sws_ctx was built for
+    AVPixelFormat sws_src_fmt = AV_PIX_FMT_NONE;
+    int sws_dst_w = 0, sws_dst_h = 0;
+    AVFrame* sw_frame = nullptr;         // for downloading non-CUDA hw frames
+    int decode_errors = 0;
+    int frames_decoded = 0;
+    ~StreamDecoder() {
+        if (codec_ctx) avcodec_free_context(&codec_ctx);
+        if (sws_ctx) sws_freeContext(sws_ctx);
+        if (sw_frame) av_frame_free(&sw_frame);
+    }
+};
+
 struct DecoderCtx {
     int threads = 0;
     std::vector<int> stream_filter;   // empty = decode every stream; else only these
@@ -71,7 +91,8 @@ struct DecoderCtx {
     std::string output_format = "yuv420p";
     std::string codec_name = "h264";     // input codec fallback (h264/hevc/...)
     bool auto_codec = true;              // auto-detect input codec from StreamMetadata
-    bool decoder_ready = false;          // decoder created lazily on first frame
+    std::map<uint32_t, std::unique_ptr<StreamDecoder>> decoders;  // by stream_id, made on first frame
+    bool hw_tried = false;               // hw device creation attempted (shared by all decoders)
     struct DecodeMeta* meta = nullptr;   // leaked auto-detect state (callback-shared)
     void* meta_sub = nullptr;            // host event subscription handle
     bool hw_decode = false;
@@ -86,23 +107,15 @@ struct DecoderCtx {
     // pipeline the host copies the descriptor into a child's queue and the child
     // reads it after the frame is gone, so it stays off by default.
     bool gpu_output = false;
-    AVBufferRef* hw_device_ctx = nullptr;
-    AVCodecContext* codec_ctx = nullptr;
-    SwsContext* sws_ctx = nullptr;
-    AVFrame* sw_frame = nullptr;         // for downloading non-CUDA hw frames
-    int out_width = 0, out_height = 0;
+    AVBufferRef* hw_device_ctx = nullptr;   // one device, referenced by every decoder
     AVPixelFormat out_pix_fmt = AV_PIX_FMT_YUV420P;
     std::vector<uint8_t> frame_buf;
     zm_host_api_t* host = nullptr;
     void* host_ctx = nullptr;
     std::mutex mtx;
     std::atomic<bool> running{true};
-    int decode_errors = 0;
-    int frames_decoded = 0;
     ~DecoderCtx() {
-        if (codec_ctx) avcodec_free_context(&codec_ctx);
-        if (sws_ctx) sws_freeContext(sws_ctx);
-        if (sw_frame) av_frame_free(&sw_frame);
+        decoders.clear();  // codec contexts drop their device refs first
         if (hw_device_ctx) av_buffer_unref(&hw_device_ctx);
     }
 };
@@ -123,12 +136,32 @@ static void log(zm_host_api_t* host, void* ctx, int lvl, const std::string& msg)
 }
 
 // Auto-detect state shared with the host event callback. Leaked on stop so an
-// in-flight callback is always safe (codec_id is a single early write).
+// in-flight callback is always safe.
+struct StreamCodecInfo {
+    int codec_id = (int)AV_CODEC_ID_NONE;
+    std::vector<uint8_t> extradata;   // codec extradata (AVCC/HVCC SPS/PPS)
+};
 struct DecodeMeta {
-    std::atomic<int> codec_id{(int)AV_CODEC_ID_NONE};
     std::atomic<bool> running{true};
     std::mutex mtx;
-    std::vector<uint8_t> extradata;   // codec extradata (AVCC/HVCC SPS/PPS), guarded by mtx
+    std::map<uint32_t, StreamCodecInfo> by_stream;  // StreamMetadata with a stream_id; guarded by mtx
+    StreamCodecInfo latest;                         // most recent, for metadata without one; guarded by mtx
+    bool have_latest = false;
+
+    // The codec info for `stream_id`: its own StreamMetadata. A capture whose
+    // metadata carries no stream_id gets the latest seen. One that does never
+    // borrows another stream's codec (main HEVC, sub H.264 is common).
+    bool lookup(uint32_t stream_id, StreamCodecInfo& out) {
+        std::lock_guard<std::mutex> lk(mtx);
+        auto it = by_stream.find(stream_id);
+        if (it != by_stream.end()) { out = it->second; return true; }
+        if (by_stream.empty() && have_latest) { out = latest; return true; }
+        return false;
+    }
+    bool tags_streams() {
+        std::lock_guard<std::mutex> lk(mtx);
+        return !by_stream.empty();
+    }
 };
 
 // Host event callback: learn the input codec id (and extradata) from the capture
@@ -143,67 +176,31 @@ static void decode_meta_cb(void* user, const char* json_event) {
         auto j = nlohmann::json::parse(json_event);
         if (j.value("event", std::string()) != "StreamMetadata") return;
         if (j.value("media", std::string("video")) != "video") return;
-        meta->codec_id.store(j.value("codec_id", (int)AV_CODEC_ID_NONE));
+        StreamCodecInfo info;
+        info.codec_id = j.value("codec_id", (int)AV_CODEC_ID_NONE);
         std::string ed_b64 = j.value("extradata", std::string());
         if (!ed_b64.empty()) {
             size_t max_out = (ed_b64.size() * 3) / 4 + 1;
-            std::vector<uint8_t> tmp(max_out);
-            int n = av_base64_decode(tmp.data(), ed_b64.c_str(), (int)max_out);
-            if (n > 0) {
-                tmp.resize(n);
-                std::lock_guard<std::mutex> lk(meta->mtx);
-                meta->extradata = std::move(tmp);
-            }
+            info.extradata.resize(max_out);
+            int n = av_base64_decode(info.extradata.data(), ed_b64.c_str(), (int)max_out);
+            info.extradata.resize(n > 0 ? n : 0);
         }
+        std::lock_guard<std::mutex> lk(meta->mtx);
+        if (j.contains("stream_id") && j["stream_id"].is_number_unsigned())
+            meta->by_stream[j["stream_id"].get<uint32_t>()] = info;
+        meta->latest = std::move(info);
+        meta->have_latest = true;
     } catch (...) {
         // ignore malformed events
     }
 }
 
-// Lazily create the decoder on the first frame, choosing the codec from the
-// auto-detected StreamMetadata id when available, else the configured fallback.
-static bool ensure_decoder(DecoderCtx* ctx) {
-    if (ctx->decoder_ready) return true;
-
-    const AVCodec* codec = nullptr;
-    if (ctx->auto_codec && ctx->meta) {
-        auto cid = (enum AVCodecID)ctx->meta->codec_id.load();
-        if (cid != AV_CODEC_ID_NONE) codec = avcodec_find_decoder(cid);
-    }
-    if (!codec) {  // fallback to the configured codec name (default "h264")
-        enum AVCodecID ncid = decoder_id_from_name(ctx->codec_name);
-        codec = (ncid != AV_CODEC_ID_NONE) ? avcodec_find_decoder(ncid)
-                                           : avcodec_find_decoder_by_name(ctx->codec_name.c_str());
-    }
-    if (!codec) return false;  // no metadata yet and no usable fallback; wait
-
-    ctx->codec_ctx = avcodec_alloc_context3(codec);
-    if (!ctx->codec_ctx) { log(ctx->host, ctx->host_ctx, 3, "decode_ffmpeg: alloc ctx failed"); return false; }
-    ctx->codec_ctx->thread_count = ctx->threads;
-    ctx->codec_ctx->thread_type = ctx->threads > 0 ? FF_THREAD_FRAME : 0;
-    ctx->codec_ctx->opaque = ctx;  // for the get_format callback
-
-    // Apply extradata (SPS/PPS) from StreamMetadata. Required for AVCC/HVCC
-    // sources (length-prefixed NALs, out-of-band parameter sets); harmless for
-    // Annex-B sources (RTSP) which simply carry no extradata and parse in-band.
-    if (ctx->meta) {
-        std::vector<uint8_t> ed;
-        {
-            std::lock_guard<std::mutex> lk(ctx->meta->mtx);
-            ed = ctx->meta->extradata;
-        }
-        if (!ed.empty()) {
-            ctx->codec_ctx->extradata =
-                (uint8_t*)av_mallocz(ed.size() + AV_INPUT_BUFFER_PADDING_SIZE);
-            if (ctx->codec_ctx->extradata) {
-                std::memcpy(ctx->codec_ctx->extradata, ed.data(), ed.size());
-                ctx->codec_ctx->extradata_size = (int)ed.size();
-            }
-        }
-    }
-
-    // Optional hardware decode. Frames are downloaded to CPU unless gpu_output is
-    // set (CUDA / VideoToolbox descriptors for a synchronous consumer).
+// Create the shared hw device once, on the first decoder that wants it. Frames
+// are downloaded to CPU unless gpu_output is set (CUDA / VideoToolbox
+// descriptors for a synchronous consumer).
+static void ensure_hw_device(DecoderCtx* ctx) {
+    if (ctx->hw_tried) return;
+    ctx->hw_tried = true;
     enum AVHWDeviceType want = (ctx->hwaccel == "auto")
                                    ? (
 #ifdef __APPLE__
@@ -213,40 +210,80 @@ static bool ensure_decoder(DecoderCtx* ctx) {
 #endif
                                      )
                                    : hwaccel_device_type(ctx->hwaccel);
-    if (want != AV_HWDEVICE_TYPE_NONE) {
-        int herr = av_hwdevice_ctx_create(&ctx->hw_device_ctx, want, nullptr, nullptr, 0);
-        if (herr < 0 || !ctx->hw_device_ctx) {
-            log(ctx->host, ctx->host_ctx, 2, "decode_ffmpeg: hwaccel '" + ctx->hwaccel +
-                "' unavailable (" + get_av_error_string(herr) + "); using software decode");
-            if (ctx->hw_device_ctx) av_buffer_unref(&ctx->hw_device_ctx);
-        } else {
-            ctx->hw_type = want;
-            ctx->hw_pix_fmt = hw_device_pix_fmt(want);
-            ctx->use_cuda = (want == AV_HWDEVICE_TYPE_CUDA);
-            ctx->codec_ctx->hw_device_ctx = av_buffer_ref(ctx->hw_device_ctx);
-            ctx->codec_ctx->get_format = decode_get_hw_format;
-            log(ctx->host, ctx->host_ctx, 4, "decode_ffmpeg: hardware decode (" + ctx->hwaccel + ")");
+    if (want == AV_HWDEVICE_TYPE_NONE) return;
+    int herr = av_hwdevice_ctx_create(&ctx->hw_device_ctx, want, nullptr, nullptr, 0);
+    if (herr < 0 || !ctx->hw_device_ctx) {
+        log(ctx->host, ctx->host_ctx, 2, "decode_ffmpeg: hwaccel '" + ctx->hwaccel +
+            "' unavailable (" + get_av_error_string(herr) + "); using software decode");
+        if (ctx->hw_device_ctx) av_buffer_unref(&ctx->hw_device_ctx);
+        return;
+    }
+    ctx->hw_type = want;
+    ctx->hw_pix_fmt = hw_device_pix_fmt(want);
+    ctx->use_cuda = (want == AV_HWDEVICE_TYPE_CUDA);
+    log(ctx->host, ctx->host_ctx, 4, "decode_ffmpeg: hardware decode (" + ctx->hwaccel + ")");
+}
+
+// The decoder for `stream_id`, created on its first frame with the codec from
+// that stream's StreamMetadata when available, else the configured fallback.
+// Null while no decoder can be made yet.
+static StreamDecoder* ensure_decoder(DecoderCtx* ctx, uint32_t stream_id) {
+    auto it = ctx->decoders.find(stream_id);
+    if (it != ctx->decoders.end()) return it->second.get();
+
+    StreamCodecInfo info;
+    const bool have_meta = ctx->meta && ctx->meta->lookup(stream_id, info);
+    // The capture tags metadata by stream but this one's hasn't come yet: wait
+    // for it rather than lock in the fallback codec.
+    if (ctx->auto_codec && !have_meta && ctx->meta && ctx->meta->tags_streams()) return nullptr;
+    const AVCodec* codec = nullptr;
+    if (ctx->auto_codec && have_meta && info.codec_id != (int)AV_CODEC_ID_NONE)
+        codec = avcodec_find_decoder((enum AVCodecID)info.codec_id);
+    if (!codec) {  // fallback to the configured codec name (default "h264")
+        enum AVCodecID ncid = decoder_id_from_name(ctx->codec_name);
+        codec = (ncid != AV_CODEC_ID_NONE) ? avcodec_find_decoder(ncid)
+                                           : avcodec_find_decoder_by_name(ctx->codec_name.c_str());
+    }
+    if (!codec) return nullptr;  // no metadata yet and no usable fallback; wait
+
+    auto dec = std::make_unique<StreamDecoder>();
+    dec->codec_ctx = avcodec_alloc_context3(codec);
+    if (!dec->codec_ctx) { log(ctx->host, ctx->host_ctx, 3, "decode_ffmpeg: alloc ctx failed"); return nullptr; }
+    dec->codec_ctx->thread_count = ctx->threads;
+    dec->codec_ctx->thread_type = ctx->threads > 0 ? FF_THREAD_FRAME : 0;
+    dec->codec_ctx->opaque = ctx;  // for the get_format callback
+
+    // Apply extradata (SPS/PPS) from StreamMetadata. Required for AVCC/HVCC
+    // sources (length-prefixed NALs, out-of-band parameter sets); harmless for
+    // Annex-B sources (RTSP) which simply carry no extradata and parse in-band.
+    if (have_meta && !info.extradata.empty()) {
+        dec->codec_ctx->extradata =
+            (uint8_t*)av_mallocz(info.extradata.size() + AV_INPUT_BUFFER_PADDING_SIZE);
+        if (dec->codec_ctx->extradata) {
+            std::memcpy(dec->codec_ctx->extradata, info.extradata.data(), info.extradata.size());
+            dec->codec_ctx->extradata_size = (int)info.extradata.size();
         }
     }
 
-    if (avcodec_open2(ctx->codec_ctx, codec, nullptr) < 0) {
-        log(ctx->host, ctx->host_ctx, 3, "decode_ffmpeg: failed to open codec");
-        avcodec_free_context(&ctx->codec_ctx);
-        return false;
+    ensure_hw_device(ctx);
+    if (ctx->hw_device_ctx) {
+        dec->codec_ctx->hw_device_ctx = av_buffer_ref(ctx->hw_device_ctx);
+        dec->codec_ctx->get_format = decode_get_hw_format;
     }
-    ctx->decoder_ready = true;
+
+    if (avcodec_open2(dec->codec_ctx, codec, nullptr) < 0) {
+        log(ctx->host, ctx->host_ctx, 3, "decode_ffmpeg: failed to open codec for stream " +
+            std::to_string(stream_id));
+        return nullptr;
+    }
+    // integration_smoke.sh greps "decoder ready codec=<name>": keep that prefix.
     log(ctx->host, ctx->host_ctx, 4, std::string("decode_ffmpeg: decoder ready codec=") +
         (codec->name ? codec->name : "?") + " (" + (ctx->auto_codec ? "auto" : "configured") +
-        "), output_format=" + ctx->output_format + ", hwaccel=" + ctx->hwaccel);
-    // Stop listening for metadata once the decoder exists.
-    if (ctx->host && ctx->host->unsubscribe_evt && ctx->meta_sub) {
-        ctx->host->unsubscribe_evt(ctx->host_ctx, ctx->meta_sub);
-        ctx->meta_sub = nullptr;
-        if (ctx->meta) ctx->meta->running.store(false);
-    }
-    return true;
+        "), output_format=" + ctx->output_format + ", hwaccel=" + ctx->hwaccel +
+        ", stream=" + std::to_string(stream_id));
+    // Metadata stays subscribed: another stream may start later.
+    return ctx->decoders.emplace(stream_id, std::move(dec)).first->second.get();
 }
-
 static int process_start(zm_plugin_t* plugin, zm_host_api_t* host, void* host_ctx, const char* json_cfg) {
     using json = nlohmann::json;
     auto ctx = new DecoderCtx();
@@ -332,7 +369,8 @@ static void process_on_frame(zm_plugin_t* plugin, const void* buf, size_t size) 
     }
     // Create the decoder on first use (codec auto-detected from StreamMetadata,
     // else the configured fallback). Skip the frame until a decoder can be made.
-    if (!ensure_decoder(ctx)) return;
+    StreamDecoder* dec = ensure_decoder(ctx, hdr->stream_id);
+    if (!dec) return;
     if (hdr->bytes == 0) return; // GPU surface handle not supported
     if (size < sizeof(zm_frame_hdr_t) + hdr->bytes) return;
     
@@ -351,13 +389,13 @@ static void process_on_frame(zm_plugin_t* plugin, const void* buf, size_t size) 
     // downstream consumer (motion, detect, store) sees AV_NOPTS_VALUE.
     pkt->pts = pkt->dts = static_cast<int64_t>(hdr->pts_usec);
 
-    int ret = avcodec_send_packet(ctx->codec_ctx, pkt);
+    int ret = avcodec_send_packet(dec->codec_ctx, pkt);
     if (ret < 0) {
-        ctx->decode_errors++;
-        if (ctx->decode_errors % 10 == 1) { // Log every 10th error
+        dec->decode_errors++;
+        if (dec->decode_errors % 10 == 1) { // Log every 10th error
             std::ostringstream oss;
             oss << "decode_ffmpeg: send_packet failed: " << get_av_error_string(ret) 
-                << " (error #" << ctx->decode_errors << ")";
+                << " (error #" << dec->decode_errors << ")";
             log(ctx->host, ctx->host_ctx, 3, oss.str());
         }
         av_packet_free(&pkt);
@@ -372,8 +410,8 @@ static void process_on_frame(zm_plugin_t* plugin, const void* buf, size_t size) 
         return;
     }
     
-    while (avcodec_receive_frame(ctx->codec_ctx, avf) == 0) {
-        ctx->frames_decoded++;
+    while (avcodec_receive_frame(dec->codec_ctx, avf) == 0) {
+        dec->frames_decoded++;
 
         // Zero-copy GPU path (gpu_output only): the frame is a CUDA surface. Emit a
         // descriptor referencing the device memory instead of downloading/converting
@@ -390,7 +428,7 @@ static void process_on_frame(zm_plugin_t* plugin, const void* buf, size_t size) 
                 g.linesize[i] = static_cast<uint32_t>(avf->linesize[i]);
             }
             g.av_frame = reinterpret_cast<uint64_t>(avf);
-            g.device_ctx = reinterpret_cast<uint64_t>(ctx->codec_ctx->hw_device_ctx);
+            g.device_ctx = reinterpret_cast<uint64_t>(dec->codec_ctx->hw_device_ctx);
 
             std::vector<uint8_t> out_buf(sizeof(zm_frame_hdr_t) + sizeof(zm_gpu_frame_t));
             zm_frame_hdr_t out_hdr = *hdr;
@@ -448,15 +486,15 @@ static void process_on_frame(zm_plugin_t* plugin, const void* buf, size_t size) 
                     std::string("decode_ffmpeg: HW surface decoded (format=") +
                     (pfn ? pfn : "?") + ", hwaccel=" + ctx->hwaccel + ")");
             }
-            if (!ctx->sw_frame) ctx->sw_frame = av_frame_alloc();
+            if (!dec->sw_frame) dec->sw_frame = av_frame_alloc();
             const int64_t pts = avf->best_effort_timestamp;
-            if (av_hwframe_transfer_data(ctx->sw_frame, avf, 0) < 0) {
+            if (av_hwframe_transfer_data(dec->sw_frame, avf, 0) < 0) {
                 log(ctx->host, ctx->host_ctx, 3, "decode_ffmpeg: hw frame download failed");
                 av_frame_unref(avf);
                 continue;
             }
             av_frame_unref(avf);
-            av_frame_move_ref(avf, ctx->sw_frame);  // avf now holds the CPU frame
+            av_frame_move_ref(avf, dec->sw_frame);  // avf now holds the CPU frame
             avf->best_effort_timestamp = pts;
         }
 
@@ -464,60 +502,53 @@ static void process_on_frame(zm_plugin_t* plugin, const void* buf, size_t size) 
         AVPixelFormat src_pix_fmt = (AVPixelFormat)avf->format;
         
         // Log frame info occasionally
-        if (ctx->frames_decoded % 100 == 1) {
+        if (dec->frames_decoded % 100 == 1) {
             std::ostringstream oss;
-            oss << "decode_ffmpeg: decoded frame #" << ctx->frames_decoded 
+            oss << "decode_ffmpeg: stream " << hdr->stream_id << " decoded frame #" << dec->frames_decoded 
                 << " size=" << w << "x" << h << " fmt=" << av_get_pix_fmt_name(src_pix_fmt);
             log(ctx->host, ctx->host_ctx, 4, oss.str());
         }
         
-        // Setup output dimensions
-        if (ctx->scale != "orig") {
-            if (ctx->scale == "720p") {
-                ctx->out_width = 1280; 
-                ctx->out_height = 720;
-            } else if (ctx->scale.find('x') != std::string::npos) {
-                sscanf(ctx->scale.c_str(), "%dx%d", &ctx->out_width, &ctx->out_height);
-            } else {
-                ctx->out_width = w; 
-                ctx->out_height = h;
-            }
-        } else {
-            ctx->out_width = w; 
-            ctx->out_height = h;
-        }
-        
-        // Setup swscale context if needed (format conversion or scaling)
-        bool needs_conversion = (src_pix_fmt != ctx->out_pix_fmt) || 
-                               (ctx->out_width != w) || (ctx->out_height != h);
-        
-        if (needs_conversion) {
-            if (ctx->sws_ctx == nullptr || 
-                ctx->out_width != w || ctx->out_height != h) {
-                if (ctx->sws_ctx) sws_freeContext(ctx->sws_ctx);
-                
-                ctx->sws_ctx = sws_getContext(
-                    w, h, src_pix_fmt,
-                    ctx->out_width, ctx->out_height, ctx->out_pix_fmt,
-                    SWS_BILINEAR, nullptr, nullptr, nullptr);
-                
-                if (!ctx->sws_ctx) {
-                    log(ctx->host, ctx->host_ctx, 3, "decode_ffmpeg: failed to create swscale context");
-                    av_frame_free(&avf);
-                    return;
-                }
-                
-                std::ostringstream oss;
-                oss << "decode_ffmpeg: created swscale " << w << "x" << h << " " 
-                    << av_get_pix_fmt_name(src_pix_fmt) << " -> " 
-                    << ctx->out_width << "x" << ctx->out_height << " " 
-                    << av_get_pix_fmt_name(ctx->out_pix_fmt);
-                log(ctx->host, ctx->host_ctx, 4, oss.str());
+        // Output dimensions
+        int out_w = w, out_h = h;
+        if (ctx->scale == "720p") {
+            out_w = 1280;
+            out_h = 720;
+        } else if (ctx->scale != "orig" && ctx->scale.find('x') != std::string::npos) {
+            if (sscanf(ctx->scale.c_str(), "%dx%d", &out_w, &out_h) != 2 || out_w <= 0 || out_h <= 0) {
+                out_w = w;
+                out_h = h;
             }
         }
-        
+
+        // Setup swscale context if needed (format conversion or scaling), rebuilt
+        // when this stream's source size/format or the output size changes.
+        bool needs_conversion = (src_pix_fmt != ctx->out_pix_fmt) || (out_w != w) || (out_h != h);
+
+        if (needs_conversion &&
+            (!dec->sws_ctx || dec->sws_src_w != w || dec->sws_src_h != h || dec->sws_src_fmt != src_pix_fmt ||
+             dec->sws_dst_w != out_w || dec->sws_dst_h != out_h)) {
+            if (dec->sws_ctx) sws_freeContext(dec->sws_ctx);
+            dec->sws_ctx = sws_getContext(w, h, src_pix_fmt, out_w, out_h, ctx->out_pix_fmt,
+                                          SWS_BILINEAR, nullptr, nullptr, nullptr);
+            if (!dec->sws_ctx) {
+                log(ctx->host, ctx->host_ctx, 3, "decode_ffmpeg: failed to create swscale context");
+                av_frame_free(&avf);
+                return;
+            }
+            dec->sws_src_w = w;
+            dec->sws_src_h = h;
+            dec->sws_src_fmt = src_pix_fmt;
+            dec->sws_dst_w = out_w;
+            dec->sws_dst_h = out_h;
+            std::ostringstream oss;
+            oss << "decode_ffmpeg: stream " << hdr->stream_id << " swscale " << w << "x" << h << " "
+                << av_get_pix_fmt_name(src_pix_fmt) << " -> " << out_w << "x" << out_h << " "
+                << av_get_pix_fmt_name(ctx->out_pix_fmt);
+            log(ctx->host, ctx->host_ctx, 4, oss.str());
+        }
         // Calculate output buffer size
-        int out_size = av_image_get_buffer_size(ctx->out_pix_fmt, ctx->out_width, ctx->out_height, 1);
+        int out_size = av_image_get_buffer_size(ctx->out_pix_fmt, out_w, out_h, 1);
         if (out_size < 0) {
             log(ctx->host, ctx->host_ctx, 3, "decode_ffmpeg: failed to calculate output buffer size");
             av_frame_free(&avf);
@@ -526,20 +557,20 @@ static void process_on_frame(zm_plugin_t* plugin, const void* buf, size_t size) 
         
         ctx->frame_buf.resize(out_size);
         
-        if (needs_conversion && ctx->sws_ctx) {
+        if (needs_conversion && dec->sws_ctx) {
             // Use swscale for format conversion/scaling
             uint8_t* dst_data[4];
             int dst_linesize[4];
             
             ret = av_image_fill_arrays(dst_data, dst_linesize, ctx->frame_buf.data(), 
-                                     ctx->out_pix_fmt, ctx->out_width, ctx->out_height, 1);
+                                     ctx->out_pix_fmt, out_w, out_h, 1);
             if (ret < 0) {
                 log(ctx->host, ctx->host_ctx, 3, "decode_ffmpeg: failed to setup output arrays");
                 av_frame_free(&avf);
                 return;
             }
             
-            ret = sws_scale(ctx->sws_ctx, avf->data, avf->linesize, 0, h, dst_data, dst_linesize);
+            ret = sws_scale(dec->sws_ctx, avf->data, avf->linesize, 0, h, dst_data, dst_linesize);
             if (ret < 0) {
                 log(ctx->host, ctx->host_ctx, 3, "decode_ffmpeg: swscale failed");
                 av_frame_free(&avf);
@@ -549,7 +580,7 @@ static void process_on_frame(zm_plugin_t* plugin, const void* buf, size_t size) 
             // Direct copy when no conversion needed
             av_image_copy_to_buffer(ctx->frame_buf.data(), out_size, 
                                   (const uint8_t**)avf->data, avf->linesize,
-                                  ctx->out_pix_fmt, ctx->out_width, ctx->out_height, 1);
+                                  ctx->out_pix_fmt, out_w, out_h, 1);
         }
         
         // Allocate output buffer with header
@@ -577,10 +608,10 @@ static void process_on_frame(zm_plugin_t* plugin, const void* buf, size_t size) 
         }
         
         // Log successful frame processing occasionally
-        if (ctx->frames_decoded % 100 == 0) {
+        if (dec->frames_decoded % 100 == 0) {
             std::ostringstream oss;
-            oss << "decode_ffmpeg: processed " << ctx->frames_decoded << " frames, " 
-                << ctx->decode_errors << " errors, output=" << ctx->frame_buf.size() << " bytes";
+            oss << "decode_ffmpeg: stream " << hdr->stream_id << " processed " << dec->frames_decoded << " frames, " 
+                << dec->decode_errors << " errors, output=" << ctx->frame_buf.size() << " bytes";
             log(ctx->host, ctx->host_ctx, 4, oss.str());
         }
     }
