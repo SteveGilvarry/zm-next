@@ -10,6 +10,7 @@
 //         motion{downsample, pixel_threshold, min_cells, luma_jump, max_regions}
 //         (gate tunables, see zm::hw::MotionParams; omitted = backend default),
 //         zones([{name, type, points, units, min_pixel_threshold}], see zone_filter.hpp),
+//         class_names([labels by class id], default COCO-80),
 //         class_filter([ids]), stream_filter([ids]), hw("auto"),
 //         decode_path("plugins/decode_ffmpeg/decode_ffmpeg.so"), codec(optional).
 
@@ -49,6 +50,7 @@ struct Ctx {
     bool roiMotion = false;
     int gpuId = 0;
     std::vector<int> classes, streamFilter;
+    std::vector<std::string> classNames;   // labels by class id; empty = COCO-80
     zm::zones::ZoneSet zones;   // empty = the whole frame counts
     // Gate accounting, logged every kStatsEvery frames and on stop: how many
     // decoded surfaces arrived, how many the motion gate dropped, how many
@@ -58,6 +60,14 @@ struct Ctx {
     uint64_t framesIn = 0, framesGated = 0, infers = 0, dets = 0, zoneGated = 0, zoneDets = 0;
 };
 constexpr uint64_t kStatsEvery = 250;
+
+// The label for a class id: the configured names when there are any, COCO-80
+// otherwise, and "object" for an id past the end of the list.
+const char* className(const Ctx* c, int id) {
+    if (!c->classNames.empty())
+        return (id >= 0 && id < static_cast<int>(c->classNames.size())) ? c->classNames[id].c_str() : "object";
+    return (id >= 0 && id < 80) ? kCoco[id] : "object";
+}
 
 void logStats(Ctx* c, const char* when) {
     ZM_LOG_INFO("decode_detect stats (%s): frames=%llu gated=%llu infers=%llu detections=%llu "
@@ -72,13 +82,12 @@ bool streamAllowed(Ctx* c, uint32_t sid) {
     for (int v : c->streamFilter) if (static_cast<uint32_t>(v) == sid) return true;
     return false;
 }
-const char* className(int id) { return (id >= 0 && id < 80) ? kCoco[id] : "object"; }
 
 void publish(Ctx* c, const zm_frame_hdr_t* hdr, const std::vector<zm::hw::Detection>& dets) {
     if (dets.empty() || !c->host || !c->host->publish_evt) return;
     json arr = json::array();
     for (const auto& d : dets) {
-        json o = {{"label", className(d.class_id)}, {"confidence", d.confidence},
+        json o = {{"label", className(c, d.class_id)}, {"confidence", d.confidence},
                   {"bbox", {d.x, d.y, d.w, d.h}}, {"class_id", d.class_id}};
         if (!c->zones.empty()) o["zones"] = c->zones.names({d.x, d.y, d.w, d.h});
         arr.push_back(std::move(o));
@@ -177,6 +186,8 @@ int start(zm_plugin_t* plugin, zm_host_api_t* host, void* host_ctx, const char* 
             if (mp.pixel_threshold == 0) mp.pixel_threshold = c->zones.min_pixel_threshold();
             ZM_LOG_INFO("decode_detect: %zu zone(s) loaded", n);
         }
+        if (j.contains("class_names") && j["class_names"].is_array())
+            for (const auto& n : j["class_names"]) c->classNames.push_back(n.is_string() ? n.get<std::string>() : "object");
         if (j.contains("class_filter") && j["class_filter"].is_array()) c->classes = j["class_filter"].get<std::vector<int>>();
         if (j.contains("stream_filter") && j["stream_filter"].is_array()) c->streamFilter = j["stream_filter"].get<std::vector<int>>();
         hw = j.value("hw", hw); decPath = j.value("decode_path", decPath); codec = j.value("codec", std::string());
