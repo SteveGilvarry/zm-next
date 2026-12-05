@@ -29,6 +29,11 @@
       "default": false,
       "description": "Run the motion gate and infer only on frames or regions that moved."
     },
+    "motion_events": {
+      "type": "boolean",
+      "default": false,
+      "description": "With roi_motion, publish a motion event (regions and zone names) for each frame the gate fires on, so motion alone raises the alarm and triggers recording like a ZoneMinder Modect monitor."
+    },
     "motion": {
       "type": "object",
       "additionalProperties": false,
@@ -193,6 +198,7 @@
     "hwaccel",
     "output_format",
     "pts_usec",
+    "regions",
     "scale",
     "stream_id"
   ]
