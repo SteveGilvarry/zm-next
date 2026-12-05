@@ -48,6 +48,7 @@ struct Ctx {
     std::unique_ptr<zm::hw::HwBackend> be;
     std::string model; int net = 640; float conf = 0.25f;
     bool roiMotion = false;
+    bool motionEvents = false;   // publish a "motion" event for each frame the gate fires on
     int gpuId = 0;
     std::vector<int> classes, streamFilter;
     std::vector<std::string> classNames;   // labels by class id; empty = COCO-80
@@ -98,6 +99,25 @@ void publish(Ctx* c, const zm_frame_hdr_t* hdr, const std::vector<zm::hw::Detect
     c->host->publish_evt(c->hostCtx, ev.dump().c_str());
 }
 
+// The gate fired on this frame: say where, so motion alone can raise the alarm
+// and start a recording, as a ZoneMinder Modect monitor does.
+void publishMotion(Ctx* c, const zm_frame_hdr_t* hdr, const std::vector<zm::hw::Region>& regions) {
+    if (!c->host || !c->host->publish_evt) return;
+    json boxes = json::array();
+    std::vector<std::string> zoneNames;
+    for (const auto& r : regions) {
+        boxes.push_back({r.x, r.y, r.w, r.h});
+        if (!c->zones.empty())
+            for (auto& n : c->zones.names({static_cast<float>(r.x), static_cast<float>(r.y),
+                                           static_cast<float>(r.w), static_cast<float>(r.h)}))
+                if (std::find(zoneNames.begin(), zoneNames.end(), n) == zoneNames.end()) zoneNames.push_back(std::move(n));
+    }
+    json ev = {{"type", "motion"}, {"stream_id", hdr->stream_id}, {"pts_usec", hdr->pts_usec},
+               {"regions", std::move(boxes)}};
+    if (!c->zones.empty()) ev["zones"] = zoneNames;
+    c->host->publish_evt(c->hostCtx, ev.dump().c_str());
+}
+
 // Called by the internal decoder for each decoded surface — SYNCHRONOUS, same
 // thread as on_frame(), so the GPU surface is valid for the whole detect.
 void on_decoded(void* vc, const void* buf, size_t size) {
@@ -122,6 +142,7 @@ void on_decoded(void* vc, const void* buf, size_t size) {
             regions = c->zones.filter_motion(regions);
             if (regions.empty()) c->zoneGated++;
         }
+        if (c->motionEvents && !regions.empty()) publishMotion(c, hdr, regions);
         for (const auto& r : regions) {
             auto t = be.preprocess(s, r);
             auto d = be.infer(t, c->conf, c->classes);
@@ -169,6 +190,7 @@ int start(zm_plugin_t* plugin, zm_host_api_t* host, void* host_ctx, const char* 
         c->net = j.value("input_size", 640);
         c->conf = j.value("conf_threshold", 0.25f);
         c->roiMotion = j.value("roi_motion", false);
+        c->motionEvents = j.value("motion_events", false);
         if (j.contains("motion") && j["motion"].is_object()) {
             const auto& m = j["motion"];
             mp.downsample      = m.value("downsample", 0);
