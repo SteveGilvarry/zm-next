@@ -168,7 +168,9 @@ target_compile_features(wl_dump PRIVATE cxx_std_20)
 # gracefully if ffmpeg is unavailable. Depends on zm-core + wl_dump + plugins.
 add_test(NAME IntegrationSmoke
          COMMAND bash ${CMAKE_SOURCE_DIR}/tests/integration/integration_smoke.sh ${CMAKE_BINARY_DIR})
-set_tests_properties(IntegrationSmoke PROPERTIES TIMEOUT 120)
+# RUN_SERIAL: the script waits fixed times for each worker to produce output, and
+# failed about one run in five when it shared the CPUs with the other suites.
+set_tests_properties(IntegrationSmoke PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
 
 # ========================================
 # BENCHMARKS (optional)

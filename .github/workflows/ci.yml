@@ -1,0 +1,63 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    name: macOS (Debug)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: brew install cmake pkg-config ffmpeg onnxruntime xsimd nlohmann-json boost mosquitto
+      - name: Configure
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Debug
+      - name: Build
+        run: cmake --build build -j"$(sysctl -n hw.ncpu)"
+      - name: Test
+        run: ctest --test-dir build --output-on-failure -j4
+
+  linux:
+    # Debian 13 because its FFmpeg is 7.1; Ubuntu 24.04 ships 6.1, below the
+    # libavformat>=61 the build requires. Release build, since -Werror with
+    # optimisation catches glibc warn_unused_result errors a Debug build hides.
+    name: Linux CPU (Release)
+    runs-on: ubuntu-24.04
+    container: debian:trixie
+    env:
+      ORT_VERSION: 1.20.1
+    steps:
+      - name: Install dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config git ca-certificates curl python3 ffmpeg \
+            libavformat-dev libavcodec-dev libavutil-dev libavfilter-dev \
+            libswscale-dev libswresample-dev \
+            libxsimd-dev nlohmann-json3-dev libboost-dev libmosquitto-dev \
+            libcurl4-openssl-dev
+      - uses: actions/checkout@v4
+      - name: Fetch ONNX Runtime
+        run: |
+          curl -fsSL -o /tmp/ort.tgz \
+            "https://github.com/microsoft/onnxruntime/releases/download/v${ORT_VERSION}/onnxruntime-linux-x64-${ORT_VERSION}.tgz"
+          mkdir -p /opt/onnxruntime
+          tar -xzf /tmp/ort.tgz -C /opt/onnxruntime --strip-components=1
+      - name: Configure
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DONNXRUNTIME_ROOT=/opt/onnxruntime
+      - name: Build
+        run: cmake --build build -j"$(nproc)"
+      - name: Test
+        env:
+          LD_LIBRARY_PATH: /opt/onnxruntime/lib
+        run: ctest --test-dir build --output-on-failure -j4
