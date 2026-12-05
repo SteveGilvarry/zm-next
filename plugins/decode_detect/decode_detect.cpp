@@ -84,7 +84,9 @@ bool streamAllowed(Ctx* c, uint32_t sid) {
     return false;
 }
 
-void publish(Ctx* c, const zm_frame_hdr_t* hdr, const std::vector<zm::hw::Detection>& dets) {
+// Boxes and regions are in the decoded surface's pixels (`w`x`h`), published as
+// frame_w/frame_h so a consumer can scale them onto another stream.
+void publish(Ctx* c, const zm_frame_hdr_t* hdr, const std::vector<zm::hw::Detection>& dets, int w, int h) {
     if (dets.empty() || !c->host || !c->host->publish_evt) return;
     json arr = json::array();
     for (const auto& d : dets) {
@@ -95,13 +97,14 @@ void publish(Ctx* c, const zm_frame_hdr_t* hdr, const std::vector<zm::hw::Detect
     }
     json ev;
     ev["type"] = "detection"; ev["stream_id"] = hdr->stream_id; ev["pts_usec"] = hdr->pts_usec;
+    ev["frame_w"] = w; ev["frame_h"] = h;
     ev["detections"] = std::move(arr);
     c->host->publish_evt(c->hostCtx, ev.dump().c_str());
 }
 
 // The gate fired on this frame: say where, so motion alone can raise the alarm
 // and start a recording, as a ZoneMinder Modect monitor does.
-void publishMotion(Ctx* c, const zm_frame_hdr_t* hdr, const std::vector<zm::hw::Region>& regions) {
+void publishMotion(Ctx* c, const zm_frame_hdr_t* hdr, const std::vector<zm::hw::Region>& regions, int w, int h) {
     if (!c->host || !c->host->publish_evt) return;
     json boxes = json::array();
     std::vector<std::string> zoneNames;
@@ -113,7 +116,7 @@ void publishMotion(Ctx* c, const zm_frame_hdr_t* hdr, const std::vector<zm::hw::
                 if (std::find(zoneNames.begin(), zoneNames.end(), n) == zoneNames.end()) zoneNames.push_back(std::move(n));
     }
     json ev = {{"type", "motion"}, {"stream_id", hdr->stream_id}, {"pts_usec", hdr->pts_usec},
-               {"regions", std::move(boxes)}};
+               {"regions", std::move(boxes)}, {"frame_w", w}, {"frame_h", h}};
     if (!c->zones.empty()) ev["zones"] = zoneNames;
     c->host->publish_evt(c->hostCtx, ev.dump().c_str());
 }
@@ -131,6 +134,7 @@ void on_decoded(void* vc, const void* buf, size_t size) {
     auto& be = *c->be;
     zm::hw::Surface s = be.acquire(g->av_frame);
     if (!s.owner) return;
+    const int sw = s.width, sh = s.height;  // the surface is released before publish
     std::vector<zm::hw::Detection> dets;
     c->framesIn++;
     const bool zoned = !c->zones.empty();
@@ -142,7 +146,7 @@ void on_decoded(void* vc, const void* buf, size_t size) {
             regions = c->zones.filter_motion(regions);
             if (regions.empty()) c->zoneGated++;
         }
-        if (c->motionEvents && !regions.empty()) publishMotion(c, hdr, regions);
+        if (c->motionEvents && !regions.empty()) publishMotion(c, hdr, regions, sw, sh);
         for (const auto& r : regions) {
             auto t = be.preprocess(s, r);
             auto d = be.infer(t, c->conf, c->classes);
@@ -165,7 +169,7 @@ void on_decoded(void* vc, const void* buf, size_t size) {
     }
     c->dets += dets.size();
     if (c->framesIn % kStatsEvery == 0) logStats(c, "periodic");
-    publish(c, hdr, dets);
+    publish(c, hdr, dets, sw, sh);
 }
 
 // Host-API forwarders for the internal decode instance (host_ctx = Ctx*): pass

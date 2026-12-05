@@ -261,9 +261,11 @@ void emitLineCross(AnalyticsState* state, const Rule& r, int streamId,
     state->host->publish_evt(state->hostCtx, out.dump().c_str());
 }
 
+// `src` is the pose event; its frame_w/frame_h say what frame the bbox is in, so
+// a consumer can scale it onto another stream.
 void emitFall(AnalyticsState* state, const Rule& r, int streamId, int personId,
               uint64_t pts, const zm::analytics::fall::Fire& f,
-              const zm::analytics::fall::Pose& p, float tiltDeg) {
+              const zm::analytics::fall::Pose& p, float tiltDeg, const json& src) {
     if (!state->host || !state->host->publish_evt) return;
     json out;
     out["type"] = "analytics";
@@ -277,6 +279,8 @@ void emitFall(AnalyticsState* state, const Rule& r, int streamId, int personId,
     out["drift"] = f.drift;
     out["tilt_deg"] = tiltDeg;
     out["bbox"] = {p.x, p.y, p.w, p.h};
+    for (const char* k : {"frame_w", "frame_h"})
+        if (src.contains(k)) out[k] = src[k];
     state->host->publish_evt(state->hostCtx, out.dump().c_str());
 }
 
@@ -335,7 +339,7 @@ void handlePose(AnalyticsState* state, const json& j) {
             const auto fire = zm::analytics::fall::step(person, poses[i], pts, r.fall);
             if (fire.fire) {
                 const float tilt = zm::analytics::fall::posture(poses[i], r.fall).tilt_deg;
-                emitFall(state, r, streamId, person.id, pts, fire, poses[i], tilt);
+                emitFall(state, r, streamId, person.id, pts, fire, poses[i], tilt, j);
             }
         }
     }

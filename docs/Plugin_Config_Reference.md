@@ -62,6 +62,13 @@ optional with the defaults shown. Common keys:
   main. To analyse both streams, add a second decode node with its own children.
 - `frame_width` / `frame_height`: required by plugins that read decoded pixels
   (the frame header has no dimensions), set to the decoder's output size.
+- **Box coordinates.** Every event with boxes (`detection`, `tracked_detection`,
+  `pose`, `segmentation`, `lpr`, `face`, `alert`, a fall `analytics` event, and
+  decode_detect's `motion` regions) carries `frame_w`/`frame_h`: the size of the
+  frame its `bbox`, keypoints and polygons are in. Detection usually runs on
+  the sub stream, so scale by `video_w / frame_w` and `video_h / frame_h` to
+  draw over the main stream. Zones given in pixels (not `percent`) are in the
+  analysed frame's pixels too.
 - `ep`: ONNX execution provider — `"cpu"` (default), `"coreml"`, `"cuda"` (a
   `-DZM_WITH_CUDA` build) or `"dml"` / `"directml"` (Windows, a `-DZM_WITH_DIRECTML`
   build; runs on any DX12 GPU).

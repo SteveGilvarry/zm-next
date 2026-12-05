@@ -63,12 +63,16 @@ bool allowedStream(const State* s, int sid) {
     return false;
 }
 
+// `src` is the tracked_detection the box came from; its frame_w/frame_h say what
+// frame the bbox is in, so a consumer can scale it onto another stream.
 void emitAlert(State* s, int sid, uint64_t pts, int tid, const std::string& label,
-               const json& bbox, double conf, const char* reason) {
+               const json& bbox, double conf, const char* reason, const json& src) {
     if (!s->host || !s->host->publish_evt) return;
     json a;
     a["type"] = "alert"; a["stream_id"] = sid; a["pts_usec"] = pts;
     a["track_id"] = tid; a["label"] = label; a["bbox"] = bbox;
+    for (const char* k : {"frame_w", "frame_h"})
+        if (src.contains(k)) a[k] = src[k];
     a["confidence"] = conf; a["reason"] = reason;
     s->host->publish_evt(s->hostCtx, a.dump().c_str());
 }
@@ -117,7 +121,7 @@ void handleEvent(State* s, const std::string& msg) {
             const bool cooled = (t.last_alert_pts == 0) || (s->cooldownUsec == 0) ||
                                 (pts - t.last_alert_pts >= s->cooldownUsec);
             if (std::string(reason) == "new" || cooled) {        // "new" always fires
-                emitAlert(s, sid, pts, tid, label, d["bbox"], conf, reason);
+                emitAlert(s, sid, pts, tid, label, d["bbox"], conf, reason, j);
                 t.last_alert_pts = pts;
             }
         }

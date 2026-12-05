@@ -202,6 +202,10 @@ static void publishPersons(DetectPoseCtx* ctx, const zm_frame_hdr_t* hdr,
     evt["type"] = "pose";
     evt["stream_id"] = hdr->stream_id;
     evt["pts_usec"] = hdr->pts_usec;
+    // The frame the boxes and keypoints are in, so a consumer can scale them
+    // onto another stream (the main stream when pose ran on the sub stream).
+    evt["frame_w"] = ctx->frameWidth;
+    evt["frame_h"] = ctx->frameHeight;
     evt["persons"] = std::move(arr);
     if (ctx->host && ctx->host->publish_evt)
         ctx->host->publish_evt(ctx->hostCtx, evt.dump().c_str());

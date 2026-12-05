@@ -144,6 +144,9 @@ void handleEvent(TrackerState* state, const std::string& msg) {
     out["type"] = "tracked_detection";
     out["stream_id"] = streamId;
     if (j.contains("pts_usec")) out["pts_usec"] = j["pts_usec"];
+    // The frame the boxes are in, from the detector, so consumers can scale them.
+    for (const char* k : {"frame_w", "frame_h"})
+        if (j.contains(k)) out[k] = j[k];
     json outDets = json::array();
     // Map track_id back onto valid dets; pass through any unparsed entries with id 0.
     std::vector<int> idForJson(detsJson.size(), 0);

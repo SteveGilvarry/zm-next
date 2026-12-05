@@ -380,6 +380,9 @@ static void recognize_face_on_frame(zm_plugin_t* plugin, const void* buf, size_t
             evt["type"] = "face";
             evt["stream_id"] = hdr->stream_id;
             evt["pts_usec"] = hdr->pts_usec;
+            // The frame the boxes are in, so a consumer can scale them onto another stream.
+            evt["frame_w"] = w;
+            evt["frame_h"] = h;
             evt["faces"] = std::move(facesJson);
             if (ctx->host && ctx->host->publish_evt)
                 ctx->host->publish_evt(ctx->hostCtx, evt.dump().c_str());

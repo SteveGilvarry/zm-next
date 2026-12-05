@@ -336,6 +336,9 @@ static void lpr_on_frame(zm_plugin_t* plugin, const void* buf, size_t size) {
             evt["type"] = "lpr";
             evt["stream_id"] = hdr->stream_id;
             evt["pts_usec"] = hdr->pts_usec;
+            // The frame the boxes are in, so a consumer can scale them onto another stream.
+            evt["frame_w"] = w;
+            evt["frame_h"] = h;
             evt["plates"] = std::move(plates);
             if (ctx->host && ctx->host->publish_evt)
                 ctx->host->publish_evt(ctx->hostCtx, evt.dump().c_str());
