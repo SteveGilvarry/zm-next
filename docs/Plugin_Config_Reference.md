@@ -83,8 +83,27 @@ optional with the defaults shown. Common keys:
   `luma_jump` (suppress whole-scene exposure jumps above this, off; Metal),
   `max_regions` (CUDA multi-region path, 8). `class_filter` ([ids]),
   `stream_filter`, `codec` (override), `decode_path` (inner decode_ffmpeg
-  library). Logs `decode_detect stats` (frames/gated/infers/detections) every 250
-  frames and on stop.
+  library; defaults to the one in the plugins folder beside `zm-core`). Logs
+  `decode_detect stats` (frames/gated/infers/detections/zone_gated/zone_dropped)
+  every 250 frames and on stop.
+  `zones` (array, default none): ZoneMinder zones, each `{name, type, points,
+  units, min_pixel_threshold}`. `points` is `[[x, y], ...]` in source pixels, or
+  in 0-100 percent of the frame with `units: "percent"` (ZoneMinder 1.37 and
+  later store zones that way). How each ZoneMinder type maps:
+
+  | Zone type | Effect on motion regions and detections |
+  |---|---|
+  | Active, Inclusive, Exclusive | Only what overlaps one of these counts. With none configured the whole frame counts. |
+  | Inactive | Anything centred inside is dropped, whatever else it overlaps. |
+  | Preclusive | Motion touching one suppresses the whole frame. |
+  | Privacy | Ignored here; `privacy_mask` handles it. |
+
+  Each reported detection carries a `zones` list naming the counting zones it
+  overlaps. The lowest `min_pixel_threshold` among the counting zones becomes
+  the gate's `pixel_threshold` unless `motion.pixel_threshold` is set. Not
+  mapped: Exclusive is treated as Active, and the per-zone alarm pixel, filter
+  and blob limits have no equivalent, because the gate works on a cell grid
+  and not per-pixel blobs.
 - **encode_ffmpeg** — `codec` (output: "h264" | "hevc"/"h265", default "h264"),
   `hwaccel` ("none" | "nvenc" | "videotoolbox" | "vaapi" | "qsv" | "amf") which
   resolves to the encoder (e.g. h265+nvenc → `hevc_nvenc`); `encoder` (explicit
