@@ -111,6 +111,32 @@ endif()
 include(CTest)
 enable_testing()
 
+# Each ORT plugin caches find_path/find_library results (ORT_INCLUDE, ORT_LIB,
+# DD_ORT_LIB, ...). Re-pointing an existing build at another ONNXRUNTIME_ROOT
+# would otherwise keep the old headers and import library while the new DLLs
+# get deployed, and the plugin then fails to load (Windows error 182, a missing
+# ordinal). Drop any cached ORT path that isn't under the current root.
+if(ONNXRUNTIME_ROOT)
+    file(TO_CMAKE_PATH "${ONNXRUNTIME_ROOT}" _zm_ort_root)
+    get_cmake_property(_zm_cache CACHE_VARIABLES)
+    foreach(_v ${_zm_cache})
+        if(NOT _v MATCHES "(^|_)ORT_(INCLUDE|LIB)$" OR NOT ${_v})
+            continue()
+        endif()
+        file(TO_CMAKE_PATH "${${_v}}" _zm_path)
+        set(_zm_root "${_zm_ort_root}/")
+        if(WIN32)   # drive letters and folder names compare case-insensitively
+            string(TOLOWER "${_zm_path}" _zm_path)
+            string(TOLOWER "${_zm_root}" _zm_root)
+        endif()
+        string(FIND "${_zm_path}" "${_zm_root}" _at)
+        if(NOT _at EQUAL 0)
+            message(STATUS "${_v} (${${_v}}) is outside ONNXRUNTIME_ROOT; re-finding it")
+            unset(${_v} CACHE)
+        endif()
+    endforeach()
+endif()
+
 # Core library (includes the canonical stream socket protocol + WorkerLink)
 add_subdirectory(core)
 

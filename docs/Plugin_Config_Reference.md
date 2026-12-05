@@ -70,8 +70,15 @@ optional with the defaults shown. Common keys:
   draw over the main stream. Zones given in pixels (not `percent`) are in the
   analysed frame's pixels too.
 - `ep`: ONNX execution provider — `"cpu"` (default), `"coreml"`, `"cuda"` (a
-  `-DZM_WITH_CUDA` build) or `"dml"` / `"directml"` (Windows, a `-DZM_WITH_DIRECTML`
-  build; runs on any DX12 GPU).
+  `-DZM_WITH_CUDA` build), `"dml"` / `"directml"` (Windows, a `-DZM_WITH_DIRECTML`
+  build; runs on any DX12 GPU) or `"openvino"` (detect_onnx; Intel GPU, NPU or CPU,
+  chosen by `openvino_device`, default `"GPU"`). On Windows, build against an
+  ONNXRUNTIME_ROOT from `packaging/windows/fetch-onnxruntime.ps1 -DirectML -OpenVINO`
+  to get both `dml` and `openvino` in one build. Measured on an Arc 140T / Core
+  Ultra 7 255H running yolo26n on a 640x360 camera at 18 fps, zm-core's CPU use
+  was: `dml` 19%, `openvino` GPU 38%, `openvino` NPU 24%, `cpu` 84% (and it
+  couldn't keep up). `openvino` CPU keeps up but uses about 3.7 cores. Prefer `dml`
+  on the GPU, and the NPU when the GPU is busy with other work.
 
 ## Inputs
 - **capture_rtsp_multi** — `streams` (or single `url`); per stream `url`,

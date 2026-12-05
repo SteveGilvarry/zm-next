@@ -6,8 +6,11 @@ project(plugins)
 # worker reads the manifest and schemas at runtime for its hello and the
 # describe_plugins command (docs/Worker_Control_Protocol.md), so only plugins
 # built here are ever advertised, never stale libraries left in the build tree.
-# zm_deploy_onnxruntime(<target> [DIRECTML]): on Windows, copy ONNX Runtime's
-# DLLs (and DirectML.dll, which ORT delay-loads) next to a plugin that links ORT.
+# zm_deploy_onnxruntime(<target> [DIRECTML] [OPENVINO]): on Windows, copy ONNX
+# Runtime's DLLs (and DirectML.dll, which ORT delay-loads) next to a plugin that
+# links ORT. OPENVINO also copies the OpenVINO EP and runtime when ONNXRUNTIME_ROOT
+# has them (packaging/windows/fetch-onnxruntime.ps1 -OpenVINO); ORT loads the EP
+# from the plugin's folder when ep "openvino" is asked for.
 # zm_dlopen resolves a plugin's dependencies from its own folder; vcpkg only
 # deploys DLLs it installed, and ORT comes from ONNXRUNTIME_ROOT. Without the copy
 # Windows loads the inbox System32 onnxruntime.dll, an older ORT without this
@@ -16,7 +19,7 @@ function(zm_deploy_onnxruntime target)
     if(NOT WIN32)
         return()
     endif()
-    cmake_parse_arguments(ARG "DIRECTML" "" "" ${ARGN})
+    cmake_parse_arguments(ARG "DIRECTML;OPENVINO" "" "" ${ARGN})
     set(_dlls onnxruntime.dll onnxruntime_providers_shared.dll)
     if(ARG_DIRECTML)
         list(APPEND _dlls DirectML.dll)
@@ -36,6 +39,17 @@ function(zm_deploy_onnxruntime target)
                             "Windows will load whatever ${_dll} it finds")
         endif()
     endforeach()
+    if(ARG_OPENVINO)
+        file(GLOB _ov LIST_DIRECTORIES false
+             "${ONNXRUNTIME_ROOT}/lib/onnxruntime_providers_openvino.dll"
+             "${ONNXRUNTIME_ROOT}/lib/openvino*.dll" "${ONNXRUNTIME_ROOT}/lib/tbb*.dll")
+        list(FILTER _ov EXCLUDE REGEX "_debug\\.dll$")
+        if(_ov)
+            add_custom_command(TARGET ${target} POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_ov} "$<TARGET_FILE_DIR:${target}>")
+            message(STATUS "${target}: OpenVINO EP deployed from ${ONNXRUNTIME_ROOT}/lib")
+        endif()
+    endif()
 endfunction()
 
 set(ZM_PLUGIN_KINDS "")

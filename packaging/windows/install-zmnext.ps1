@@ -9,7 +9,7 @@ everything zm-core needs, so nothing depends on the build tree, PATH or System32
   <Dest>\zm-core.exe, wl_dump.exe   + the DLLs they import and the VC++ runtime
   <Dest>\plugins\manifest.json
   <Dest>\plugins\<kind>\<kind>.dll  + <kind>.schema.json + that plugin's own DLLs
-                                      (FFmpeg, onnxruntime, DirectML 1.15.2, ...)
+                                      (FFmpeg, onnxruntime, DirectML, OpenVINO, ...)
   <Dest>\models\                    the -Model file, if given
 
 zm-core finds plugins next to its exe, and each plugin loads its DLLs from its own
@@ -41,7 +41,12 @@ param(
     [string]$VcpkgRoot = $env:ZM_VCPKG_ROOT,
     [string]$OnnxRuntimeRoot = $env:ONNXRUNTIME_ROOT,
     [switch]$NoDirectML,
-    [switch]$SkipBuild
+    [switch]$SkipBuild,
+    # Execution provider for the smoke test's detect_onnx (needs -Model to mean
+    # anything). Default: dml with -Model unless -NoDirectML, else cpu.
+    [ValidateSet('cpu', 'dml', 'openvino')] [string]$Ep,
+    # Device for -Ep openvino.
+    [ValidateSet('GPU', 'NPU', 'CPU')] [string]$OpenVINODevice = 'GPU'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -221,12 +226,13 @@ Remove-Item $sock -ErrorAction SilentlyContinue
 # capture_file logs the absent clip, detect_onnx without a model passes through.
 $modelPath = 'C:/nonexistent/none.onnx'
 if ($Model) { $modelPath = (Join-Path "$Dest\models" (Split-Path $Model -Leaf)) -replace '\\', '/' }
-$ep = 'cpu'
-if ($Model -and -not $NoDirectML) { $ep = 'dml' }
+$smokeEp = 'cpu'
+if ($Model -and -not $NoDirectML) { $smokeEp = 'dml' }
+if ($Ep) { $smokeEp = $Ep }
 $byKind = @{
     capture_file      = @{ path = 'C:/nonexistent/none.mp4'; loop = $false }
     decode_ffmpeg     = @{ output_format = 'rgb24' }
-    detect_onnx       = @{ ep = $ep; model_path = $modelPath }
+    detect_onnx       = @{ ep = $smokeEp; model_path = $modelPath; openvino_device = $OpenVINODevice }
     motion_pixel_diff = @{}
 }
 $leaves = @()
@@ -269,7 +275,10 @@ $resp = $out | Where-Object { $_ -like 'RESPONSE *' } | Select-Object -First 1
 if (-not $resp -or -not (($resp -replace '^RESPONSE ', '') | ConvertFrom-Json).ok) {
     Fail ("configure failed: $resp`n" + ($coreOut -join "`n"))
 }
-if ($ep -eq 'dml' -and -not ($coreOut -match 'DirectML execution provider enabled')) {
+if ($smokeEp -eq 'openvino' -and -not ($coreOut -match 'OpenVINO execution provider enabled')) {
+    Fail ("OpenVINO did not start:`n" + ($coreOut -join "`n"))
+}
+if ($smokeEp -eq 'dml' -and -not ($coreOut -match 'DirectML execution provider enabled')) {
     Fail ("DirectML did not start:`n" + ($coreOut -join "`n"))
 }
 if ($Model -and ($coreOut -match 'failed to load model')) {
@@ -277,7 +286,8 @@ if ($Model -and ($coreOut -match 'failed to load model')) {
 }
 
 $extra = ''
-if ($ep -eq 'dml') { $extra = ', DirectML up' }
+if ($smokeEp -eq 'dml') { $extra = ', DirectML up' }
+if ($smokeEp -eq 'openvino') { $extra = ", OpenVINO up ($OpenVINODevice)" }
 Step "done: zm-core $($h.zm_next.version) ($($h.zm_next.commit)), control granted, loaded $($tested -join ', ')$extra"
 Write-Host ""
 Write-Host "Start a worker:  & '$Dest\zm-core.exe' --socket '$RunDir\zm<monitor>.sock' --monitor-id <monitor>"

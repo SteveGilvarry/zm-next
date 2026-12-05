@@ -11,7 +11,8 @@ set "VCVARS=%VS%\VC\Auxiliary\Build\vcvars64.bat"
 set "ZM_VCPKG_ROOT=C:\Users\sgilvarry\Code\vcpkg"
 set "SRC=C:\Users\sgilvarry\Code\zm-next"
 set "BUILD=%SRC%\build"
-set "ORT=C:\Users\sgilvarry\Code\ortdml\onnxruntime"
+REM Made by packaging\windows\fetch-onnxruntime.ps1 -DirectML -OpenVINO -Dest (this folder)
+set "ORT=C:\Users\sgilvarry\Code\ortdml\onnxruntime-1.24"
 set "PORTABLE_CMAKE=C:\Users\sgilvarry\Code\cmake-portable\cmake-3.30.5-windows-x86_64\bin"
 
 if not exist "%VCVARS%" (
