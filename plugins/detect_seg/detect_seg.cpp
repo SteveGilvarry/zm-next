@@ -371,6 +371,10 @@ static void detect_seg_on_frame(zm_plugin_t* plugin, const void* buf, size_t siz
         json evt;
         evt["stream_id"] = hdr->stream_id;
         evt["pts_usec"] = hdr->pts_usec;
+        // The frame the boxes and polygons are in, so a consumer can scale them
+        // onto another stream.
+        evt["frame_w"] = w;
+        evt["frame_h"] = h;
         // In "detection" mode emit a tracker-compatible event (type "detection",
         // key "detections") so the tracker attaches track_ids and passes the
         // polygon through to "tracked_detection" (consumed by review_export for

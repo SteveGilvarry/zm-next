@@ -184,6 +184,8 @@
     "requests",
     "errors",
     "version",
-    "gpu"
+    "gpu",
+    "frame_w",
+    "frame_h"
   ]
 }

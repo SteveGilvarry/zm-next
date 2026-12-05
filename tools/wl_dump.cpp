@@ -10,6 +10,7 @@
 #include "zm/net_compat.hpp"   // winsock2 first on Windows; POSIX sockets elsewhere
 #include "zm/stream_socket_protocol.hpp"
 
+#include <cstdlib>
 #include <cstdint>
 #include <cstring>
 #include <ctime>
@@ -133,11 +134,13 @@ int main(int argc, char** argv) {
                     ss::MonitorEvent ev;
                     if (ss::ParseEvent(body, payload_len, ev)) {
                         std::cout << "EVENT code=0x" << std::hex << ev.code << std::dec;
+                        // WL_DUMP_FULL=1 prints whole events (detections, alerts).
+                        static const bool full = std::getenv("WL_DUMP_FULL") != nullptr;
                         if (!ev.json_detail.empty())
-                            std::cout << " detail=" << ev.json_detail.substr(
-                                0, ev.json_detail.find("\"request_id\"") != std::string::npos ? 600 : 160);
+                            std::cout << " detail=" << (full ? ev.json_detail : ev.json_detail.substr(
+                                0, ev.json_detail.find("\"request_id\"") != std::string::npos ? 600 : 160));
                         else if (!ev.message.empty())
-                            std::cout << " msg=" << ev.message.substr(0, 120);
+                            std::cout << " msg=" << (full ? ev.message : ev.message.substr(0, 120));
                         std::cout << "\n";
                     } else {
                         std::cout << "EVENT (unparsable, " << payload_len << " bytes)\n";
