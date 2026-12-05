@@ -366,5 +366,7 @@ adopt the worker hello and typed health codes later; nothing here requires it.
   `privacy_mask.dynamic`).
 - More than one control peer at once (zm-api plus an admin tool): serialise configures, or reject a
   second controller.
-- How the shared inference daemon (`zm-infer`) reports into `worker_degraded`, and whether it gets the
-  same hello/configure session.
+- Whether the shared inference daemon (`zm-infer`) gets the same hello/configure session. *(Its
+  reporting is settled: a worker whose daemon is unreachable publishes `worker_degraded`
+  `{component:"zm-infer", effect:"detections_dropped", degraded:true, reason}` once, and
+  `degraded:false` on recovery.)*
