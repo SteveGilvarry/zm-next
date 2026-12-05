@@ -211,7 +211,7 @@ optional with the defaults shown. Common keys:
 - **store** — unified recorder. `mode` (`continuous` | `event` | `both`, default
   `continuous`), `root`, `monitor_id`, `stream_filter`. Continuous: `max_secs` (300,
   segment rotation). Event/both: `pre_roll_sec` (5), `post_roll_sec` (10),
-  `trigger_types` (["motion","detection","audio_event","tracked_detection"]),
+  `trigger_types` (["motion","detection","audio_event","tracked_detection"]; a forced alarm from the worker's `trigger` command always records),
   `max_buffer_sec` (15). Each clip/segment is a ZM event assigned an id by zm-api
   via the recording_opening → assign_recording → EventClip handshake.
 - **store_snapshot** — `root`, `trigger_types`, `min_interval_ms` (2000),

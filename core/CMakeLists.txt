@@ -68,6 +68,13 @@ target_include_directories(zmcore PUBLIC ${Boost_INCLUDE_DIRS})
 
 enable_testing()
   
+# Unit tests for the alarm state machine (header-only)
+add_executable(test_alarm_state tests/test_alarm_state.cpp)
+target_include_directories(test_alarm_state PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_link_libraries(test_alarm_state PRIVATE GTest::gtest_main)
+target_compile_features(test_alarm_state PRIVATE cxx_std_20)
+add_test(NAME AlarmStateTest COMMAND $<TARGET_FILE:test_alarm_state>)
+
 # Unit tests for EventBus
 add_executable(test_eventbus tests/test_eventbus.cpp)
 target_link_libraries(test_eventbus PRIVATE zmcore GTest::gtest_main Threads::Threads)

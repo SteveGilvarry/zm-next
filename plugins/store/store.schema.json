@@ -52,7 +52,7 @@
         "type": "string"
       },
       "default": [],
-      "description": "Event types that start or extend a clip; empty means motion, detection, audio_event and tracked_detection."
+      "description": "Event types that start or extend a clip; empty means motion, detection, audio_event and tracked_detection. A forced alarm from the worker's trigger command always records."
     },
     "stream_filter": {
       "type": "array",
@@ -65,6 +65,7 @@
     }
   },
   "x-not-config": [
+    "active",
     "cause",
     "channels",
     "clip",

@@ -834,6 +834,45 @@ TEST(WorkerLinkTest, WorkerHelloFirstAndTailoredToPeer) {
     EXPECT_EQ(asObserver["pipeline_hash"], "sha256:ab");
 }
 
+// The alarm state goes out as the canonical state_changed event (ids, name and
+// cause in their own TLVs, as zmc sends them) and is replayed to late clients
+// without hiding the stream health snapshot.
+TEST(WorkerLinkTest, AlarmStateIsCanonicalAndReplayed) {
+    const std::string path = temp_socket_path(970);
+    zm::WorkerLink link(/*monitor_id=*/21, path);
+    ASSERT_TRUE(link.start());
+    link.publishEventJson(R"({"type":"connection_restored","stream_id":0})");
+    link.publishEventJson(R"({"type":"state_changed","state":"ALARM","state_id":3,"prev_state_id":1,)"
+                          R"("cause":"detection","score":87,"forced":false})");
+
+    int client = connect_client(path);
+    ASSERT_GE(client, 0);
+    bool sawAlarm = false, sawHealth = false;
+    for (int i = 0; i < 6 && !(sawAlarm && sawHealth); ++i) {
+        ss::Header h;
+        std::vector<uint8_t> body;
+        ASSERT_TRUE(read_msg(client, h, &body));
+        if (h.type != static_cast<uint8_t>(ss::MessageType::Event)) continue;
+        ss::MonitorEvent ev;
+        ASSERT_TRUE(ss::ParseEvent(body.data(), body.size(), ev));
+        if (ev.code == ss::kEventConnectionRestored) sawHealth = true;
+        if (ev.code == ss::kEventStateChanged) {
+            sawAlarm = true;
+            EXPECT_TRUE(ev.has_state_id);
+            EXPECT_EQ(ev.state_id, 3u);
+            EXPECT_TRUE(ev.has_prev_state_id);
+            EXPECT_EQ(ev.prev_state_id, 1u);
+            EXPECT_EQ(ev.state_name, "ALARM");
+            EXPECT_EQ(ev.message, "detection");
+            EXPECT_NE(ev.json_detail.find("\"score\":87"), std::string::npos);
+        }
+    }
+    EXPECT_TRUE(sawAlarm);
+    EXPECT_TRUE(sawHealth);
+    zm_closefd(client);
+    link.stop();
+}
+
 TEST(WorkerLinkTest, PeriodicStats) {
     const std::string path = temp_socket_path();
     zm::WorkerLink::Config cfg;

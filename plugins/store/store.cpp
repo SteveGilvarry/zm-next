@@ -136,6 +136,7 @@ struct StoreState {
     // Recording state.
     bool recording = false;
     int64_t last_trigger_usec = 0;
+    std::atomic<bool> suppressed{false};  // `trigger off` is in force
     bool warned_no_codec = false;
 
     // Open muxer.
@@ -682,9 +683,21 @@ void event_cb(void* user, const char* json_event) {
         return;
     }
 
+    // The worker's `trigger off` command: ignore triggers until it is lifted. A
+    // clip that is already open runs out its post-roll.
+    if (type == "trigger_suppress") {
+        st->suppressed.store(j.value("active", false));
+        return;
+    }
+
     // Continuous mode ignores triggers; segments are time-driven (handle_frame).
     if (st->mode == Mode::Continuous) return;
-    if (!zm::storeevent::is_trigger(st->trigger_types, type)) return;
+    // A forced alarm ("trigger") always records, whatever trigger_types says.
+    const bool forced = type == "trigger";
+    if (!forced && !zm::storeevent::is_trigger(st->trigger_types, type)) return;
+    if (st->suppressed.load()) return;
+    // The forced alarm names its own cause (ZoneMinder's "Forced Web" and so on).
+    if (forced) type = j.value("cause", std::string("Forced"));
 
     uint32_t sid = j.value("stream_id", 0u);
     if (!stream_allowed(st, sid)) return;

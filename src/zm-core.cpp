@@ -1,6 +1,7 @@
 // zm-core.cpp - Main runner for ZoneMinder-Next plugin pipelines
 #include "zm/PipelineLoader.hpp"
 #include "zm/PluginManager.hpp"
+#include "zm/AlarmState.hpp"
 #include "zm/EventBus.hpp"
 #include "zm/Redactor.hpp"
 #include "zm/WorkerConfig.hpp"
@@ -23,6 +24,9 @@
 #include <atomic>
 #include <csignal>
 #include <vector>
+#include <algorithm>
+#include <functional>
+#include <optional>
 
 using namespace zm;
 using json = nlohmann::json;
@@ -81,7 +85,137 @@ struct Worker {
     worker::SecretPaths secretPaths;     // where references were resolved
     std::string salt;
 
+    // Alarm state. Its own mutex: plugin threads report triggers while a
+    // configure may hold `mu`.
+    std::mutex alarmMu;
+    AlarmState alarm;
+    std::vector<std::string> triggerTypes;   // what counts as a trigger; empty = the store defaults
+    int64_t lastForcedPublishMs = 0;
+
     const json* pipelinePtr() const { return pipeline.is_object() ? &pipeline : nullptr; }
+
+    static int64_t nowMs() {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(
+                   std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
+
+    // The alarm follows what the recorder treats as a trigger, and stays in
+    // Alert for the recorder's post-roll, so the state and the clips agree.
+    void configureAlarm() {
+        AlarmState::Config cfg;
+        std::vector<std::string> types;
+        std::function<void(const json&)> walk = [&](const json& node) {
+            if (!node.is_object()) return;
+            if (node.value("kind", std::string()) == "store") {
+                const json& c = node.contains("cfg") ? node["cfg"] : node.value("config", json::object());
+                if (c.is_object()) {
+                    if (c.contains("post_roll_sec") && c["post_roll_sec"].is_number_integer())
+                        cfg.alert_ms = c["post_roll_sec"].get<int64_t>() * 1000;
+                    if (c.contains("trigger_types") && c["trigger_types"].is_array())
+                        for (const auto& t : c["trigger_types"])
+                            if (t.is_string()) types.push_back(t.get<std::string>());
+                }
+            }
+            if (node.contains("children") && node["children"].is_array())
+                for (const auto& ch : node["children"]) walk(ch);
+        };
+        if (pipelinePtr() && pipeline.contains("plugins") && pipeline["plugins"].is_array())
+            for (const auto& n : pipeline["plugins"]) walk(n);
+        std::lock_guard<std::mutex> lock(alarmMu);
+        alarm.set_config(cfg);
+        triggerTypes = std::move(types);
+    }
+
+    bool isTrigger(const std::string& type) const {
+        if (type.empty()) return false;
+        if (triggerTypes.empty())
+            return type == "motion" || type == "detection" || type == "audio_event" ||
+                   type == "tracked_detection";
+        return std::find(triggerTypes.begin(), triggerTypes.end(), type) != triggerTypes.end();
+    }
+
+    // Publish a transition as the canonical state_changed event. Call with
+    // alarmMu held; the link has its own lock.
+    void publishAlarm(const AlarmState::Transition& t) {
+        if (!link) return;
+        json ev = {{"type", "state_changed"},
+                   {"state", alarm_level_name(t.to)},
+                   {"state_id", static_cast<uint32_t>(t.to)},
+                   {"prev_state_id", static_cast<uint32_t>(t.from)},
+                   {"cause", t.cause}, {"score", t.score}, {"forced", t.forced}};
+        link->publishEventJson(ev.dump());
+    }
+
+    // A plugin event: does it raise the alarm?
+    void onPluginEvent(const json& j) {
+        if (!j.is_object() || !j.contains("type") || !j["type"].is_string()) return;
+        const std::string type = j["type"].get<std::string>();
+        std::lock_guard<std::mutex> lock(alarmMu);
+        if (!isTrigger(type)) return;
+        // Score 0-100 from the best detection confidence, 100 when there is none.
+        int score = 100;
+        if (j.contains("detections") && j["detections"].is_array() && !j["detections"].empty()) {
+            double best = 0;
+            for (const auto& d : j["detections"])
+                if (d.is_object()) best = std::max(best, d.value("confidence", 0.0));
+            score = static_cast<int>(best * 100 + 0.5);
+        }
+        if (auto t = alarm.activity(nowMs(), type, score)) publishAlarm(*t);
+    }
+
+    // Tell the recorder about a forced state. It keeps recording while it sees
+    // "trigger" events, and ignores other triggers while suppressed.
+    void publishForced() {
+        if (alarm.force() == AlarmState::Force::On)
+            EventBus::instance().publish("plugin_event",
+                json({{"type", "trigger"}, {"stream_id", 0}, {"cause", alarm.cause()},
+                      {"score", alarm.score()}}).dump());
+        EventBus::instance().publish("plugin_event",
+            json({{"type", "trigger_suppress"}, {"active", alarm.force() == AlarmState::Force::Off}}).dump());
+    }
+
+    // Timers, and a once-a-second reminder of a forced state so a recorder
+    // started by a later configure learns it too. Called from the main loop.
+    void tickAlarm() {
+        const int64_t now = nowMs();
+        std::lock_guard<std::mutex> lock(alarmMu);
+        if (auto t = alarm.tick(now)) publishAlarm(*t);
+        if (alarm.force() != AlarmState::Force::None && now - lastForcedPublishMs >= 1000) {
+            lastForcedPublishMs = now;
+            publishForced();
+        }
+    }
+
+    // {"cmd":"trigger","action":"on"|"off"|"cancel","cause":"...","score":0-255}
+    WorkerLink::CommandResult trigger(const std::string& args) {
+        WorkerLink::CommandResult r;
+        const json cmd = json::parse(args, nullptr, false);
+        const std::string action = cmd.is_object() ? cmd.value("action", std::string()) : "";
+        if (action != "on" && action != "off" && action != "cancel") {
+            r.message = "bad_request";
+            r.data_json = json({{"error", "action must be on, off or cancel"}}).dump();
+            return r;
+        }
+        std::string cause = "Forced";
+        int score = 255;
+        if (cmd.contains("cause") && cmd["cause"].is_string() && !cmd["cause"].get<std::string>().empty())
+            cause = cmd["cause"].get<std::string>();
+        if (cmd.contains("score") && cmd["score"].is_number_integer())
+            score = std::clamp(cmd["score"].get<int>(), 0, 255);
+        std::lock_guard<std::mutex> lock(alarmMu);
+        std::optional<AlarmState::Transition> t;
+        if (action == "on") t = alarm.force_on(nowMs(), cause, score);
+        else if (action == "off") t = alarm.force_off(cause);
+        else t = alarm.cancel(nowMs());
+        if (t) publishAlarm(*t);
+        lastForcedPublishMs = nowMs();
+        publishForced();
+        r.ok = true;
+        r.message = "triggered";
+        r.data_json = json({{"state", alarm_level_name(alarm.level())},
+                            {"state_id", static_cast<uint32_t>(alarm.level())}}).dump();
+        return r;
+    }
 
     std::string pipelineHash() const {
         return pipelinePtr() ? worker::pipeline_hash(pipeline, *catalog, &secretPaths) : "";
@@ -122,6 +256,7 @@ struct Worker {
             error = "a plugin library failed to load (see the worker log)";
             return false;
         }
+        configureAlarm();
         pm->startAll();
         return true;
     }
@@ -342,6 +477,8 @@ int run(int argc, char** argv) {
                 r.data_json = data.dump();
             } else if (name == "configure") {
                 r = w.configure(args);
+            } else if (name == "trigger") {
+                r = w.trigger(args);
             } else if (name == "describe_plugins") {
                 // {"cmd":"describe_plugins","kinds":["tracker",...]} (omit kinds = all
                 // plugins with a schema) -> data {"<kind>": {"version", "schema"} | null}.
@@ -384,17 +521,22 @@ int run(int argc, char** argv) {
         // the "plugin_event" channel (see PluginManager/CaptureThread host API);
         // WorkerLink maps them onto canonical stream-socket EVENT frames.
         WorkerLink* wl = link.get();
-        EventBus::instance().subscribe("plugin_event", [wl](const std::string& evt) {
+        EventBus::instance().subscribe("plugin_event", [wl, &w](const std::string& evt) {
             // Inbound plugin-targeted commands are re-published on this same bus to
             // reach the plugins (see the command handler above). Don't echo those
             // back out to socket consumers. A plugin may answer a command inline, so
             // this can run inside the command handler; WorkerLink calls handlers
             // without its lock held, so publishing the answer here is safe.
-            if (evt.find("\"cmd\"") != std::string::npos) {
-                auto j = json::parse(evt, nullptr, /*allow_exceptions=*/false);
-                if (j.is_object() && j.contains("cmd")) return;
+            const auto j = json::parse(evt, nullptr, /*allow_exceptions=*/false);
+            if (j.is_object() && j.contains("cmd")) return;
+            // The forced-alarm reminders are between this process and the
+            // recorder; clients see the state_changed event instead.
+            if (j.is_object()) {
+                const std::string type = j.value("type", std::string());
+                if (type == "trigger" || type == "trigger_suppress") return;
             }
             wl->publishEventJson(evt);
+            w.onPluginEvent(j);
         });
 
         if (!link->start()) {
@@ -423,6 +565,7 @@ int run(int argc, char** argv) {
     // Main loop: plugins run in their own threads; wait for a stop command.
     while (!g_shutdown.load()) {
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        w.tickAlarm();
     }
 
     std::cout << "[zm-core] Shutting down..." << std::endl;

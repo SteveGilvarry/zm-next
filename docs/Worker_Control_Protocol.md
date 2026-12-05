@@ -284,6 +284,7 @@ outage and then at most once a minute.
 | `0x0102` | connection_restored | canonical | `stream_id` |
 | `0x0105` | capture_failed | stream dropped after streaming | `stream_id`, `error` |
 | `0x0106` | capture_resumed | canonical | `stream_id` |
+| `0x0201` | state_changed | the alarm state changes (canonical, emitted by zm-next since 2026-12-05) | see "Trigger and alarm state" |
 | **`0x0401`** | worker_state | state changes | `state`, `pipeline_hash`, `reason` |
 | **`0x0402`** | stream_auth_failed | camera answered 401/403 | `stream_id`, `retry_in_sec` |
 | **`0x0403`** | worker_degraded | a dependency is down (e.g. shared inference daemon) and a stage is skipped | `component`, `effect` |
@@ -293,6 +294,47 @@ min, publishing `stream_auth_failed` each time. A successful login, or (once bui
 new secrets, resets it. `max_retry_attempts` counts consecutive failures of both kinds; `-1` retries
 forever. Measured on a mediamtx camera with a wrong password: 2 logins in 126 s (60 s apart), where
 the network backoff would have made one every 1-30 s.
+
+### Trigger and alarm state
+
+*Implemented 2026-12-05* (`core/include/zm/AlarmState.hpp`, wired in `src/zm-core.cpp`).
+
+The worker keeps ZoneMinder's alarm state for its monitor and reports each change as the
+canonical `0x0201` state_changed event, the same one zmc sends:
+
+| TLV | Value |
+|---|---|
+| `0x03` state id, `0x04` previous state id | ZoneMinder's `Monitor::State`: 1 IDLE, 3 ALARM, 4 ALERT (2 PREALARM is not used) |
+| `0x06` state name | `IDLE`, `ALARM`, `ALERT` |
+| `0x02` message | the cause: the trigger's event type (`detection`, `motion`, ...) or the forced cause; empty on a timeout |
+| `0x10` JSON detail | `{type, state, state_id, prev_state_id, cause, score, forced}` |
+
+`score` is 0-100 from the best detection confidence (100 for a trigger with no detections), or
+the forced score. A connecting client gets the latest state_changed after worker_state, in its
+own slot, so it does not hide stream health.
+
+How the state moves:
+
+- A trigger event from a plugin raises ALARM. Triggers are the recorder's: the `store` node's
+  `trigger_types`, or motion, detection, audio_event and tracked_detection when it sets none.
+- 2 s after the last trigger the state drops to ALERT, and after the recorder's `post_roll_sec`
+  (10 s without a `store` node) to IDLE. A trigger during ALERT returns to ALARM.
+
+The `trigger` command forces the state, as zmtrigger and zmu do for zmc. It needs a control peer.
+
+```json
+{"cmd":"trigger","request_id":7,"action":"on","cause":"Forced Web","score":200}
+```
+
+| `action` | Effect |
+|---|---|
+| `on` | ALARM until `off` or `cancel`, whatever the plugins report. `store` records a clip for as long as it lasts, even if `trigger_types` would not match, with `cause` as the event cause. |
+| `off` | IDLE until `on` or `cancel`. `store` ignores triggers; a clip already open runs out its post-roll. |
+| `cancel` | Back to following the plugins. A forced alarm winds down through ALERT. |
+
+`cause` defaults to `Forced` and `score` (0-255) to 255. The response is
+`{"ok":true,"message":"triggered","data":{"state":"ALARM","state_id":3}}`, or `bad_request` for
+any other action. A forced state survives a `configure`; it ends with the process.
 
 ### Worker lifetime
 
