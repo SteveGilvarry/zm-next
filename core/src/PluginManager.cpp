@@ -10,50 +10,7 @@
 #include <cstring>
 #include <string>
 
-// ── Cross-platform dynamic-loader shim ────────────────────────────────────────
-// POSIX uses dlopen/dlsym/dlclose/dlerror (libdl); Windows uses the Win32
-// LoadLibrary/GetProcAddress/FreeLibrary family. The plugin "handle" is a
-// void* on both (HMODULE is a pointer), so PluginManager stores it unchanged.
-#if defined(_WIN32)
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-namespace {
-inline void* zm_dlopen(const char* path) {
-    return reinterpret_cast<void*>(::LoadLibraryA(path));
-}
-inline void* zm_dlsym(void* handle, const char* sym) {
-    return reinterpret_cast<void*>(
-        ::GetProcAddress(reinterpret_cast<HMODULE>(handle), sym));
-}
-inline void zm_dlclose(void* handle) {
-    ::FreeLibrary(reinterpret_cast<HMODULE>(handle));
-}
-inline std::string zm_dlerror() {
-    DWORD e = ::GetLastError();
-    if (!e) return "(no error)";
-    char* msg = nullptr;
-    ::FormatMessageA(FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM |
-                         FORMAT_MESSAGE_IGNORE_INSERTS,
-                     nullptr, e, 0, reinterpret_cast<char*>(&msg), 0, nullptr);
-    std::string s = msg ? msg : "(unknown error)";
-    if (msg) ::LocalFree(msg);
-    return s;
-}
-} // namespace
-#else
-#include <dlfcn.h>
-namespace {
-inline void* zm_dlopen(const char* path) { return ::dlopen(path, RTLD_NOW); }
-inline void* zm_dlsym(void* handle, const char* sym) { return ::dlsym(handle, sym); }
-inline void zm_dlclose(void* handle) { ::dlclose(handle); }
-inline std::string zm_dlerror() { const char* e = ::dlerror(); return e ? e : "(no error)"; }
-} // namespace
-#endif
+#include "zm/dl_compat.hpp"   // zm_dlopen/zm_dlsym/zm_dlclose/zm_dlerror
 
 // Global host API for v1 plugins
 // Route plugin logs to stdout so VS Code Debug Console can capture them

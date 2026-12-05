@@ -8,7 +8,7 @@ setlocal enableextensions
 
 set "VS=C:\Program Files\Microsoft Visual Studio\2022\Professional"
 set "VCVARS=%VS%\VC\Auxiliary\Build\vcvars64.bat"
-set "VCPKG_ROOT=C:\Users\sgilvarry\Code\vcpkg"
+set "ZM_VCPKG_ROOT=C:\Users\sgilvarry\Code\vcpkg"
 set "SRC=C:\Users\sgilvarry\Code\zm-next"
 set "BUILD=%SRC%\build"
 set "ORT=C:\Users\sgilvarry\Code\ortdml\onnxruntime"
@@ -20,6 +20,8 @@ if not exist "%VCVARS%" (
 )
 
 call "%VCVARS%" || (echo [win-build] vcvars64 failed & exit /b 91)
+REM vcvars64 points VCPKG_ROOT at the VS-bundled vcpkg; use ours instead.
+set "VCPKG_ROOT=%ZM_VCPKG_ROOT%"
 
 REM Prefer the VS-bundled CMake/Ninja (installed with the C++ workload); fall back
 REM to the portable CMake. Ninja comes from VS or vcpkg.
@@ -43,9 +45,9 @@ if /i "%ACTION%"=="all"       goto :configure
 echo [win-build] Configuring...
 cmake -S "%SRC%" -B "%BUILD%" -G Ninja ^
   -DCMAKE_BUILD_TYPE=Debug ^
-  -DCMAKE_TOOLCHAIN_FILE=%VCPKG_ROOT%\scripts\buildsystems\vcpkg.cmake ^
+  "-DCMAKE_TOOLCHAIN_FILE=%VCPKG_ROOT%\scripts\buildsystems\vcpkg.cmake" ^
   -DVCPKG_TARGET_TRIPLET=x64-windows ^
-  -DONNXRUNTIME_ROOT=%ORT% ^
+  "-DONNXRUNTIME_ROOT=%ORT%" ^
   -DZM_WITH_DIRECTML=ON ^
   || (echo [win-build] configure FAILED & exit /b 1)
 if /i "%ACTION%"=="configure" goto :eof

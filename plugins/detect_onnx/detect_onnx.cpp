@@ -55,6 +55,11 @@ static const std::array<const char*, 80> kCocoNames = {
     "hair drier", "toothbrush"
 };
 
+// Ort::Session takes const ORTCHAR_T*: char on POSIX, wchar_t on Windows.
+std::basic_string<ORTCHAR_T> ortPath(const std::string& p) {
+    return std::basic_string<ORTCHAR_T>(p.begin(), p.end());
+}
+
 struct DetectOnnxCtx {
     zm_host_api_t* host = nullptr;
     void* hostCtx = nullptr;
@@ -286,16 +291,8 @@ static int detect_onnx_start(zm_plugin_t* plugin, zm_host_api_t* host, void* hos
     // Construct a per-instance session unless the shared engine or zm-infer owns inference.
     if (!ctx->engineReady && !ctx->remote && !ctx->modelPath.empty() && ctx->env) {
         try {
-#ifdef _WIN32
-            // ORT's Session ctor takes const ORTCHAR_T* (== const wchar_t* on
-            // Windows); widen the UTF-8 model path.
-            std::wstring wmodel(ctx->modelPath.begin(), ctx->modelPath.end());
             ctx->session = std::make_unique<Ort::Session>(
-                *ctx->env, wmodel.c_str(), ctx->sessionOptions);
-#else
-            ctx->session = std::make_unique<Ort::Session>(
-                *ctx->env, ctx->modelPath.c_str(), ctx->sessionOptions);
-#endif
+                *ctx->env, ortPath(ctx->modelPath).c_str(), ctx->sessionOptions);
 
             Ort::AllocatorWithDefaultOptions allocator;
             auto inName = ctx->session->GetInputNameAllocated(0, allocator);
@@ -320,7 +317,7 @@ static int detect_onnx_start(zm_plugin_t* plugin, zm_host_api_t* host, void* hos
     if (ctx->reid && !ctx->reidModelPath.empty() && ctx->env) {
         try {
             ctx->reidSession = std::make_unique<Ort::Session>(
-                *ctx->env, ctx->reidModelPath.c_str(), ctx->sessionOptions);
+                *ctx->env, ortPath(ctx->reidModelPath).c_str(), ctx->sessionOptions);
             Ort::AllocatorWithDefaultOptions alloc;
             ctx->reidInputName = ctx->reidSession->GetInputNameAllocated(0, alloc).get();
             ctx->reidOutputName = ctx->reidSession->GetOutputNameAllocated(0, alloc).get();

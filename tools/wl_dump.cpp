@@ -25,7 +25,13 @@ int main(int argc, char** argv) {
     // Line-buffer stdout so each printed frame/event is emitted immediately when
     // piped (not held in a block buffer and flushed in bursts) — keeps a live feed
     // through `wl_dump | grep ...` real-time.
+#ifdef _WIN32
+    // MSVC has no line buffering (_IOLBF means _IOFBF) and rejects size 0 with an
+    // invalid-parameter assert, so go unbuffered.
+    setvbuf(stdout, nullptr, _IONBF, 0);
+#else
     setvbuf(stdout, nullptr, _IOLBF, 0);
+#endif
     if (argc < 2) { std::cerr << "usage: wl_dump <socket> [seconds] [command-json]\n"; return 2; }
     const std::string path = argv[1];
     const int seconds = argc > 2 ? atoi(argv[2]) : 5;

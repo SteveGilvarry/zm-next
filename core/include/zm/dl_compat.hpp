@@ -21,8 +21,15 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <filesystem>
+// LOAD_WITH_ALTERED_SEARCH_PATH resolves the plugin's own DLL dependencies
+// (FFmpeg, onnxruntime, ...) from the plugin's folder, where the build deploys
+// them, instead of the host exe's folder. It only applies to absolute paths.
 inline void* zm_dlopen(const char* path) {
-    return reinterpret_cast<void*>(::LoadLibraryA(path));
+    std::error_code ec;
+    const std::string abs = std::filesystem::absolute(path, ec).string();
+    return reinterpret_cast<void*>(::LoadLibraryExA(
+        ec ? path : abs.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH));
 }
 inline void* zm_dlsym(void* h, const char* sym) {
     return reinterpret_cast<void*>(::GetProcAddress(reinterpret_cast<HMODULE>(h), sym));
