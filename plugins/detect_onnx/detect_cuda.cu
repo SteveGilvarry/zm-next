@@ -206,7 +206,9 @@ __global__ void luma_diff_kernel(const uint8_t* __restrict__ cur,
     if (i < total) {
         const int c = cur[i];
         myval = static_cast<unsigned int>(c);
-        if (abs(c - static_cast<int>(prev[i])) > thr) {
+        const int d = abs(c - static_cast<int>(prev[i]));
+        atomicAdd(&v->hist[d < kMotionHistBins ? d : kMotionHistBins - 1], 1u);
+        if (d > thr) {
             const int x = i % sw, y = i / sw;
             atomicAdd(&v->cnt, 1);
             atomicMin(&v->minx, x); atomicMin(&v->miny, y);

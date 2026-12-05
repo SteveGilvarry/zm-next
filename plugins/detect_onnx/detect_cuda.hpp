@@ -81,7 +81,11 @@ MotionRoi cuda_motion_bbox_cpudiff(uint64_t y_ptr, int y_pitch, int width, int h
 // bbox (in grid cells) + luma sum (for the mean / global-luma-jump check). Only
 // this ~24-byte struct is read back, so neither the frame NOR the grid crosses
 // PCIe — unlike cuda_motion_bbox_cpudiff, which copies the grid back and diffs on the CPU.
-struct MotionVerdict { int cnt; int minx; int miny; int maxx; int maxy; unsigned long long sum; };
+// hist[d] counts the cells whose |cur - prev| is d (the last bin holds d >= 63),
+// whatever the threshold, so the caller can measure the scene's noise.
+constexpr int kMotionHistBins = 64;
+struct MotionVerdict { int cnt; int minx; int miny; int maxx; int maxy; unsigned long long sum;
+                       unsigned int hist[kMotionHistBins]; };
 
 // Diff two device-resident grids (sw*sh cells) on the GPU. d_verdict must be
 // pre-initialized to {0, sw, sh, -1, -1, 0}. Defined in detect_cuda.cu. 0 == ok.
@@ -101,7 +105,7 @@ void gpudiff_state_destroy(GpuDiffState* st);
 // diff and crosses orders of magnitude less PCIe (see bench/bench_motion_diff.cu).
 MotionRoi cuda_motion_bbox_gpudiff(uint64_t y_ptr, int y_pitch, int width, int height,
                                     GpuDiffState* st, int ds, int pix_thr, int min_changed,
-                                    int luma_jump_thresh = 0);
+                                    int luma_jump_thresh = 0, unsigned int* hist_out = nullptr);
 
 // Like cuda_motion_bbox_cpudiff but returns SEPARATE motion regions via connected
 // components on the changed-cell grid (4-connectivity, overlapping boxes merged,

@@ -65,6 +65,15 @@ struct MotionParams {
     int max_regions = 0;      // cap for the multi-region path (CUDA ZM_MOTION_REGIONS=1)
 };
 
+// What the gate measured on the last motion() call. hist[d] counts the grid
+// cells whose luma moved by d since the previous frame (last bin: d >= 63).
+struct MotionStats {
+    static constexpr int kBins = 64;
+    int cells = 0;                 // grid cells compared
+    int changed = 0;               // cells over the threshold in force
+    unsigned int hist[kBins] = {};
+};
+
 class HwBackend {
 public:
     virtual ~HwBackend() = default;
@@ -82,8 +91,8 @@ public:
     // Load the detection model once (net = square input size, e.g. 640).
     virtual bool load_model(const std::string& model_path, int net) = 0;
 
-    // Apply gate tunables. Call before the first motion(); backends that have no
-    // gate ignore it.
+    // Apply gate tunables; backends that have no gate ignore it. May be called
+    // again between motion() calls to retune.
     virtual void set_motion_params(const MotionParams&) {}
 
     // Take ownership of a decoded hw frame so it survives until release() (e.g.
@@ -93,6 +102,10 @@ public:
 
     // Cheap on-device motion vs the previous frame: changed regions in source px.
     virtual std::vector<Region> motion(const Surface& s) = 0;
+
+    // Statistics from the last motion() call, for a caller that tunes the gate.
+    // False when the backend does not measure them.
+    virtual bool motion_stats(MotionStats&) const { return false; }
 
     // Preprocess a (crop of a) surface into a device CHW tensor. crop {0,0,0,0} =
     // whole frame. Consume the tensor (infer) before the next preprocess on this thread.

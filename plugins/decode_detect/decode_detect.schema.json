@@ -68,6 +68,23 @@
           "minimum": 0,
           "default": 0,
           "description": "Maximum motion regions inferred per frame."
+        },
+        "persist_frames": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 1,
+          "description": "Consecutive frames the gate must fire on before it counts. 3 drops the single-frame pulses at H.264 keyframes and is the default when self_tune is on."
+        },
+        "self_tune": {
+          "type": "boolean",
+          "default": false,
+          "description": "Let the detector adjust the gate: min_cells goes up while the gate fires and inference finds nothing that moved, and comes down when a periodic full-frame inference finds something the gate missed."
+        },
+        "probe_interval": {
+          "type": "number",
+          "minimum": 0.5,
+          "default": 5,
+          "description": "With self_tune, seconds between full-frame inferences while the gate is quiet."
         }
       }
     },

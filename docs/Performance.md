@@ -227,6 +227,46 @@ measured back to back on the same evening, so the cameras delivered the same bit
 - zms starts fastest for a lone viewer; HLS needs ~3 s to start a session, then later viewers join
   at once.
 
+### Motion agreement with zmc
+
+*2026-12-06, RTX 5070 Ti, ZoneMinder 1.39.57, four 10-minute 4K H.264 clips of a road-facing camera
+(dawn, midday, dusk, night).* `bench/compare/run_motion_agreement.sh` replays the clips once through
+mediamtx to a zmc monitor (one full-frame Active zone, MinPixelThreshold 25, Blobs) and to `decode_detect`
+workers at the same moment; `agree.py` compares the seconds each side reported motion. A second
+reference comes from a full-frame detection on every frame (`ZM_GATE_DUMP`): the seconds in which an
+object was somewhere it had not been a second earlier ("moving objects"). `gate_sim.py` scores any
+gate setting against both from the dump.
+
+zmc was in alarm for 1,570 of 2,392 seconds and matched the moving-object seconds closely (recall 95
+to 100% per clip; precision 100% except at night, 77%).
+
+| Gate (threshold 25) | Motion seconds | zmc seconds also found | Also in zmc | Same as zmc | Same as moving objects |
+|---|---|---|---|---|---|
+| `min_cells` 324 (default) | 1,927 | 96% | 80% | 72% | 76% |
+| `min_cells` 65 (zmc's MinAlarmPixels, translated) | 2,252 | 100% | 76% | 69% | 68% |
+| default, `persist_frames` 3 | 1,514 | 90% | 91% | 79% | 87% |
+| default, `self_tune` | 1,472 | 89% | 92% | 79% | 87% |
+| `min_cells` 65, `self_tune` (simulated) | 1,536 | 91% | 91% | 79% | 86% |
+
+Percentages allow one second either way, except the two "same" columns, which count exact seconds.
+No setting missed any of zmc's 50 motion episodes or the 57 moving-object episodes (seconds joined
+across gaps of up to 5 s). The `persist_frames` and `self_tune` rows are real workers; the simulator
+predicted 1,512 seconds for the first.
+
+What the numbers say:
+
+- Sensor noise is not what makes the gate over-fire: the 90th percentile cell difference is under
+  1 luma level in every clip. A noise-relative threshold would change nothing.
+- At dawn the default gate fired in 459 seconds against zmc's 232. Those extra firings are single
+  frames at the H.264 keyframe (every 50th frame), where texture shifts across the picture.
+  `persist_frames: 3` removes them.
+- `self_tune` does not beat a well-chosen fixed `min_cells` on this footage; it recovers a poor one
+  (65 cells: 68% to 86% agreement with moving objects).
+- The remaining gap to zmc is at night, where zmc alarms in 429 seconds and objects move in 298.
+  zmc compares against a blended reference image, so a slow change (headlight glow) keeps it in alarm.
+- The CUDA gate reports one merged box, which covered over half the frame in nearly every firing
+  second, so inference runs on most of the frame whenever anything moves.
+
 ### Issues found while setting this up
 
 In zm-api (PR #127) on a stock install of the fork:

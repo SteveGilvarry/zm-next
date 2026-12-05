@@ -12,6 +12,7 @@
 #include <array>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <stdexcept>
 
 namespace zm::detect {
@@ -215,7 +216,7 @@ void gpudiff_state_destroy(GpuDiffState* st) { delete st; }
 
 MotionRoi cuda_motion_bbox_gpudiff(uint64_t y_ptr, int y_pitch, int width, int height,
                                     GpuDiffState* st, int ds, int pix_thr, int min_changed,
-                                    int luma_jump_thresh) {
+                                    int luma_jump_thresh, unsigned int* hist_out) {
     const int sw = width / ds, sh = height / ds;
     const size_t n = static_cast<size_t>(sw) * sh;
     st->ensure(n);
@@ -232,13 +233,14 @@ MotionRoi cuda_motion_bbox_gpudiff(uint64_t y_ptr, int y_pitch, int width, int h
     }
 
     // Diff on the device; read back only the verdict (~24 B).
-    const MotionVerdict init{0, sw, sh, -1, -1, 0};
+    const MotionVerdict init{0, sw, sh, -1, -1, 0, {}};
     cudaMemcpy(st->d_verdict, &init, sizeof(init), cudaMemcpyHostToDevice);
     if (launch_luma_diff(static_cast<uint8_t*>(st->d_cur), static_cast<uint8_t*>(st->d_prev),
                          sw, sh, pix_thr, st->d_verdict) != 0)
         throw std::runtime_error("luma_diff kernel launch failed");
     MotionVerdict v{};
     cudaMemcpy(&v, st->d_verdict, sizeof(v), cudaMemcpyDeviceToHost);  // blocks => syncs
+    if (hist_out) std::memcpy(hist_out, v.hist, sizeof(v.hist));
 
     bool luma_jump = false;
     if (luma_jump_thresh > 0 && n > 0) {
