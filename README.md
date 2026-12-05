@@ -143,6 +143,15 @@ cd build
 ./wl_dump /tmp/stream_1.sock 7      # prints Hello / Media / Event / Stats
 ```
 
+**Windows** (MSVC + vcpkg, x64) builds a smaller plugin set (capture_file, decode_ffmpeg,
+motion_pixel_diff, detect_onnx with the DirectML GPU path). `win-build.bat` does a Debug build and
+runs the tests. To install, run `packaging\windows\install-zmnext.ps1` from an elevated prompt:
+it builds Release, installs a self-contained folder to `C:\Program Files\zm-next` (each plugin
+carries its own DLLs), creates `C:\ProgramData\zm-next` for worker sockets with a locked-down ACL,
+and finishes with a smoke test that loads every plugin. `-ServiceAccount` grants zm-api's account
+access to the socket folder; `-Model` copies an ONNX model in and checks DirectML runs it. Run
+`Get-Help .\packaging\windows\install-zmnext.ps1 -Full` for the rest.
+
 ## 🧱 A pipeline is just JSON
 
 Pipelines are declarative trees of plugin nodes — `id`, `kind` (resolves to `plugins/<kind>/<kind>.dylib`),

@@ -40,6 +40,15 @@ endif()
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/AppleSdk.cmake)
 project(zm-next-core VERSION 0.1.0 LANGUAGES CXX)
 
+# vcpkg copies a target's DLLs next to it inside the link step. Targets share
+# output folders (core\ holds several test exes; a plugin folder holds its
+# bench tool), so parallel links copy the same DLL at once and fail with "file
+# in use". Run links one at a time; compiles stay parallel.
+if(WIN32 AND CMAKE_GENERATOR MATCHES "Ninja")
+    set_property(GLOBAL APPEND PROPERTY JOB_POOLS zm_link_pool=1)
+    set(CMAKE_JOB_POOL_LINK zm_link_pool)
+endif()
+
 # ========================================
 # SIMD CONFIGURATION
 # ========================================
