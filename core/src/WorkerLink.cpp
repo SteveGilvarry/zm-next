@@ -176,7 +176,8 @@ bool WorkerLink::start() {
 
     sockaddr_un addr{};
     addr.sun_family = AF_UNIX;
-    std::strncpy(addr.sun_path, socket_path_.c_str(), sizeof(addr.sun_path) - 1);
+    // Length checked above; addr is zeroed, so the path stays NUL-terminated.
+    std::memcpy(addr.sun_path, socket_path_.data(), socket_path_.size());
     if (::bind(listen_fd_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0) {
         std::cerr << "[WorkerLink] bind(" << socket_path_ << ") failed: "
                   << zm_strerror(zm_last_error()) << std::endl;

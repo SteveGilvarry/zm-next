@@ -23,7 +23,10 @@ find_package(nlohmann_json 3.2.0 REQUIRED)
 add_library(zm_stream_protocol STATIC src/stream_socket_protocol.cpp)
 target_include_directories(zm_stream_protocol PUBLIC include)
 target_compile_features(zm_stream_protocol PUBLIC cxx_std_20)
-if(NOT MSVC)
+# Warnings are errors on every compiler. MSVC gets /W3 (CMake no longer adds it).
+if(MSVC)
+    target_compile_options(zm_stream_protocol PRIVATE /W3 /WX)
+else()
     target_compile_options(zm_stream_protocol PRIVATE -Wall -Werror)
 endif()
 
@@ -48,7 +51,9 @@ target_include_directories(zmcore PUBLIC include)
 target_compile_features(zmcore PUBLIC cxx_std_20)
 # GCC/Clang-only flags. MSVC uses its own defaults (set per-config by CMake) and
 # would mis-handle -g/-O0/-march/-flto and flood on /Wall, so gate them out.
-if(NOT MSVC)
+if(MSVC)
+    target_compile_options(zmcore PRIVATE /W3 /WX)
+else()
     target_compile_options(zmcore PRIVATE -Wall -Werror)
     set(CMAKE_CXX_FLAGS_DEBUG "-g -O0")
     set(CMAKE_CXX_FLAGS_RELEASE "-O3 -march=native -flto")
