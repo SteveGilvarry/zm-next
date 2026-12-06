@@ -6,17 +6,16 @@
   "x-plugin-version": "1.0.0",
   "type": "object",
   "additionalProperties": false,
-  "required": ["frame_width", "frame_height"],
   "properties": {
     "frame_width": {
       "type": "integer",
-      "description": "Width in pixels of incoming frames; frames pass unmasked while this is 0.",
+      "description": "Width in pixels of incoming frames. Only needed when no decode_ffmpeg upstream announces the size; the announced size wins when it fits the frame.",
       "default": 0,
       "minimum": 0
     },
     "frame_height": {
       "type": "integer",
-      "description": "Height in pixels of incoming frames; frames pass unmasked while this is 0.",
+      "description": "Height in pixels of incoming frames. See frame_width.",
       "default": 0,
       "minimum": 0
     },
@@ -41,19 +40,31 @@
         "description": "A stream id."
       }
     },
+    "units": {
+      "type": "string",
+      "enum": ["pixels", "percent"],
+      "default": "pixels",
+      "description": "Whether region points are pixels of the frame or 0-100 percent of it. Percent lands in the same place on any stream or resolution."
+    },
+    "on_size_mismatch": {
+      "type": "string",
+      "enum": ["black", "pass"],
+      "default": "black",
+      "description": "What to do with a frame whose size matches neither the decoder's announcement nor frame_width and frame_height: black it out whole, or pass it unmasked."
+    },
     "regions": {
       "type": "array",
       "description": "Fixed polygons to mask on every frame; polygons with fewer than three points are ignored.",
       "default": [],
       "items": {
         "type": "array",
-        "description": "A polygon as a list of [x, y] points in frame pixels.",
+        "description": "A polygon as a list of [x, y] points, in the units given by units.",
         "items": {
           "type": "array",
           "description": "An [x, y] point.",
           "items": {
             "type": "number",
-            "description": "Coordinate in pixels."
+            "description": "Coordinate in pixels or percent."
           }
         }
       }
@@ -125,9 +136,14 @@
   "x-not-config": [
     "bbox",
     "confidence",
+    "event",
+    "frame_h",
+    "frame_w",
+    "height",
     "label",
     "pts_usec",
     "stream_id",
-    "type"
+    "type",
+    "width"
   ]
 }

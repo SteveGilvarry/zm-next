@@ -76,6 +76,7 @@ struct StreamDecoder {
     int sws_src_w = 0, sws_src_h = 0;    // what sws_ctx was built for
     AVPixelFormat sws_src_fmt = AV_PIX_FMT_NONE;
     int sws_dst_w = 0, sws_dst_h = 0;
+    int announced_w = 0, announced_h = 0; // last DecodedFormat published
     AVFrame* sw_frame = nullptr;         // for downloading non-CUDA hw frames
     int decode_errors = 0;
     int frames_decoded = 0;
@@ -620,6 +621,17 @@ static void process_on_frame(zm_plugin_t* plugin, const void* buf, size_t size) 
         
         out_hdr.bytes = ctx->frame_buf.size();
         out_hdr.pts_usec = avf->best_effort_timestamp;
+
+        // A frame carries no dimensions, so say what this stream's frames are
+        // before the first one goes out, and again if the size changes.
+        if ((dec->announced_w != out_w || dec->announced_h != out_h) && ctx->host && ctx->host->publish_evt) {
+            dec->announced_w = out_w;
+            dec->announced_h = out_h;
+            std::ostringstream ev;
+            ev << "{\"event\":\"DecodedFormat\",\"stream_id\":" << hdr->stream_id << ",\"width\":" << out_w
+               << ",\"height\":" << out_h << ",\"format\":\"" << av_get_pix_fmt_name(ctx->out_pix_fmt) << "\"}";
+            ctx->host->publish_evt(ctx->host_ctx, ev.str().c_str());
+        }
         
         memcpy(out_buf.data(), &out_hdr, sizeof(zm_frame_hdr_t));
         memcpy(out_buf.data() + sizeof(zm_frame_hdr_t), ctx->frame_buf.data(), ctx->frame_buf.size());

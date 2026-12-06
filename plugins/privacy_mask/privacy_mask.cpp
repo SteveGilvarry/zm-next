@@ -16,9 +16,17 @@
 //             here when frame N arrives. See dynamic_mask.hpp.
 //
 // It only touches uncompressed CPU frames (RGB24 / GRAYSCALE) matching the
-// optional stream filter and the configured dimensions. Anything else
-// (compressed packets, GPU surfaces, other streams, wrong size) is forwarded
-// unchanged. It NEVER mutates the caller's buffer: the [hdr][payload] is copied
+// optional stream filter. Compressed packets, GPU surfaces and other streams
+// are forwarded unchanged.
+//
+// FRAME SIZE: a decoded frame has no dimensions in its header. The plugin takes
+// them from the decoder's DecodedFormat event for the stream, or from
+// frame_width / frame_height, whichever accounts for the frame's byte count
+// (frame_size.hpp). With `units: "percent"` the regions then land in the same
+// place on any stream. A frame whose size cannot be worked out is blacked out
+// whole by default (`on_size_mismatch`), because passing it unmasked is the
+// worse failure for a privacy feature.
+// It NEVER mutates the caller's buffer: the [hdr][payload] is copied
 // into a local vector, masking is applied to the copy, and the copy is forwarded.
 //
 // LIFETIME of the dynamic state mirrors analytics_rules/tracker: it is a raw
@@ -26,6 +34,7 @@
 // flips `running` so an in-flight callback no-ops, and never frees it.
 
 #include "dynamic_mask.hpp"
+#include "frame_size.hpp"
 #include "mask_util.hpp"
 
 #include <zm_plugin.h>
@@ -67,6 +76,24 @@ struct DynamicState {
     explicit DynamicState(uint64_t holdUsec) : store(holdUsec) {}
 };
 
+// Frame sizes announced by decoders, shared with the event callback. Leaked on
+// stop, like DynamicState.
+struct SizeState {
+    std::atomic<bool> running{false};
+    void* subHandle = nullptr;
+    std::mutex mutex;
+    zm::privacy::SizeBook book;
+};
+
+void onSizeEvent(SizeState* st, const char* msg) {
+    if (!st || !msg || !st->running.load() || !std::strstr(msg, "DecodedFormat")) return;
+    json j;
+    try { j = json::parse(msg); } catch (const std::exception&) { return; }
+    if (!j.is_object() || j.value("event", std::string()) != "DecodedFormat") return;
+    std::lock_guard<std::mutex> lock(st->mutex);
+    st->book.announce(j.value("stream_id", 0), {j.value("width", 0), j.value("height", 0)});
+}
+
 struct PrivacyMaskCtx {
     zm_host_api_t* host = nullptr;
     void* hostCtx = nullptr;
@@ -77,8 +104,16 @@ struct PrivacyMaskCtx {
     MaskMode mode = MaskMode::Black;
     int blurSize = 16;
     std::vector<int> streamFilter;
-    std::vector<std::vector<zm::privacy::Pt>> regions;
+    std::vector<std::vector<zm::privacy::Pt>> regions;   // as configured
+    bool percent = false;                      // regions are 0-100 of the frame
+    bool blackOnMismatch = true;               // unknown frame size: black the frame, don't pass it
     DynamicState* dyn = nullptr;               // null = dynamic masking off
+    SizeState* sizes = nullptr;
+
+    // Regions in pixels of the last frame size seen (on_frame thread only).
+    zm::privacy::Size fitted;
+    std::vector<std::vector<zm::privacy::Pt>> fittedRegions;
+    uint64_t framesBlacked = 0;
 
     // Stats (on_frame thread only).
     uint64_t framesSeen = 0, framesMasked = 0, boxesMasked = 0;
@@ -101,7 +136,8 @@ void onDynamicEvent(DynamicState* st, const char* msg) {
         if (!d.is_object() || !d.contains("bbox") || !d["bbox"].is_array() || d["bbox"].size() < 4)
             continue;
         const auto& b = d["bbox"];
-        zm::privacy::Box box{b[0].get<float>(), b[1].get<float>(), b[2].get<float>(), b[3].get<float>()};
+        zm::privacy::Box box{b[0].get<float>(), b[1].get<float>(), b[2].get<float>(), b[3].get<float>(),
+                             j.value("frame_w", 0.0f), j.value("frame_h", 0.0f)};
         if (type == "detection" || type == "tracked_detection") {
             // Faces and plates are always masked when their source is enabled: a
             // recogniser's similarity or an OCR confidence says nothing about
@@ -144,6 +180,8 @@ int privacy_mask_start(zm_plugin_t* plugin, zm_host_api_t* host, void* host_ctx,
         ctx->frameWidth = j.value("frame_width", 0);
         ctx->frameHeight = j.value("frame_height", 0);
         ctx->blurSize = std::max(1, j.value("blur_size", 16));
+        ctx->percent = j.value("units", std::string("pixels")) == "percent";
+        ctx->blackOnMismatch = j.value("on_size_mismatch", std::string("black")) != "pass";
 
         const std::string mode = j.value("mode", std::string("black"));
         if (mode == "blur") ctx->mode = MaskMode::Blur;
@@ -190,6 +228,14 @@ int privacy_mask_start(zm_plugin_t* plugin, zm_host_api_t* host, void* host_ctx,
         ZM_LOG_ERROR("privacy_mask: failed to parse config: %s", e.what());
     }
 
+    if (host && host->subscribe_evt) {
+        ctx->sizes = new SizeState();
+        ctx->sizes->running.store(true);
+        ctx->sizes->subHandle = host->subscribe_evt(
+            host_ctx,
+            [](void* user, const char* evt) { onSizeEvent(static_cast<SizeState*>(user), evt); },
+            ctx->sizes);
+    }
     if (ctx->dyn && host && host->subscribe_evt) {
         ctx->dyn->running.store(true);
         ctx->dyn->subHandle = host->subscribe_evt(
@@ -200,11 +246,9 @@ int privacy_mask_start(zm_plugin_t* plugin, zm_host_api_t* host, void* host_ctx,
 
     const char* modeName = ctx->mode == MaskMode::Blur ? "blur"
                           : ctx->mode == MaskMode::Pixelate ? "pixelate" : "black";
-    ZM_LOG_INFO("privacy_mask: regions=%zu dynamic=%s mode=%s blur_size=%d dims=%dx%d",
-                ctx->regions.size(), ctx->dyn ? "on" : "off", modeName, ctx->blurSize,
-                ctx->frameWidth, ctx->frameHeight);
-    if (ctx->dyn && (ctx->frameWidth <= 0 || ctx->frameHeight <= 0))
-        ZM_LOG_WARN("privacy_mask: dynamic masking needs frame_width/frame_height; frames will pass unmasked");
+    ZM_LOG_INFO("privacy_mask: regions=%zu (%s) dynamic=%s mode=%s blur_size=%d dims=%dx%d on_size_mismatch=%s",
+                ctx->regions.size(), ctx->percent ? "percent" : "pixels", ctx->dyn ? "on" : "off", modeName,
+                ctx->blurSize, ctx->frameWidth, ctx->frameHeight, ctx->blackOnMismatch ? "black" : "pass");
     plugin->instance = ctx;
     return 0;
 }
@@ -224,6 +268,11 @@ void privacy_mask_stop(zm_plugin_t* plugin) {
         if (ctx->host && ctx->host->unsubscribe_evt)
             ctx->host->unsubscribe_evt(ctx->hostCtx, ctx->dyn->subHandle);
         ctx->dyn->running.store(false);   // intentionally leaked, see top of file
+    }
+    if (ctx->sizes) {
+        if (ctx->host && ctx->host->unsubscribe_evt)
+            ctx->host->unsubscribe_evt(ctx->hostCtx, ctx->sizes->subHandle);
+        ctx->sizes->running.store(false);   // leaked for the same reason
     }
     delete ctx;
     plugin->instance = nullptr;
@@ -251,11 +300,33 @@ void privacy_mask_on_frame(zm_plugin_t* plugin, const void* buf, size_t size) {
         return;
     }
 
-    const int w = ctx->frameWidth, h = ctx->frameHeight;
-    const size_t need = static_cast<size_t>(w) * h * channels;
-    if (w <= 0 || h <= 0 || size < sizeof(zm_frame_hdr_t) + need) {
-        forwardFrame(ctx, buf, size);  // can't safely address pixels; don't drop
+    const size_t payload = size - sizeof(zm_frame_hdr_t);
+    zm::privacy::Size fs;
+    if (ctx->sizes) {
+        std::lock_guard<std::mutex> lock(ctx->sizes->mutex);
+        fs = ctx->sizes->book.resolve(static_cast<int>(hdr->stream_id), channels, payload,
+                                      {ctx->frameWidth, ctx->frameHeight});
+    } else {
+        fs = zm::privacy::SizeBook().resolve(0, channels, payload, {ctx->frameWidth, ctx->frameHeight});
+    }
+    if (!fs.valid()) {
+        // The pixels cannot be addressed, so nothing can be masked in place.
+        if (ctx->framesBlacked++ == 0)
+            ZM_LOG_ERROR("privacy_mask: stream %u frame of %zu bytes matches no announced or configured size "
+                         "(%dx%d); %s", hdr->stream_id, payload, ctx->frameWidth, ctx->frameHeight,
+                         ctx->blackOnMismatch ? "blacking out whole frames" : "passing frames UNMASKED");
+        if (!ctx->blackOnMismatch) { forwardFrame(ctx, buf, size); return; }
+        std::vector<uint8_t> black(static_cast<const uint8_t*>(buf), static_cast<const uint8_t*>(buf) + size);
+        std::memset(black.data() + sizeof(zm_frame_hdr_t), 0, payload);
+        forwardFrame(ctx, black.data(), black.size());
         return;
+    }
+    const int w = fs.w, h = fs.h;
+    if (!(ctx->fitted == fs)) {
+        ctx->fitted = fs;
+        ctx->fittedRegions.clear();
+        for (const auto& poly : ctx->regions)
+            ctx->fittedRegions.push_back(ctx->percent ? zm::privacy::percent_to_pixels(poly, fs) : poly);
     }
 
     // Boxes for this frame, if dynamic masking is on.
@@ -268,7 +339,7 @@ void privacy_mask_on_frame(zm_plugin_t* plugin, const void* buf, size_t size) {
             boxes = ctx->dyn->store.lookup(static_cast<int>(hdr->stream_id), hdr->pts_usec);
         }
         for (const auto& b : boxes) {
-            const auto r = zm::privacy::expand_clamp(b, ctx->dyn->padding, w, h);
+            const auto r = zm::privacy::expand_clamp(zm::privacy::fit_to_frame(b, w, h), ctx->dyn->padding, w, h);
             if (r.valid()) rects.push_back(r);
         }
         if (!rects.empty()) { ctx->framesMasked++; ctx->boxesMasked += rects.size(); }
@@ -292,7 +363,7 @@ void privacy_mask_on_frame(zm_plugin_t* plugin, const void* buf, size_t size) {
         }
     }
 
-    for (const auto& poly : ctx->regions) {
+    for (const auto& poly : ctx->fittedRegions) {
         switch (ctx->mode) {
             case MaskMode::Black:
                 zm::privacy::black_region(px, w, h, channels, poly);
