@@ -44,6 +44,9 @@ optional with the defaults shown. Common keys:
   capture emits several (say a camera's main stream as 0 and its sub stream as 1)
   only this one reaches zm-api; every stream still reaches the input's children.
   Absent = the first stream seen, with a warning in the log when another appears.
+  It can also name an encoder's `output_stream_id`; the socket then carries that
+  encoder's video and none of the capture's (no audio yet in that case).
+- `allow_unmasked_live` (node-level, input node only): see **privacy_mask**.
 - `stream_filter`: array of stream ids; empty/absent = all streams. `decode_ffmpeg`,
   `decode_detect` and `store` take one stream each (at most one id; empty = the
   first stream seen), since a decoder or a recording holds one picture size.
@@ -143,7 +146,11 @@ optional with the defaults shown. Common keys:
   mapped: Exclusive is treated as Active, and the per-zone alarm pixel, filter
   and blob limits have no equivalent, because the gate works on a cell grid
   and not per-pixel blobs.
-- **encode_ffmpeg** — `codec` (output: "h264" | "hevc"/"h265", default "h264"),
+- **encode_ffmpeg** — `output_stream_id` (-1; the stream id of the encoded
+  packets and their `StreamMetadata`. Give it an id the capture does not use
+  and name that id in a `store`'s `stream_filter` and in `worker_stream`.
+  Required below a `privacy_mask`. -1 keeps the input's id, which the camera's
+  own stream also has), `codec` (output: "h264" | "hevc"/"h265", default "h264"),
   `hwaccel` ("none" | "nvenc" | "videotoolbox" | "vaapi" | "qsv" | "amf") which
   resolves to the encoder (e.g. h265+nvenc → `hevc_nvenc`); `encoder` (explicit
   FFmpeg encoder name, overrides codec/hwaccel); `bitrate` (4000000), `gop` (50),
@@ -186,15 +193,34 @@ optional with the defaults shown. Common keys:
   (frames/masked/boxes) every 500 frames and on stop. A frame the detectors
   miss for longer than `hold_ms` passes unmasked.
 
-  A masked recording:
+  **Prefer masks drawn by the camera** (`docs/ONVIF_Integration.md`): every
+  stream then arrives masked and nothing here has to decode or encode. Use this
+  plugin for cameras that cannot mask, and for masks that follow people, faces
+  or plates.
+
+  A masked recording and live view (`pipelines/privacy_recording.template.json`):
 
   ```
-  capture -> decode_ffmpeg -> privacy_mask -> encode_ffmpeg -> store
+  capture (worker_stream: 100)
+    -> decode_ffmpeg -> privacy_mask -> encode_ffmpeg (output_stream_id: 100)
+         -> store (stream_filter: [100])
   ```
 
-  This costs a decode and an encode per camera, and the recording is at the
-  encoder's quality, not the camera's. Masks drawn by the camera itself cost
-  nothing here; see `docs/ONVIF_Integration.md`.
+  This costs a decode and an encode per camera, running all the time, and the
+  picture is at the encoder's quality, not the camera's. Live view of such a
+  monitor has no audio yet.
+
+  Once a pipeline has a `privacy_mask`, `configure` refuses to let unmasked
+  video out by accident:
+  - a `store` or `store_snapshot` that is not below the mask is an error, unless
+    its `allow_unmasked` is true (an unmasked evidence copy, kept on purpose);
+  - `worker_stream` must be the `output_stream_id` of an encoder below the
+    mask, unless the input node sets `allow_unmasked_live: true`;
+  - an encoder below the mask must set `output_stream_id`, and a `store` below
+    it must name that id in `stream_filter`.
+
+  Not covered: `review_export` cutouts and anything an output plugin sends
+  (webhook or MQTT snapshots) come from wherever those nodes sit.
 
 ## Detect / recognize
 - **detect_onnx** — `model_path`, `input_size` (640), `conf_threshold` (0.25),
@@ -268,7 +294,8 @@ optional with the defaults shown. Common keys:
   removed on 2026-09-13.
 - **store** — unified recorder. `mode` (`continuous` | `event` | `both`, default
   `continuous`), `root`, `monitor_id`, `stream_filter` (the one stream recorded;
-  empty = the first seen; triggers from any stream count). Continuous: `max_secs` (300,
+  empty = the first seen; triggers from any stream count), `allow_unmasked`
+  (false; see **privacy_mask**). Continuous: `max_secs` (300,
   segment rotation). Event/both: `pre_roll_sec` (5), `post_roll_sec` (10),
   `trigger_types` (["motion","detection","audio_event","tracked_detection"]; a forced alarm from the worker's `trigger` command always records),
   `max_buffer_sec` (15). Each clip/segment is a ZM event assigned an id by zm-api

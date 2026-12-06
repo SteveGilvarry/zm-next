@@ -81,6 +81,12 @@
       "description": "Only this stream id is encoded and other streams pass through; -1 encodes all streams.",
       "default": -1,
       "minimum": -1
+    },
+    "output_stream_id": {
+      "type": "integer",
+      "description": "Stream id given to the encoded packets and their StreamMetadata. Pick one the capture does not use, then name it in a store's stream_filter below this node and in worker_stream on the input node to record and view the encoded picture. -1 keeps the input stream's id, which the camera's own stream also has.",
+      "default": -1,
+      "minimum": -1
     }
   },
   "x-not-config": [

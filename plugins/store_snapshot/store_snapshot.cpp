@@ -438,6 +438,8 @@ int handle_start(zm_plugin_t* plugin, zm_host_api_t* host, void* host_ctx,
     try {
         auto j = json::parse(json_cfg ? json_cfg : "{}");
         st->root = j.value("root", get_default_root());
+        if (j.value("allow_unmasked", false))
+            slog(st, ZM_LOG_WARN, "store_snapshot: allow_unmasked is set; snapshots may show what a privacy mask hides");
         st->min_interval_ms = j.value("min_interval_ms", (int64_t)2000);
         st->jpeg_quality = j.value("jpeg_quality", 5);
         st->frame_width = j.value("frame_width", 0);

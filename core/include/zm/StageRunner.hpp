@@ -22,6 +22,8 @@ namespace zm {
 // A plugin's on_frame runs on this runner's thread; when it forwards downstream
 // via host->on_frame, the host routes that to forwardToChildren(), which copies
 // into each child runner's queue.
+class WorkerLink;
+
 class StageRunner {
 public:
     StageRunner(zm_plugin_t* plugin, size_t max_depth);
@@ -31,6 +33,11 @@ public:
     StageRunner& operator=(const StageRunner&) = delete;
 
     void setChildren(std::vector<StageRunner*> children) { children_ = std::move(children); }
+
+    // Send this stage's compressed video on `stream` to the worker socket as
+    // well as to its children. For an encoder whose output is the stream the
+    // socket carries (a privacy-masked live view). Call before start().
+    void setLink(WorkerLink* link, uint32_t stream) { link_ = link; link_stream_ = stream; }
 
     void start();
     void stop();
@@ -52,6 +59,8 @@ private:
     zm_plugin_t* plugin_;
     size_t max_depth_;
     std::vector<StageRunner*> children_;
+    WorkerLink* link_ = nullptr;
+    uint32_t link_stream_ = 0;
 
     std::deque<std::vector<uint8_t>> queue_;
     std::vector<std::vector<uint8_t>> pool_;  // spare buffers, at most kPoolMax

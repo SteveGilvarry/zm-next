@@ -8,6 +8,7 @@
 #include "zm/StageRunner.hpp"
 #include "zm/WorkerLink.hpp"
 #include <iostream>
+#include <nlohmann/json.hpp>
 #include <cstring>
 #include <string>
 
@@ -150,6 +151,23 @@ void PluginManager::startAll() {
     };
     for (size_t i = 0; i < pipeline_.size(); ++i)
         if (runners_[i]) runners_[i]->setChildren(childRunnersOf(i));
+
+    // A stage that gives its output the stream id the socket carries (an
+    // encoder's output_stream_id) feeds the socket itself: the capture never
+    // sends that id, so live view shows the encoded picture, not the camera's.
+    const int64_t carried = pipeline_[inputIdx].config.worker_stream;
+    if (link_ && carried >= 0) {
+        for (size_t i = 0; i < pipeline_.size(); ++i) {
+            if (!runners_[i]) continue;
+            const auto cfg = nlohmann::json::parse(pipeline_[i].config.config_json, nullptr, false);
+            if (cfg.is_object() && cfg.contains("output_stream_id") && cfg["output_stream_id"].is_number_integer() &&
+                cfg["output_stream_id"].get<int64_t>() == carried) {
+                runners_[i]->setLink(link_, static_cast<uint32_t>(carried));
+                std::cerr << "[PluginManager] socket carries stream " << carried << " from "
+                          << pipeline_[i].config.path << std::endl;
+            }
+        }
+    }
 
     // Start each non-input plugin with its StageRunner as host_ctx, so that
     // host->on_frame (chain_on_frame) routes its output into the children's

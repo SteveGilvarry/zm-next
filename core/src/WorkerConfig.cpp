@@ -77,7 +77,7 @@ void validate_node(const json& node, const std::string& path, const Catalog& cat
                    const json& secrets, std::vector<ConfigError>& errors, bool top,
                    const std::string& incoming = {}, const std::string& parentKind = {}) {
     static const std::set<std::string> kNodeKeys = {"id", "kind", "cfg", "config", "children", "queue_depth",
-                                                    "worker_stream"};
+                                                    "worker_stream", "allow_unmasked_live"};
     if (!node.is_object()) {
         errors.push_back({path, "must be an object"});
         return;
@@ -107,6 +107,12 @@ void validate_node(const json& node, const std::string& path, const Catalog& cat
             errors.push_back({path + ".worker_stream", "only allowed on the input (top-level) node"});
         else if (!matches_type(node["worker_stream"], "integer") || node["worker_stream"].get<double>() < 0)
             errors.push_back({path + ".worker_stream", "must be an integer >= 0"});
+    }
+    if (node.contains("allow_unmasked_live")) {
+        if (!top)
+            errors.push_back({path + ".allow_unmasked_live", "only allowed on the input (top-level) node"});
+        else if (!node["allow_unmasked_live"].is_boolean())
+            errors.push_back({path + ".allow_unmasked_live", "must be true or false"});
     }
     if (node.contains("cfg") && node.contains("config"))
         errors.push_back({path, "give cfg or config, not both"});
@@ -146,6 +152,87 @@ void validate_node(const json& node, const std::string& path, const Catalog& cat
                               catalog, secrets, errors, /*top=*/false, info ? sends : std::string(), kind);
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Privacy: a pipeline with a mask must not record or show unmasked video by
+// accident. Schemas mark the plugins involved: "x-privacy": "mask" for one that
+// hides parts of the picture, "sink" for one that writes video or stills to
+// disk. An encoder is a plugin whose x-frames is decoded in, compressed out.
+// ---------------------------------------------------------------------------
+struct PrivacyScan {
+    bool hasMask = false;
+    std::set<int64_t> maskedStreams;   // output_stream_id of encoders below a mask
+    std::vector<ConfigError> pending;  // reported only if the tree has a mask
+};
+
+const json* cfg_of(const json& node) {
+    for (const char* k : {"cfg", "config"})
+        if (node.contains(k) && node[k].is_object()) return &node[k];
+    return nullptr;
+}
+
+// `encoderStream`: output_stream_id of the nearest encoder above, -1 if none or unset.
+void scan_privacy(const json& node, const std::string& path, const Catalog& catalog, bool masked,
+                  int64_t encoderStream, PrivacyScan& scan) {
+    if (!node.is_object() || !node.contains("kind") || !node["kind"].is_string()) return;
+    const std::string kind = node["kind"].get<std::string>();
+    const PluginInfo* info = catalog.find(kind);
+    const json* cfg = cfg_of(node);
+    const std::string role = info && info->schema.is_object() ? info->schema.value("x-privacy", std::string())
+                                                              : std::string();
+    if (role == "mask") {
+        scan.hasMask = true;
+        masked = true;
+    } else if (frames_of(info, "in") == "decoded" && frames_of(info, "out") == "compressed") {
+        encoderStream = cfg && cfg->contains("output_stream_id") && (*cfg)["output_stream_id"].is_number_integer()
+                            ? (*cfg)["output_stream_id"].get<int64_t>() : -1;
+        if (masked) {
+            if (encoderStream >= 0)
+                scan.maskedStreams.insert(encoderStream);
+            else
+                scan.pending.push_back({path, kind + " below a privacy mask needs output_stream_id, a stream id the "
+                                                     "capture does not use, so its video cannot be confused with "
+                                                     "the camera's"});
+        }
+    } else if (role == "sink") {
+        const bool allow = cfg && cfg->contains("allow_unmasked") && (*cfg)["allow_unmasked"].is_boolean() &&
+                           (*cfg)["allow_unmasked"].get<bool>();
+        if (!masked && !allow) {
+            scan.pending.push_back({path, kind + " would save the camera's unmasked video while this pipeline has a "
+                                                 "privacy mask; move it below the mask (store goes after "
+                                                 "encode_ffmpeg), or set allow_unmasked: true to keep an unmasked "
+                                                 "copy on purpose"});
+        } else if (masked && encoderStream >= 0 && frames_of(info, "in") == "compressed") {
+            const bool named = cfg && cfg->contains("stream_filter") && (*cfg)["stream_filter"].is_array() &&
+                               (*cfg)["stream_filter"].size() == 1 && (*cfg)["stream_filter"][0].is_number_integer() &&
+                               (*cfg)["stream_filter"][0].get<int64_t>() == encoderStream;
+            if (!named)
+                scan.pending.push_back({path, kind + " must set stream_filter to [" + std::to_string(encoderStream) +
+                                                     "], the output_stream_id of the encoder above it"});
+        }
+    }
+    if (node.contains("children") && node["children"].is_array())
+        for (size_t i = 0; i < node["children"].size(); ++i)
+            scan_privacy(node["children"][i], path + ".children[" + std::to_string(i) + "]", catalog, masked,
+                         encoderStream, scan);
+}
+
+void check_privacy(const json& top, const std::string& path, const Catalog& catalog, std::vector<ConfigError>& errors) {
+    PrivacyScan scan;
+    scan_privacy(top, path, catalog, /*masked=*/false, /*encoderStream=*/-1, scan);
+    if (!scan.hasMask) return;
+    errors.insert(errors.end(), scan.pending.begin(), scan.pending.end());
+    if (top.contains("allow_unmasked_live") && top["allow_unmasked_live"].is_boolean() &&
+        top["allow_unmasked_live"].get<bool>())
+        return;
+    const int64_t carried = top.contains("worker_stream") && top["worker_stream"].is_number_integer()
+                                ? top["worker_stream"].get<int64_t>() : -1;
+    if (!scan.maskedStreams.count(carried))
+        errors.push_back({path + ".worker_stream",
+                          "live view would show the camera's unmasked video while this pipeline has a privacy mask; "
+                          "set worker_stream to the output_stream_id of an encoder below the mask, or set "
+                          "allow_unmasked_live: true on this node"});
 }
 
 void resolve(json& value, const std::string& pointer, const json& secrets, ResolvedPipeline& out) {
@@ -293,6 +380,8 @@ std::vector<ConfigError> validate_pipeline(const json& pipeline, const Catalog& 
     for (size_t i = 0; i < pipeline["plugins"].size(); ++i)
         validate_node(pipeline["plugins"][i], "plugins[" + std::to_string(i) + "]", catalog, secrets, errors,
                       /*top=*/true);
+    for (size_t i = 0; i < pipeline["plugins"].size(); ++i)
+        check_privacy(pipeline["plugins"][i], "plugins[" + std::to_string(i) + "]", catalog, errors);
     return errors;
 }
 

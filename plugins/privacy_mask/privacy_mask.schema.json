@@ -5,6 +5,7 @@
   "x-plugin-kind": "privacy_mask",
   "x-plugin-version": "1.0.0",
   "x-frames": {"in": "decoded"},
+  "x-privacy": "mask",
   "type": "object",
   "additionalProperties": false,
   "properties": {

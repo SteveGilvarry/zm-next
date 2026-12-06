@@ -50,16 +50,17 @@ and the recording model). zm-next is not involved.
   RTSP connection the capture plugin already holds. That is unrelated to ONVIF
   management.
 
-## Idea: privacy masks drawn by the camera
+## Privacy masks drawn by the camera (preferred, not built yet)
 
-Not planned yet; recorded here so it is not lost. Many cameras can black out
+This is the intended main route for Privacy zones (decided 2026-12-06). It is
+not scheduled yet. Many cameras can black out
 regions themselves (ONVIF Media2 `CreateMask`/`SetMask`, or a vendor API). If
 zm-api pushed a monitor's Privacy zones to the camera that way, every stream the
 camera sends would already be masked: passthrough recording and live view stay
 at camera quality with no decode or encode in the worker. The `privacy_mask`
-plugin chain (decode, mask, encode, store) would then be the fallback for
-cameras without mask support, and the only option for masks that follow people,
-faces or plates.
+plugin chain (decode, mask, encode, store, and the encoder's stream on the
+worker socket) is the fallback for cameras without mask support, and the only
+option for masks that follow people, faces or plates.
 
 It needs a per-camera capability model in zm-api (does the camera support
 masks, how many, polygons or rectangles only) and a check that the camera

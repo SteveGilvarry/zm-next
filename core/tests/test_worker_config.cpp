@@ -198,6 +198,59 @@ TEST(WorkerConfig, PlacementFollowsTheFramesEachPluginTakes) {
     EXPECT_EQ(bad.size(), 3u) << dump(bad);
 }
 
+TEST(WorkerConfig, AMaskedPipelineCannotRecordOrShowUnmaskedVideoByAccident) {
+    Catalog cat = test_catalog();
+    auto add = [&](const char* kind, const char* extra) {
+        PluginInfo p;
+        p.kind = kind;
+        p.schema = json::parse(std::string(R"({"type":"object",)") + extra + "}");
+        cat.plugins.push_back(p);
+    };
+    add("decode_ffmpeg", R"("x-frames":{"in":"compressed","out":"decoded"})");
+    add("encode_ffmpeg", R"("x-frames":{"in":"decoded","out":"compressed"})");
+    add("privacy_mask", R"("x-frames":{"in":"decoded"},"x-privacy":"mask")");
+    add("store", R"("x-frames":{"in":"compressed"},"x-privacy":"sink")");
+    using L = std::vector<json>;
+    const json O = json::object();   // a bare {} is null, not an object
+    auto node = [](const char* kind, json cfg = json::object(), std::vector<json> children = {}) {
+        return json{{"kind", kind}, {"cfg", cfg}, {"children", json(children)}};
+    };
+    auto chain = [&, O](json encCfg, json storeCfg) {
+        return node("decode_ffmpeg", O, L{node("privacy_mask", O, L{node("encode_ffmpeg", encCfg,
+                                                                           L{node("store", storeCfg)})})});
+    };
+    auto check = [&](json top) { return validate_pipeline({{"plugins", json(L{top})}}, cat, json::object()); };
+    const json good = chain({{"output_stream_id", 100}}, {{"stream_filter", L{100}}});
+
+    json top = node("capture_file", O, L{good});
+    top["worker_stream"] = 100;
+    EXPECT_TRUE(check(top).empty()) << dump(check(top));
+
+    // Live view left on the camera's stream; a passthrough store beside the mask.
+    json leaky = node("capture_file", O, L{node("store"), good});
+    auto errors = check(leaky);
+    EXPECT_TRUE(has_error(errors, "plugins[0].children[0]", "unmasked video")) << dump(errors);
+    EXPECT_TRUE(has_error(errors, "plugins[0].worker_stream", "live view would show"));
+    EXPECT_EQ(errors.size(), 2u) << dump(errors);
+
+    // Both are allowed when asked for by name.
+    json meant = node("capture_file", O, L{node("store", {{"allow_unmasked", true}}), good});
+    meant["allow_unmasked_live"] = true;
+    EXPECT_TRUE(check(meant).empty()) << dump(check(meant));
+
+    // The encoder needs its own stream id, and the store below must name it.
+    json noId = node("capture_file", O, L{chain(json::object(), json::object())});
+    noId["allow_unmasked_live"] = true;
+    EXPECT_TRUE(has_error(check(noId), "plugins[0].children[0].children[0].children[0]", "needs output_stream_id"));
+    json wrong = node("capture_file", O, L{chain({{"output_stream_id", 100}}, {{"stream_filter", L{0}}})});
+    wrong["worker_stream"] = 100;
+    EXPECT_TRUE(has_error(check(wrong), "plugins[0].children[0].children[0].children[0].children[0]",
+                          "must set stream_filter to [100]"));
+
+    // No mask, no rules: a plain recording pipeline is untouched.
+    EXPECT_TRUE(check(node("capture_file", O, L{node("store"), node("decode_ffmpeg")})).empty());
+}
+
 TEST(WorkerConfig, ResolveReplacesReferencesAndRecordsPointers) {
     const json p = pipeline_with({{"url", "rtsp://h/"},
                                   {"username", {{"$secret", "u"}}},

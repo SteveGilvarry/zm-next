@@ -1,0 +1,103 @@
+{
+  "_comment": [
+    "Privacy-masked recording and live view, for cameras that cannot draw masks",
+    "themselves (prefer camera-side masks: docs/ONVIF_Integration.md).",
+    "  capture -> decode -> privacy_mask -> encode (stream 100) -> store (stream 100)",
+    "worker_stream 100 puts the masked video on the worker socket, so zm-api's live",
+    "view is masked too. The camera's own packets go nowhere. Costs a decode and an",
+    "encode all the time; live view has no audio yet.",
+    "The encoder is told the frame size, so the decoder scales to match it.",
+    "Copy to pipelines/<name>.json with a real camera URL (git-ignored)."
+  ],
+  "name": "privacy_recording",
+  "root": true,
+  "plugins": [
+    {
+      "id": "capture",
+      "kind": "capture_rtsp_multi",
+      "worker_stream": 100,
+      "cfg": {
+        "streams": [
+          {
+            "stream_id": 0,
+            "url": "rtsp://USER:PASS@CAMERA:554/Streaming/Channels/101",
+            "transport": "tcp"
+          }
+        ]
+      },
+      "queue_depth": 16,
+      "children": [
+        {
+          "id": "decode",
+          "kind": "decode_ffmpeg",
+          "cfg": {
+            "output_format": "yuv420p",
+            "scale": "1920x1080"
+          },
+          "queue_depth": 4,
+          "children": [
+            {
+              "id": "mask",
+              "kind": "privacy_mask",
+              "cfg": {
+                "units": "percent",
+                "mode": "black",
+                "regions": [
+                  [
+                    [
+                      0,
+                      0
+                    ],
+                    [
+                      30,
+                      0
+                    ],
+                    [
+                      30,
+                      40
+                    ],
+                    [
+                      0,
+                      40
+                    ]
+                  ]
+                ]
+              },
+              "queue_depth": 4,
+              "children": [
+                {
+                  "id": "encode",
+                  "kind": "encode_ffmpeg",
+                  "cfg": {
+                    "codec": "h264",
+                    "hwaccel": "none",
+                    "bitrate": 4000000,
+                    "output_stream_id": 100,
+                    "frame_width": 1920,
+                    "frame_height": 1080
+                  },
+                  "queue_depth": 4,
+                  "children": [
+                    {
+                      "id": "record",
+                      "kind": "store",
+                      "cfg": {
+                        "mode": "continuous",
+                        "root": "/data/events",
+                        "monitor_id": 1,
+                        "stream_filter": [
+                          100
+                        ]
+                      },
+                      "queue_depth": 120
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

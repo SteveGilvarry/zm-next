@@ -861,6 +861,8 @@ int handle_start(zm_plugin_t* plugin, zm_host_api_t* host, void* host_ctx,
         st->mode = parse_mode(j.value("mode", std::string("continuous")));
         st->root = j.value("root", get_default_root());
         st->monitor_id = j.value("monitor_id", 0);
+        if (j.value("allow_unmasked", false))
+            slog(st, ZM_LOG_WARN, "store: allow_unmasked is set; this node may record video no privacy mask touched");
         st->max_secs = j.value("max_secs", 300);
         st->pre_roll_sec = j.value("pre_roll_sec", 5);
         st->post_roll_sec = j.value("post_roll_sec", 10);
