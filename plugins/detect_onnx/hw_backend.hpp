@@ -62,7 +62,10 @@ struct MotionParams {
     int pixel_threshold = 0;  // per-cell |luma diff| that counts as changed
     int min_cells = 0;        // changed cells needed before the gate fires
     int luma_jump = 0;        // suppress a frame whose mean luma jumps by more than this (exposure change)
-    int max_regions = 0;      // cap for the multi-region path (CUDA ZM_MOTION_REGIONS=1)
+    int max_regions = 0;      // cap for the multi-region path
+    int regions = 0;          // 1 = one region per mover instead of one merged box (CUDA); there
+                              // min_cells is the size a single mover needs, not the frame total,
+                              // and defaults to default_mover_cells()
 };
 
 // What the gate measured on the last motion() call. hist[d] counts the grid
@@ -73,6 +76,12 @@ struct MotionStats {
     int changed = 0;               // cells over the threshold in force
     unsigned int hist[kBins] = {};
 };
+
+// Default min_cells for the one-box gate and for the per-mover gate. The second
+// is what agreed best with zmc and with moving objects on 4K road footage
+// (docs/Performance.md): 16 cells at 3840x2160 with 8 px cells.
+inline int default_gate_cells(int cells) { return cells / 400 > 8 ? cells / 400 : 8; }
+inline int default_mover_cells(int cells) { return cells / 8000 > 2 ? cells / 8000 : 2; }
 
 class HwBackend {
 public:

@@ -17,6 +17,7 @@ build, sudo, and a second machine on the LAN for viewers.
 | `run_motion_agreement.sh` | server (sudo) | Replays clips once to a zmc replay monitor (full-frame zone) and to one zm-core worker per gate setting at the same time, logs both against the wall clock, restores the monitor. Uses port 8654, since ZoneMinder's `zm_rtsp_server` may hold 8554. |
 | `agree.py` | server | Scores a `run_motion_agreement.sh` run: per clip and gate setting, seconds and episodes of motion against zmc. |
 | `gate_sim.py` | server | Replays gate decisions offline from a `ZM_GATE_DUMP` file (per-frame difference histogram and full-frame detections, CUDA) and scores fixed, persistent and self-tuning settings against zmc and against moving objects; `--events` scores real workers' logs instead. |
+| `run_zmc_sweep.sh` | server (sudo) | Several zmc replay monitors on one replay, each with its own zone and blend settings (`SETS="101:thr=40 102:blob=0.2"`), to tune zmc against a reference; restores every monitor and zone. Score with `gate_sim.py --zmc-sweep`. |
 | `install_zmnext_opt.sh` | server | Installs a build self-contained under `/opt/zm-next` (binary, plugins, libraries with `$ORIGIN` runpaths, model) for zm-api to spawn. |
 
 Recording clips from the cameras: `ffmpeg -rtsp_transport tcp -i <camera url> -t 900 -c copy -an clip.mp4`
