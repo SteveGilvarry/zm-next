@@ -4,6 +4,7 @@
   "description": "Decodes compressed video with FFmpeg, optionally on the GPU, and forwards raw frames in the chosen pixel format.",
   "x-plugin-kind": "decode_ffmpeg",
   "x-plugin-version": "1.0.0",
+  "x-frames": {"in": "compressed", "out": "decoded"},
   "type": "object",
   "additionalProperties": false,
   "properties": {

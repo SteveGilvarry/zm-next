@@ -161,6 +161,39 @@ TEST(WorkerConfig, NodeRules) {
     EXPECT_TRUE(has_error(validate_pipeline(p, cat, {{"k", 5}}), "secrets.k", "must be a string"));
 }
 
+TEST(WorkerConfig, PlacementFollowsTheFramesEachPluginTakes) {
+    Catalog cat = test_catalog();
+    auto add = [&](const char* kind, const char* frames) {
+        PluginInfo p;
+        p.kind = kind;
+        p.schema = json::parse(std::string(R"({"type":"object","x-frames":)") + frames + "}");
+        cat.plugins.push_back(p);
+    };
+    add("decode_ffmpeg", R"({"in":"compressed","out":"decoded"})");
+    add("encode_ffmpeg", R"({"in":"decoded","out":"compressed"})");
+    add("privacy_mask", R"({"in":"decoded"})");
+    add("store", R"({"in":"compressed"})");
+    auto node = [](const char* kind, json children = json::array()) {
+        return json{{"kind", kind}, {"children", children}};
+    };
+    auto check = [&](const json& top) { return validate_pipeline({{"plugins", json::array({top})}}, cat, json::object()); };
+
+    // The masked recording chain, with a passthrough store beside it and a
+    // plugin that says nothing about frames (tracker) in the middle.
+    const auto ok = check(node("capture_file", {node("store"),
+        node("decode_ffmpeg", {node("tracker", {node("privacy_mask", {node("encode_ffmpeg", {node("store")})})})})}));
+    EXPECT_TRUE(ok.empty()) << dump(ok);
+
+    const auto bad = check(node("capture_file", {
+        node("privacy_mask"),                                          // nothing decoded to mask
+        node("decode_ffmpeg", {node("privacy_mask", {node("store")}),  // no encoder before the store
+                               node("encode_ffmpeg", {node("privacy_mask")})})}));
+    EXPECT_TRUE(has_error(bad, "plugins[0].children[0]", "privacy_mask takes decoded video")) << dump(bad);
+    EXPECT_TRUE(has_error(bad, "plugins[0].children[1].children[0].children[0]", "store takes compressed video"));
+    EXPECT_TRUE(has_error(bad, "plugins[0].children[1].children[1].children[0]", "its parent encode_ffmpeg sends compressed"));
+    EXPECT_EQ(bad.size(), 3u) << dump(bad);
+}
+
 TEST(WorkerConfig, ResolveReplacesReferencesAndRecordsPointers) {
     const json p = pipeline_with({{"url", "rtsp://h/"},
                                   {"username", {{"$secret", "u"}}},

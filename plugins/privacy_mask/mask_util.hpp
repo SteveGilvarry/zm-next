@@ -68,10 +68,11 @@ inline bool point_in_polygon(const std::vector<Pt>& poly, float x, float y) {
     return inside;
 }
 
-// Set every pixel whose center lies inside `poly` to 0 (black). Pixels outside
-// the polygon are left untouched. Operates only within the polygon bbox.
+// Set every pixel whose center lies inside `poly` to `fill` (0 = black; 128 is
+// the neutral value for a chroma plane). Pixels outside the polygon are left
+// untouched. Operates only within the polygon bbox.
 inline void black_region(uint8_t* px, int w, int h, int channels,
-                         const std::vector<Pt>& poly) {
+                         const std::vector<Pt>& poly, uint8_t fill = 0) {
     if (!px || w <= 0 || h <= 0 || channels <= 0) return;
     const BBox b = polygon_bbox(poly, w, h);
     if (!b.valid()) return;
@@ -80,7 +81,7 @@ inline void black_region(uint8_t* px, int w, int h, int channels,
             if (point_in_polygon(poly, static_cast<float>(x) + 0.5f,
                                  static_cast<float>(y) + 0.5f)) {
                 uint8_t* p = px + (static_cast<size_t>(y) * w + x) * channels;
-                for (int c = 0; c < channels; ++c) p[c] = 0;
+                for (int c = 0; c < channels; ++c) p[c] = fill;
             }
         }
     }

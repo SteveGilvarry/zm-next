@@ -159,8 +159,13 @@ optional with the defaults shown. Common keys:
   thresholds, ...).
 - **motion_pixel_diff** — `frame_width`/`frame_height`, `out_width`/`out_height`,
   pixel/blob thresholds, zone-aware options.
-- **privacy_mask** — obscures regions in decoded RGB24/gray frames, never the
-  caller's buffer. `units` ("pixels" | "percent"; percent regions land in the
+- **privacy_mask** — obscures regions in decoded RGB24, gray or YUV420P frames,
+  never the caller's buffer. It masks only what flows through it: it must sit
+  below a decoder, and a recording of the masked picture needs `encode_ffmpeg`
+  and then `store` below it (`configure` rejects other placements). A `store`
+  directly under the capture still records the camera's own unmasked packets,
+  and so does live view, which takes its video from the capture. A frame it
+  cannot mask (a GPU surface) is dropped unless `on_size_mismatch` is "pass". `units` ("pixels" | "percent"; percent regions land in the
   same place on any stream or resolution), `frame_width`/`frame_height` (only
   needed when no `decode_ffmpeg` upstream announces the frame size in a
   `DecodedFormat` event), `on_size_mismatch` ("black" | "pass"; a frame whose
@@ -180,6 +185,16 @@ optional with the defaults shown. Common keys:
   the top `head_fraction`, 0.3, of person boxes). Logs `privacy_mask stats`
   (frames/masked/boxes) every 500 frames and on stop. A frame the detectors
   miss for longer than `hold_ms` passes unmasked.
+
+  A masked recording:
+
+  ```
+  capture -> decode_ffmpeg -> privacy_mask -> encode_ffmpeg -> store
+  ```
+
+  This costs a decode and an encode per camera, and the recording is at the
+  encoder's quality, not the camera's. Masks drawn by the camera itself cost
+  nothing here; see `docs/ONVIF_Integration.md`.
 
 ## Detect / recognize
 - **detect_onnx** — `model_path`, `input_size` (640), `conf_threshold` (0.25),

@@ -4,6 +4,7 @@
   "description": "Records compressed media to disk as continuous segments, event clips, or both, and registers each file as a ZoneMinder event with zm-api.",
   "x-plugin-kind": "store",
   "x-plugin-version": "1.0.0",
+  "x-frames": {"in": "compressed"},
   "type": "object",
   "additionalProperties": false,
   "properties": {

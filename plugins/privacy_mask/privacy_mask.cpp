@@ -15,9 +15,11 @@
 //             before forwarding the frame, so the boxes for frame N are already
 //             here when frame N arrives. See dynamic_mask.hpp.
 //
-// It only touches uncompressed CPU frames (RGB24 / GRAYSCALE) matching the
-// optional stream filter. Compressed packets, GPU surfaces and other streams
-// are forwarded unchanged.
+// It masks uncompressed CPU frames (RGB24, GRAYSCALE, YUV420P) matching the
+// optional stream filter. Compressed packets and other streams are forwarded
+// unchanged; a compressed stream cannot be masked, so the node belongs below a
+// decoder. A frame it cannot mask, such as a GPU surface, is dropped unless
+// on_size_mismatch is "pass".
 //
 // FRAME SIZE: a decoded frame has no dimensions in its header. The plugin takes
 // them from the decoder's DecodedFormat event for the stream, or from
@@ -160,12 +162,37 @@ void forwardFrame(PrivacyMaskCtx* ctx, const void* buf, size_t size) {
         ctx->host->on_frame(ctx->hostCtx, buf, size);
 }
 
-// Returns channel count for a maskable uncompressed format, or 0 otherwise.
-int channels_for_hw_type(uint32_t hw_type) {
+enum class FrameKind { Maskable, Compressed, Unmaskable };
+
+FrameKind classify(uint32_t hw_type, zm::privacy::Layout& layout) {
     switch (hw_type) {
-        case ZM_FRAME_RGB24:     return 3;
-        case ZM_FRAME_GRAYSCALE: return 1;
-        default:                 return 0;  // compressed / GPU / yuv — skip
+        case ZM_FRAME_RGB24:     layout = zm::privacy::Layout::Rgb24;   return FrameKind::Maskable;
+        case ZM_FRAME_GRAYSCALE: layout = zm::privacy::Layout::Gray;    return FrameKind::Maskable;
+        case ZM_FRAME_YUV420P:   layout = zm::privacy::Layout::Yuv420p; return FrameKind::Maskable;
+        case ZM_FRAME_COMPRESSED:
+        case ZM_FRAME_COMPRESSED_AUDIO: return FrameKind::Compressed;
+        default:                 return FrameKind::Unmaskable;   // GPU surfaces and anything unknown
+    }
+}
+
+// Mask one plane of `channels` bytes per pixel. `fill` is what black means on
+// this plane: 0 for RGB, gray and luma, 128 for chroma.
+void maskPlane(const PrivacyMaskCtx* ctx, uint8_t* px, int w, int h, int channels,
+               const std::vector<zm::privacy::Rect>& rects,
+               const std::vector<std::vector<zm::privacy::Pt>>& polys, int blurSize, uint8_t fill) {
+    for (const auto& r : rects) {
+        switch (ctx->mode) {
+            case MaskMode::Black:    zm::privacy::black_rect(px, w, h, channels, r, fill); break;
+            case MaskMode::Pixelate: zm::privacy::pixelate_rect(px, w, h, channels, r, blurSize); break;
+            case MaskMode::Blur:     zm::privacy::blur_rect(px, w, h, channels, r, blurSize); break;
+        }
+    }
+    for (const auto& poly : polys) {
+        switch (ctx->mode) {
+            case MaskMode::Black:    zm::privacy::black_region(px, w, h, channels, poly, fill); break;
+            case MaskMode::Pixelate: zm::privacy::pixelate_region(px, w, h, channels, poly, blurSize); break;
+            case MaskMode::Blur:     zm::privacy::blur_region(px, w, h, channels, poly, blurSize); break;
+        }
     }
 }
 
@@ -287,9 +314,10 @@ void privacy_mask_on_frame(zm_plugin_t* plugin, const void* buf, size_t size) {
 
     const auto* hdr = static_cast<const zm_frame_hdr_t*>(buf);
 
-    const int channels = channels_for_hw_type(hdr->hw_type);
-    if (channels == 0 || (ctx->regions.empty() && !ctx->dyn)) {
-        forwardFrame(ctx, buf, size);  // not maskable / nothing to do
+    zm::privacy::Layout layout = zm::privacy::Layout::Rgb24;
+    const FrameKind kind = classify(hdr->hw_type, layout);
+    if (kind == FrameKind::Compressed || (ctx->regions.empty() && !ctx->dyn)) {
+        forwardFrame(ctx, buf, size);  // audio and compressed video pass; or nothing to do
         return;
     }
 
@@ -300,14 +328,24 @@ void privacy_mask_on_frame(zm_plugin_t* plugin, const void* buf, size_t size) {
         return;
     }
 
+    if (kind == FrameKind::Unmaskable) {
+        // Pixels that are not in host memory cannot be masked or blacked here.
+        if (ctx->framesBlacked++ == 0)
+            ZM_LOG_ERROR("privacy_mask: stream %u frame type %u cannot be masked (decode to rgb24, gray or "
+                         "yuv420p in host memory); %s", hdr->stream_id, hdr->hw_type,
+                         ctx->blackOnMismatch ? "dropping these frames" : "passing frames UNMASKED");
+        if (!ctx->blackOnMismatch) forwardFrame(ctx, buf, size);
+        return;
+    }
+
     const size_t payload = size - sizeof(zm_frame_hdr_t);
     zm::privacy::Size fs;
     if (ctx->sizes) {
         std::lock_guard<std::mutex> lock(ctx->sizes->mutex);
-        fs = ctx->sizes->book.resolve(static_cast<int>(hdr->stream_id), channels, payload,
+        fs = ctx->sizes->book.resolve(static_cast<int>(hdr->stream_id), layout, payload,
                                       {ctx->frameWidth, ctx->frameHeight});
     } else {
-        fs = zm::privacy::SizeBook().resolve(0, channels, payload, {ctx->frameWidth, ctx->frameHeight});
+        fs = zm::privacy::SizeBook().resolve(0, layout, payload, {ctx->frameWidth, ctx->frameHeight});
     }
     if (!fs.valid()) {
         // The pixels cannot be addressed, so nothing can be masked in place.
@@ -317,6 +355,7 @@ void privacy_mask_on_frame(zm_plugin_t* plugin, const void* buf, size_t size) {
                          ctx->blackOnMismatch ? "blacking out whole frames" : "passing frames UNMASKED");
         if (!ctx->blackOnMismatch) { forwardFrame(ctx, buf, size); return; }
         std::vector<uint8_t> black(static_cast<const uint8_t*>(buf), static_cast<const uint8_t*>(buf) + size);
+        // Zero is black for RGB and gray; for YUV it is dark green, which hides the picture as well.
         std::memset(black.data() + sizeof(zm_frame_hdr_t), 0, payload);
         forwardFrame(ctx, black.data(), black.size());
         return;
@@ -355,26 +394,21 @@ void privacy_mask_on_frame(zm_plugin_t* plugin, const void* buf, size_t size) {
                               static_cast<const uint8_t*>(buf) + size);
     uint8_t* px = copy.data() + sizeof(zm_frame_hdr_t);
 
-    for (const auto& r : rects) {
-        switch (ctx->mode) {
-            case MaskMode::Black:    zm::privacy::black_rect(px, w, h, channels, r); break;
-            case MaskMode::Pixelate: zm::privacy::pixelate_rect(px, w, h, channels, r, ctx->blurSize); break;
-            case MaskMode::Blur:     zm::privacy::blur_rect(px, w, h, channels, r, ctx->blurSize); break;
-        }
-    }
-
-    for (const auto& poly : ctx->fittedRegions) {
-        switch (ctx->mode) {
-            case MaskMode::Black:
-                zm::privacy::black_region(px, w, h, channels, poly);
-                break;
-            case MaskMode::Pixelate:
-                zm::privacy::pixelate_region(px, w, h, channels, poly, ctx->blurSize);
-                break;
-            case MaskMode::Blur:
-                zm::privacy::blur_region(px, w, h, channels, poly, ctx->blurSize);
-                break;
-        }
+    if (layout == zm::privacy::Layout::Yuv420p) {
+        // Luma at full size, then the two chroma planes at half size.
+        const int cw = (w + 1) / 2, chh = (h + 1) / 2;
+        std::vector<zm::privacy::Rect> halfRects;
+        for (const auto& r : rects) halfRects.push_back({r.x0 / 2, r.y0 / 2, (r.x1 + 1) / 2, (r.y1 + 1) / 2});
+        std::vector<std::vector<zm::privacy::Pt>> halfPolys;
+        for (const auto& poly : ctx->fittedRegions) halfPolys.push_back(zm::privacy::halve(poly));
+        const int halfBlur = std::max(1, ctx->blurSize / 2);
+        maskPlane(ctx, px, w, h, 1, rects, ctx->fittedRegions, ctx->blurSize, 0);
+        uint8_t* u = px + static_cast<size_t>(w) * h;
+        maskPlane(ctx, u, cw, chh, 1, halfRects, halfPolys, halfBlur, 128);
+        maskPlane(ctx, u + static_cast<size_t>(cw) * chh, cw, chh, 1, halfRects, halfPolys, halfBlur, 128);
+    } else {
+        maskPlane(ctx, px, w, h, layout == zm::privacy::Layout::Gray ? 1 : 3, rects, ctx->fittedRegions,
+                  ctx->blurSize, 0);
     }
 
     forwardFrame(ctx, copy.data(), copy.size());

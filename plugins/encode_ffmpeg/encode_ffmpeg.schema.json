@@ -4,6 +4,7 @@
   "description": "Encodes raw RGB24, grayscale or YUV420P frames to H.264 or H.265 with FFmpeg and forwards the compressed packets downstream.",
   "x-plugin-kind": "encode_ffmpeg",
   "x-plugin-version": "1.0.0",
+  "x-frames": {"in": "decoded", "out": "compressed"},
   "type": "object",
   "additionalProperties": false,
   "properties": {

@@ -1,9 +1,10 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "privacy_mask",
-  "description": "Obscures fixed regions and detected objects in decoded RGB24 or grayscale frames before they reach later plugins.",
+  "description": "Obscures fixed regions and detected objects in decoded RGB24, grayscale or YUV420P frames before they reach later plugins. Must sit below a decoder; to record the masked picture, put encode_ffmpeg and then store below it.",
   "x-plugin-kind": "privacy_mask",
   "x-plugin-version": "1.0.0",
+  "x-frames": {"in": "decoded"},
   "type": "object",
   "additionalProperties": false,
   "properties": {
@@ -50,7 +51,7 @@
       "type": "string",
       "enum": ["black", "pass"],
       "default": "black",
-      "description": "What to do with a frame whose size matches neither the decoder's announcement nor frame_width and frame_height: black it out whole, or pass it unmasked."
+      "description": "What to do with a frame that cannot be masked. One whose size matches neither the decoder's announcement nor frame_width and frame_height is blacked out whole; one whose pixels are not in host memory (a GPU surface) is dropped. \"pass\" forwards both unmasked."
     },
     "regions": {
       "type": "array",
