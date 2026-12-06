@@ -35,10 +35,22 @@ struct Rect {
     bool valid() const { return x1 > x0 && y1 > y0; }
 };
 
-// A box from an event, in source pixels (x, y, w, h).
+// A box from an event, in source pixels (x, y, w, h). frame_w / frame_h are the
+// size of the frame those pixels are in, 0 when the event did not say.
 struct Box {
     float x = 0, y = 0, w = 0, h = 0;
+    float frame_w = 0, frame_h = 0;
 };
+
+// The box in pixels of a fw x fh frame. Unchanged when its own frame size is
+// unknown or already that.
+inline Box fit_to_frame(Box b, int fw, int fh) {
+    if (b.frame_w <= 0 || b.frame_h <= 0 || fw <= 0 || fh <= 0) return b;
+    const float sx = fw / b.frame_w, sy = fh / b.frame_h;
+    b.x *= sx; b.w *= sx; b.y *= sy; b.h *= sy;
+    b.frame_w = static_cast<float>(fw); b.frame_h = static_cast<float>(fh);
+    return b;
+}
 
 // Grow a box by `padding` of its size on every side and clamp to the frame.
 inline Rect expand_clamp(const Box& b, float padding, int fw, int fh) {

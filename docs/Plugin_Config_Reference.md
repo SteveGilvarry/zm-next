@@ -159,7 +159,11 @@ optional with the defaults shown. Common keys:
 - **motion_pixel_diff** — `frame_width`/`frame_height`, `out_width`/`out_height`,
   pixel/blob thresholds, zone-aware options.
 - **privacy_mask** — obscures regions in decoded RGB24/gray frames, never the
-  caller's buffer. `frame_width`/`frame_height` (required), `mode` ("black" |
+  caller's buffer. `units` ("pixels" | "percent"; percent regions land in the
+  same place on any stream or resolution), `frame_width`/`frame_height` (only
+  needed when no `decode_ffmpeg` upstream announces the frame size in a
+  `DecodedFormat` event), `on_size_mismatch` ("black" | "pass"; a frame whose
+  size cannot be worked out is blacked out whole unless this is "pass"), `mode` ("black" |
   "blur" | "pixelate"; pixelate is the usual choice for identities),
   `blur_size` (16; blur radius or pixelate block px), `stream_filter`.
   Static: `regions` (array of polygons `[[x,y],...]`); place right after decode

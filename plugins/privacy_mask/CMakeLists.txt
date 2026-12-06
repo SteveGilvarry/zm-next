@@ -42,3 +42,9 @@ target_include_directories(test_dynamic_mask PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}
 target_link_libraries(test_dynamic_mask PRIVATE GTest::gtest_main)
 set_target_properties(test_dynamic_mask PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 add_test(NAME PrivacyDynamicMaskTest COMMAND $<TARGET_FILE:test_dynamic_mask>)
+
+add_executable(test_frame_size tests/test_frame_size.cpp)
+target_include_directories(test_frame_size PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(test_frame_size PRIVATE GTest::gtest_main)
+set_target_properties(test_frame_size PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+add_test(NAME PrivacyFrameSizeTest COMMAND $<TARGET_FILE:test_frame_size>)
