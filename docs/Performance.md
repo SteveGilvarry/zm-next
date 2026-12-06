@@ -247,6 +247,9 @@ to 100% per clip; precision 100% except at night, 77%).
 | default, `persist_frames` 3 | 1,514 | 90% | 91% | 79% | 87% |
 | default, `self_tune` | 1,472 | 89% | 92% | 79% | 87% |
 | `min_cells` 65, `self_tune` (simulated) | 1,536 | 91% | 91% | 79% | 86% |
+| `multi_region`, `persist_frames` 3 (16 cells per mover) | 1,512 | 96% | 97% | 88% | 91% |
+| `multi_region`, 324 cells per mover | 784 | 72% | 100% | 66% | 70% |
+| `multi_region`, `self_tune` | 1,434 | 92% | 96% | 83% | 91% |
 
 Percentages allow one second either way, except the two "same" columns, which count exact seconds.
 No setting missed any of zmc's 50 motion episodes or the 57 moving-object episodes (seconds joined
@@ -264,8 +267,18 @@ What the numbers say:
   (65 cells: 68% to 86% agreement with moving objects).
 - The remaining gap to zmc is at night, where zmc alarms in 429 seconds and objects move in 298.
   zmc compares against a blended reference image, so a slow change (headlight glow) keeps it in alarm.
-- The CUDA gate reports one merged box, which covered over half the frame in nearly every firing
-  second, so inference runs on most of the frame whenever anything moves.
+- The CUDA gate's one merged box covered 88% of the frame on average when it fired, so inference
+  ran on most of the frame whenever anything moved, and a zone could not narrow it: with a zone over
+  the sky only, 530 of 3,105 frames still fired. `motion.multi_region` reports each mover separately:
+  inference covers 4% of the frame, the same sky zone lets 4 firings through, and it is the closest
+  setting to both references. There `min_cells` is the size one mover needs, so the one-box default
+  (324 cells at 4K) is far too large; the per-mover default is `max(2, cells/8000)`, 16 at 4K.
+
+Tuning zmc the other way, against the moving-object reference, found nothing better than its
+defaults (`run_zmc_sweep.sh`, scored with `gate_sim.py --zmc-sweep`). zmc's defaults agree with moving
+objects in about 86% of seconds; MinPixelThreshold 40 gave 82%, alarm, filter and blob sizes of 0.2%
+gave 81%, and RefBlendPerc 12 gave 85%. Each trims false alarms at night and loses more real motion
+elsewhere.
 
 ### Issues found while setting this up
 
