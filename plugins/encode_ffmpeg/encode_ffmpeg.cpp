@@ -93,6 +93,7 @@ struct EncoderCtx {
     void* host_ctx = nullptr;
     std::mutex mtx;
     uint64_t frames_encoded = 0;
+    int output_stream_id = -1;   // stream id of the encoded packets; -1 keeps the input's
     uint64_t packets_out = 0;
     int encode_errors = 0;
 
@@ -110,6 +111,7 @@ static void forward_packet(EncoderCtx* ctx, const AVPacket* pkt,
     std::vector<uint8_t> out_buf(sizeof(zm_frame_hdr_t) + pkt->size);
     zm_frame_hdr_t out_hdr = in_hdr;
     out_hdr.hw_type = ZM_FRAME_COMPRESSED;
+    if (ctx->output_stream_id >= 0) out_hdr.stream_id = (uint32_t)ctx->output_stream_id;
     out_hdr.handle = 0;
     out_hdr.bytes = (uint32_t)pkt->size;
     out_hdr.flags = (pkt->flags & AV_PKT_FLAG_KEY) ? 1u : 0u;
@@ -326,6 +328,7 @@ static int process_start(zm_plugin_t* plugin, zm_host_api_t* host,
         ctx->cfg_width = cfg.value("frame_width", 0);
         ctx->cfg_height = cfg.value("frame_height", 0);
         ctx->stream_filter = cfg.value("stream_filter", -1);
+        ctx->output_stream_id = cfg.value("output_stream_id", -1);
     } catch (...) {
         log(host, host_ctx, 3, "encode_ffmpeg: failed to parse config");
         delete ctx;
@@ -373,7 +376,10 @@ static void process_on_frame(zm_plugin_t* plugin, const void* buf, size_t size) 
     height = ctx->enc_height;
 
     if (!ctx->metadata_published) {
-        publish_stream_metadata(ctx, hdr->stream_id);
+        // Under its own id the encoded stream cannot be mistaken for the
+        // camera's: a store or the worker socket picks one or the other.
+        publish_stream_metadata(ctx, ctx->output_stream_id >= 0 ? (uint32_t)ctx->output_stream_id
+                                                                : hdr->stream_id);
         ctx->metadata_published = true;
     }
 

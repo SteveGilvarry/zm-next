@@ -175,6 +175,10 @@ either side optional. `configure` rejects a node whose `in` differs from what it
 input sends compressed video; a plugin with no `out` passes on what it received). So `privacy_mask`
 under a capture, or `store` under a decoder or a mask with no encoder between, is an
 `invalid_config` error and no longer a pipeline that runs and silently does nothing.
+`"x-privacy": "mask"` marks a plugin that hides parts of the picture and `"x-privacy": "sink"` one
+that writes video or stills to disk. A pipeline with a mask may not have a sink outside the masked
+branch, or a `worker_stream` that is not a masked encoder's output, without the overrides listed
+under **privacy_mask** in `docs/Plugin_Config_Reference.md`.
 `tools/check_plugin_schemas.py` (ctest `PluginSchemaCheck`) fails when a schema property isn't read
 by the source or the source reads a key the schema doesn't account for.
 
@@ -237,7 +241,8 @@ The same message rotates a password: configure again with a new `secrets` map.
   `exclusiveMinimum`, `exclusiveMaximum`, `properties`, `required`, `additionalProperties`,
   `items`); others are ignored. A plugin without a schema only has its `$secret` references checked.
   Node keys are limited to `id`, `kind`, `cfg`/`config`, `children`, `queue_depth`, and
-  `worker_stream` (top-level node only; see `docs/Plugin_Config_Reference.md`); `path` is
+  `worker_stream` and `allow_unmasked_live` (top-level node only; see
+  `docs/Plugin_Config_Reference.md`); `path` is
   rejected, so a control peer can't make the worker load an arbitrary library. Error messages never
   include the rejected value.
 - Other failures: `message` `"apply_failed"` with `data.error` when the pipeline validates but a

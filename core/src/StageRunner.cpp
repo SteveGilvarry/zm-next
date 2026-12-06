@@ -1,4 +1,8 @@
 #include "zm/StageRunner.hpp"
+#include "zm/WorkerLink.hpp"
+#include "zm_plugin.h"
+
+#include <memory>
 
 #include <iostream>
 
@@ -43,6 +47,16 @@ void StageRunner::deliver(const void* buf, size_t size) {
 }
 
 void StageRunner::forwardToChildren(const void* buf, size_t size) {
+    if (link_ && buf && size >= sizeof(zm_frame_hdr_t)) {
+        const auto* hdr = static_cast<const zm_frame_hdr_t*>(buf);
+        const bool keyframe = (hdr->flags & 1) != 0;
+        if (hdr->hw_type == ZM_FRAME_COMPRESSED && hdr->stream_id == link_stream_ &&
+            link_->carriesCaptureStream(hdr->stream_id) && link_->wantsMedia(keyframe)) {
+            const auto* payload = static_cast<const uint8_t*>(buf) + sizeof(zm_frame_hdr_t);
+            link_->sendMedia(1u /*video*/, keyframe, static_cast<int64_t>(hdr->pts_usec),
+                             std::make_shared<std::vector<uint8_t>>(payload, payload + (size - sizeof(zm_frame_hdr_t))));
+        }
+    }
     for (auto* child : children_) {
         if (child) child->deliver(buf, size);
     }

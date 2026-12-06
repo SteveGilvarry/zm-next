@@ -5,9 +5,15 @@
   "x-plugin-kind": "store",
   "x-plugin-version": "1.0.0",
   "x-frames": {"in": "compressed"},
+  "x-privacy": "sink",
   "type": "object",
   "additionalProperties": false,
   "properties": {
+    "allow_unmasked": {
+      "type": "boolean",
+      "description": "Only matters in a pipeline that has a privacy_mask: configure rejects this node unless it sits below the mask or this is true. Set it to keep an unmasked copy on purpose.",
+      "default": false
+    },
     "mode": {
       "type": "string",
       "enum": [
