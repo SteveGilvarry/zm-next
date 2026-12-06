@@ -168,8 +168,13 @@ reconfiguring.
 Each plugin ships `plugins/<kind>/<kind>.schema.json`, a JSON Schema (2020-12 subset: `type`,
 `properties`, `required`, `enum`, `minimum`/`maximum`, `items`, `additionalProperties`, `default`,
 `description`, `oneOf`), copied next to the built library and installed with it. Extra keywords:
-`x-plugin-kind`, `x-plugin-version`, `"x-secret": true` on secret properties, and `x-not-config`,
-the keys the plugin's source reads that aren't config (event fields, server responses).
+`x-plugin-kind`, `x-plugin-version`, `"x-secret": true` on secret properties, `x-not-config`,
+the keys the plugin's source reads that aren't config (event fields, server responses), and
+`x-frames`, the video a plugin takes and sends on: `{"in": "compressed" | "decoded", "out": ...}`,
+either side optional. `configure` rejects a node whose `in` differs from what its parent sends (an
+input sends compressed video; a plugin with no `out` passes on what it received). So `privacy_mask`
+under a capture, or `store` under a decoder or a mask with no encoder between, is an
+`invalid_config` error and no longer a pipeline that runs and silently does nothing.
 `tools/check_plugin_schemas.py` (ctest `PluginSchemaCheck`) fails when a schema property isn't read
 by the source or the source reads a key the schema doesn't account for.
 

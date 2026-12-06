@@ -23,6 +23,19 @@ struct Size {
     bool operator==(const Size& o) const { return w == o.w && h == o.h; }
 };
 
+// How a frame's pixels are laid out. Yuv420p is planar: a full-size luma plane,
+// then two chroma planes of half the width and height (rounded up).
+enum class Layout { Gray, Rgb24, Yuv420p };
+
+inline std::size_t frame_bytes(Size s, Layout l) {
+    const std::size_t px = static_cast<std::size_t>(s.w) * s.h;
+    switch (l) {
+        case Layout::Gray:  return px;
+        case Layout::Rgb24: return px * 3;
+        default:            return px + 2 * (static_cast<std::size_t>((s.w + 1) / 2) * ((s.h + 1) / 2));
+    }
+}
+
 // Sizes decoders have announced, per stream. Two decode nodes can decode one
 // stream at different scales, so a stream may have more than one.
 class SizeBook {
@@ -35,18 +48,19 @@ public:
         if (v.size() > 8) v.erase(v.begin());
     }
 
-    // The size of a `payload`-byte frame of `channels` bytes per pixel on this
-    // stream: an announced size that fits exactly, else the configured one if
-    // the payload is at least that large (as before percent support). Invalid
-    // when neither fits.
-    Size resolve(int stream, int channels, std::size_t payload, Size configured) const {
+    // The size of a `payload`-byte frame on this stream: an announced size
+    // that fits exactly, else the configured one if the payload is at least
+    // that large (as before percent support). Invalid when neither fits.
+    Size resolve(int stream, Layout layout, std::size_t payload, Size configured) const {
         auto it = sizes_.find(stream);
         if (it != sizes_.end())
             for (auto s = it->second.rbegin(); s != it->second.rend(); ++s)
-                if (static_cast<std::size_t>(s->w) * s->h * channels == payload) return *s;
-        if (configured.valid() && payload >= static_cast<std::size_t>(configured.w) * configured.h * channels)
-            return configured;
+                if (frame_bytes(*s, layout) == payload) return *s;
+        if (configured.valid() && payload >= frame_bytes(configured, layout)) return configured;
         return {};
+    }
+    Size resolve(int stream, int channels, std::size_t payload, Size configured) const {
+        return resolve(stream, channels == 1 ? Layout::Gray : Layout::Rgb24, payload, configured);
     }
 
 private:
@@ -58,6 +72,14 @@ inline std::vector<Pt> percent_to_pixels(const std::vector<Pt>& poly, Size frame
     std::vector<Pt> out;
     out.reserve(poly.size());
     for (const Pt& p : poly) out.push_back({p.x * frame.w / 100.0f, p.y * frame.h / 100.0f});
+    return out;
+}
+
+// A polygon or rectangle on the luma plane, moved to a half-size chroma plane.
+inline std::vector<Pt> halve(const std::vector<Pt>& poly) {
+    std::vector<Pt> out;
+    out.reserve(poly.size());
+    for (const Pt& p : poly) out.push_back({p.x / 2, p.y / 2});
     return out;
 }
 

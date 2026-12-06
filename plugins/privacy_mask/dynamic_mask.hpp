@@ -77,11 +77,11 @@ inline Box head_of(const Box& person, float fraction) {
 // point-in-polygon test the static region helpers need, and the blur is a
 // separable running sum: O(area) regardless of radius.
 // ---------------------------------------------------------------------------
-inline void black_rect(uint8_t* px, int w, int h, int ch, const Rect& r) {
+inline void black_rect(uint8_t* px, int w, int h, int ch, const Rect& r, uint8_t fill = 0) {
     if (!px || !r.valid() || r.x1 > w || r.y1 > h) return;
     const size_t rowBytes = static_cast<size_t>(r.x1 - r.x0) * ch;
     for (int y = r.y0; y < r.y1; ++y)
-        std::memset(px + (static_cast<size_t>(y) * w + r.x0) * ch, 0, rowBytes);
+        std::memset(px + (static_cast<size_t>(y) * w + r.x0) * ch, fill, rowBytes);
 }
 
 inline void pixelate_rect(uint8_t* px, int w, int h, int ch, const Rect& r, int block) {

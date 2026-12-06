@@ -62,8 +62,20 @@ void check_refs(const json& value, const std::string& path, const json& secrets,
     }
 }
 
+// What a plugin's schema says about the frames it takes and sends on
+// ("x-frames": {"in": ..., "out": ...}, each "compressed" or "decoded").
+// Empty when the schema does not say.
+std::string frames_of(const PluginInfo* info, const char* side) {
+    if (!info || !info->schema.is_object() || !info->schema.contains("x-frames")) return {};
+    const json& f = info->schema["x-frames"];
+    return f.is_object() && f.contains(side) && f[side].is_string() ? f[side].get<std::string>() : std::string();
+}
+
+// `incoming` is the kind of video frame the parent sends ("" when unknown) and
+// `parentKind` names it for the error text.
 void validate_node(const json& node, const std::string& path, const Catalog& catalog,
-                   const json& secrets, std::vector<ConfigError>& errors, bool top) {
+                   const json& secrets, std::vector<ConfigError>& errors, bool top,
+                   const std::string& incoming = {}, const std::string& parentKind = {}) {
     static const std::set<std::string> kNodeKeys = {"id", "kind", "cfg", "config", "children", "queue_depth",
                                                     "worker_stream"};
     if (!node.is_object()) {
@@ -110,13 +122,28 @@ void validate_node(const json& node, const std::string& path, const Catalog& cat
         }
     }
 
+    // Placement: a plugin that only works on one kind of frame must sit where
+    // that kind arrives. privacy_mask below a capture would mask nothing, and a
+    // store below a decoder would record nothing, both without any error.
+    const std::string kind = info ? info->kind : std::string();
+    const std::string wants = frames_of(info, "in");
+    if (!top && !wants.empty() && !incoming.empty() && wants != incoming) {
+        const std::string fix = wants == "decoded" ? "put it below a decoder such as decode_ffmpeg"
+                                                   : "put it below the capture, or below an encoder such as "
+                                                     "encode_ffmpeg to record what the plugins above it changed";
+        errors.push_back({path, kind + " takes " + wants + " video but its parent " + parentKind + " sends " +
+                                incoming + " video; " + fix});
+    }
+    std::string sends = frames_of(info, "out");
+    if (sends.empty()) sends = top ? "compressed" : incoming;   // inputs send packets; the rest pass frames on
+
     if (node.contains("children")) {
         if (!node["children"].is_array()) {
             errors.push_back({path + ".children", "must be an array"});
         } else {
             for (size_t i = 0; i < node["children"].size(); ++i)
                 validate_node(node["children"][i], path + ".children[" + std::to_string(i) + "]",
-                              catalog, secrets, errors, /*top=*/false);
+                              catalog, secrets, errors, /*top=*/false, info ? sends : std::string(), kind);
         }
     }
 }

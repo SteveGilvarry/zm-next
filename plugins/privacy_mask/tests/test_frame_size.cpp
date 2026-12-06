@@ -57,3 +57,26 @@ TEST(PrivacyFrameSizeTest, BoxesFollowTheFrameTheyWereFoundIn) {
     const Box unknown{10, 20, 30, 40};                     // an older event with no frame size
     EXPECT_FLOAT_EQ(fit_to_frame(unknown, 3840, 2160).x, 10);
 }
+
+TEST(PrivacyFrameSizeTest, Yuv420pFramesResolveByTheirPlanarByteCount) {
+    SizeBook book;
+    book.announce(0, {1280, 720});
+    EXPECT_EQ(frame_bytes({1280, 720}, Layout::Yuv420p), 1280u * 720 * 3 / 2);
+    EXPECT_EQ(frame_bytes({5, 3}, Layout::Yuv420p), 15u + 2 * 3 * 2);   // odd sizes round chroma up
+    EXPECT_TRUE(book.resolve(0, Layout::Yuv420p, 1280 * 720 * 3 / 2, {}).valid());
+    EXPECT_FALSE(book.resolve(0, Layout::Rgb24, 1280 * 720 * 3 / 2, {}).valid());
+}
+
+TEST(PrivacyFrameSizeTest, BlackOnAChromaPlaneIsNeutralNotGreen) {
+    // 8x8 luma, 4x4 chroma: mask the left half of each plane the way the plugin does.
+    std::vector<uint8_t> y(64, 200), u(16, 90);
+    const std::vector<Pt> left{{0, 0}, {4, 0}, {4, 8}, {0, 8}};
+    black_region(y.data(), 8, 8, 1, left, 0);
+    black_region(u.data(), 4, 4, 1, halve(left), 128);
+    for (int r = 0; r < 8; ++r) { EXPECT_EQ(y[r * 8 + 1], 0); EXPECT_EQ(y[r * 8 + 6], 200); }
+    for (int r = 0; r < 4; ++r) { EXPECT_EQ(u[r * 4], 128); EXPECT_EQ(u[r * 4 + 1], 128); EXPECT_EQ(u[r * 4 + 3], 90); }
+    std::vector<uint8_t> v(16, 90);
+    black_rect(v.data(), 4, 4, 1, {0, 0, 2, 4}, 128);
+    EXPECT_EQ(v[1], 128);
+    EXPECT_EQ(v[2], 90);
+}

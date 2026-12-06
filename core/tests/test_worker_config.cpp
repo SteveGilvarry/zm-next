@@ -5,6 +5,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <vector>
 
 using json = nlohmann::json;
 using namespace zm::worker;
@@ -159,6 +160,42 @@ TEST(WorkerConfig, NodeRules) {
 
     EXPECT_TRUE(has_error(validate_pipeline({{"plugins", json::array()}}, cat, json::object()), "plugins", "non-empty"));
     EXPECT_TRUE(has_error(validate_pipeline(p, cat, {{"k", 5}}), "secrets.k", "must be a string"));
+}
+
+TEST(WorkerConfig, PlacementFollowsTheFramesEachPluginTakes) {
+    Catalog cat = test_catalog();
+    auto add = [&](const char* kind, const char* frames) {
+        PluginInfo p;
+        p.kind = kind;
+        p.schema = json::parse(std::string(R"({"type":"object","x-frames":)") + frames + "}");
+        cat.plugins.push_back(p);
+    };
+    add("decode_ffmpeg", R"({"in":"compressed","out":"decoded"})");
+    add("encode_ffmpeg", R"({"in":"decoded","out":"compressed"})");
+    add("privacy_mask", R"({"in":"decoded"})");
+    add("store", R"({"in":"compressed"})");
+    // json::array throughout: a braced list of one json is a copy, not an array, on some compilers.
+    auto node = [](const char* kind, std::vector<json> children = {}) {
+        return json{{"kind", kind}, {"children", json(children)}};
+    };
+    using L = std::vector<json>;
+    auto check = [&](const json& top) { return validate_pipeline({{"plugins", json(L{top})}}, cat, json::object()); };
+
+    // The masked recording chain, with a passthrough store beside it and a
+    // plugin that says nothing about frames (tracker) in the middle.
+    const json masked = node("decode_ffmpeg", L{node("tracker", L{node("privacy_mask",
+                             L{node("encode_ffmpeg", L{node("store")})})})});
+    const auto ok = check(node("capture_file", L{node("store"), masked}));
+    EXPECT_TRUE(ok.empty()) << dump(ok);
+
+    const auto bad = check(node("capture_file", L{
+        node("privacy_mask"),                                             // nothing decoded to mask
+        node("decode_ffmpeg", L{node("privacy_mask", L{node("store")}),   // no encoder before the store
+                                node("encode_ffmpeg", L{node("privacy_mask")})})}));
+    EXPECT_TRUE(has_error(bad, "plugins[0].children[0]", "privacy_mask takes decoded video")) << dump(bad);
+    EXPECT_TRUE(has_error(bad, "plugins[0].children[1].children[0].children[0]", "store takes compressed video"));
+    EXPECT_TRUE(has_error(bad, "plugins[0].children[1].children[1].children[0]", "its parent encode_ffmpeg sends compressed"));
+    EXPECT_EQ(bad.size(), 3u) << dump(bad);
 }
 
 TEST(WorkerConfig, ResolveReplacesReferencesAndRecordsPointers) {
