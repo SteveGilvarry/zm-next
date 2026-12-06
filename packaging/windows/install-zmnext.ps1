@@ -169,7 +169,7 @@ if ($ServiceAccount) {
 if ($LASTEXITCODE) { Fail "icacls failed on $RunDir; run from an elevated prompt or pass -RunDir" }
 
 # ── Load check ──────────────────────────────────────────────────────────────────
-# Load each installed plugin the way zm-core does (LOAD_WITH_ALTERED_SEARCH_PATH),
+# Load each installed plugin the way zm-core does (see zm_dlopen in dl_compat.hpp),
 # one per fresh process, and require its FFmpeg / ORT / DirectML DLLs to come from
 # Dest. A plugin missing its own onnxruntime.dll still *loads*, from System32's
 # older ORT, and only crashes later; this catches that. One process per plugin,
@@ -183,15 +183,22 @@ Add-Type -Namespace ZmProbe -Name K -MemberDefinition @"
 public static extern IntPtr LoadLibraryExW(string path, IntPtr file, uint flags);
 [DllImport("kernel32", CharSet=CharSet.Ansi)]
 public static extern IntPtr GetProcAddress(IntPtr module, string name);
+[DllImport("kernel32", CharSet=CharSet.Unicode)]
+public static extern IntPtr AddDllDirectory(string dir);
 "@
-$alteredSearchPath = 0x8
-# zm-core.exe loads the app-local VC++ runtime first; do the same.
-Get-ChildItem $Dest -Filter *.dll -File | ForEach-Object {
-    [void][ZmProbe.K]::LoadLibraryExW($_.FullName, [IntPtr]::Zero, $alteredSearchPath)
+# zm_dlopen searches the plugin's folder, zm-core.exe's folder, then System32.
+# This process isn't zm-core.exe, so Dest stands in for the exe's folder.
+[void][ZmProbe.K]::AddDllDirectory($Dest)
+$searchFlags = 0x100 -bor 0x400 -bor 0x800  # DLL_LOAD_DIR | USER_DIRS | SYSTEM32
+# zm-core.exe itself imports these; load only them, so a DLL a plugin needs from
+# the root but zm-core doesn't import still has to resolve through the search.
+'vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll' | ForEach-Object {
+    $f = Join-Path $Dest $_
+    if (Test-Path $f) { [void][ZmProbe.K]::LoadLibraryExW($f, [IntPtr]::Zero, 0) }
 }
 $problems = @()
 $dll = Join-Path $Dest "plugins\$Kind\$Kind.dll"
-$h = [ZmProbe.K]::LoadLibraryExW($dll, [IntPtr]::Zero, $alteredSearchPath)
+$h = [ZmProbe.K]::LoadLibraryExW($dll, [IntPtr]::Zero, $searchFlags)
 if ($h -eq [IntPtr]::Zero) {
     $problems += "load failed, Win32 error $([Runtime.InteropServices.Marshal]::GetLastWin32Error())"
 } elseif ([ZmProbe.K]::GetProcAddress($h, 'zm_plugin_init') -eq [IntPtr]::Zero) {
