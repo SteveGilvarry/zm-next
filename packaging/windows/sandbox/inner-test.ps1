@@ -31,9 +31,6 @@ try {
         vcruntime_in_system32 = Test-Path "$env:SystemRoot\System32\vcruntime140.dll"
         msvcp_in_system32 = Test-Path "$env:SystemRoot\System32\msvcp140.dll"
         gpus = @(Get-CimInstance Win32_VideoController | ForEach-Object { $_.Name })
-        # OpenVINO GPU needs this; Sandbox's virtual GPU doesn't bring it.
-        intel_opencl_driver = [bool](Get-ChildItem "$env:SystemRoot\System32\DriverStore\FileRepository" -Recurse `
-            -Filter igdrcl64.dll -ErrorAction SilentlyContinue | Select-Object -First 1)
     }
     Say ("environment: " + ($envInfo | ConvertTo-Json -Compress))
 
