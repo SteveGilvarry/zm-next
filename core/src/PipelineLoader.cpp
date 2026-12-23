@@ -13,6 +13,36 @@
 using namespace zm;
 namespace zm {
 
+namespace {
+// What a node may say about its plugin when the pipeline was pushed to us (on
+// stdin, or in a configure) rather than read from a file the operator wrote: a
+// plain plugin name. `path`, a kind with a separator in it, or decode_detect's
+// `decode_path` would name any library for us to dlopen.
+bool names_only_a_plugin(const nlohmann::json& node) {
+    if (!node.is_object()) return true;  // add_plugin reports it
+    if (node.contains("path")) {
+        std::cerr << "A pushed pipeline may not name a plugin by path; use kind" << std::endl;
+        return false;
+    }
+    if (node.contains("kind")) {
+        const auto kind = node["kind"].get<std::string>();
+        if (kind.empty() || kind.find_first_not_of("abcdefghijklmnopqrstuvwxyz"
+                                                   "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != std::string::npos) {
+            std::cerr << "Not a plugin kind: " << node["kind"].dump() << std::endl;
+            return false;
+        }
+    }
+    for (const char* key : {"cfg", "config"})
+        if (node.contains(key) && node[key].is_object() && node[key].contains("decode_path")) {
+            std::cerr << "A pushed pipeline may not set decode_path" << std::endl;
+            return false;
+        }
+    if (node.contains("children") && node["children"].is_array())
+        for (const auto& child : node["children"])
+            if (!names_only_a_plugin(child)) return false;
+    return true;
+}
+}  // namespace
 
 PipelineLoader::PipelineLoader(const std::string& path)
     : path_(path) {}
@@ -62,6 +92,9 @@ bool PipelineLoader::loadText(const std::string& json_text) {
             std::cerr << "\"plugins\" is not an array in " << path_ << std::endl;
             return false;
         }
+        if (path_ == "-" || path_ == "configure")
+            for (const auto& plugin : arr)
+                if (!names_only_a_plugin(plugin)) return false;
         // Recursively flatten plugins while preserving the tree topology:
         // each node records the flat-vector indices of its children, so the
         // engine can route frames stage-to-stage. Returns the node's index.

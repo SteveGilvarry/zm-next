@@ -61,4 +61,58 @@ TEST(PipelineLoaderTest, DashReadsStdin) {
     EXPECT_NE(p[0].config_json.find("\"username\":\"u\""), std::string::npos);
 }
 
+namespace {
+bool loadFromStdin(const std::string& json, PipelineLoader& loader) {
+    std::istringstream in(json);
+    std::streambuf* saved = std::cin.rdbuf(in.rdbuf());
+    const bool ok = loader.load();
+    std::cin.rdbuf(saved);
+    return ok;
+}
+}  // namespace
+
+// A pushed pipeline holds nodes an API user wrote: they pick a plugin by kind,
+// and may not name a library to load, at any depth.
+TEST(PipelineLoaderTest, StdinRefusesPath) {
+    for (const char* json : {
+             R"({"plugins":[{"kind":"hello","path":"/tmp/evil.so"}]})",
+             R"({"plugins":[{"kind":"a","children":[{"kind":"b","path":"/tmp/evil.so"}]}]})",
+         }) {
+        PipelineLoader loader("-");
+        EXPECT_FALSE(loadFromStdin(json, loader)) << json;
+        EXPECT_TRUE(loader.getPipeline().empty()) << json;
+    }
+}
+
+// `kind` becomes part of the library path, so it can't walk out of the
+// plugin directory either.
+TEST(PipelineLoaderTest, StdinRefusesKindThatIsNotAPlainName) {
+    PipelineLoader loader("-");
+    EXPECT_FALSE(loadFromStdin(R"({"plugins":[{"kind":"../../tmp/evil"}]})", loader));
+    EXPECT_TRUE(loader.getPipeline().empty());
+}
+
+// decode_detect loads the library its `decode_path` names.
+TEST(PipelineLoaderTest, PushedPipelineRefusesDecodePath) {
+    const std::string json =
+        R"({"plugins":[{"kind":"decode_detect","cfg":{"decode_path":"/tmp/evil.so"}}]})";
+    PipelineLoader fromStdin("-");
+    EXPECT_FALSE(loadFromStdin(json, fromStdin));
+    PipelineLoader configured("configure");
+    EXPECT_FALSE(configured.loadText(json));
+}
+
+// A file on disk is the operator's own: `path` still works there.
+TEST(PipelineLoaderTest, FileMayNamePath) {
+    const std::string f = "test_pipeline_path.json";
+    {
+        std::ofstream o(f);
+        o << R"({"plugins":[{"path":"/opt/plugins/mine.so"}]})";
+    }
+    PipelineLoader loader(f);
+    ASSERT_TRUE(loader.load());
+    EXPECT_EQ(loader.getPipeline()[0].path, "/opt/plugins/mine.so");
+    remove(f.c_str());
+}
+
 // main omitted; use gtest_main
