@@ -162,6 +162,24 @@ TEST(VisitBook, ParkedCarOftenHiddenIsStillParked) {
     EXPECT_FALSE(front_only.moved);
 }
 
+// The tracker finds it again under a new number before the old visit is over.
+TEST(VisitBook, ParkedCarFoundAgainAtOnceIsStillParked) {
+    VisitBook b;
+    drive(b, 0, 6, [](double) { return car(7, 300); });
+    b.add_boxes(s(6.3), {car(9, 302)});
+    const auto v = b.at(s(6.3));
+    ASSERT_EQ(v.size(), 1u);
+    EXPECT_TRUE(v[0].first.at_parked_spot);
+}
+
+TEST(VisitBook, CarsStartingAtOnePlaceLeaveNoParkedSpot) {
+    VisitBook b;
+    for (int i = 0; i < 20; ++i)
+        drive(b, i * 2, i * 2 + 1.5, [&](double t) { return car(10 + i, static_cast<float>(std::max(0., t - i * 2 - .5) * 600)); });
+    b.add_boxes(s(41), {car(50, 0)});
+    EXPECT_FALSE(b.at(s(41))[0].first.at_parked_spot);
+}
+
 // Half of it hidden for a moment is not a car driving off.
 TEST(VisitBook, ParkedCarPartlyHiddenHasNotMoved) {
     VisitBook b;

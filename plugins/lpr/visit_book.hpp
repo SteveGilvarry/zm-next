@@ -141,6 +141,8 @@ private:
         Box resting;              // where it has been since resting_since
         uint64_t resting_since;
         Box spot;                 // the parked spot it began in, if any
+        uint64_t counted = 0;     // time at `resting` already added to its spot
+        uint64_t given = 0;       // time added in all
     };
     // Where a car stood still. Passing cars hide a parked one again and again, so
     // `still` adds up over visits; from kStillToPark on it counts as parked.
@@ -182,6 +184,7 @@ private:
         if (iou(o.resting, t.box) < kStill) {
             o.resting = t.box;
             o.resting_since = pts;
+            o.counted = 0;
         }
         if (v.at_parked_spot) {
             const bool left = share_inside(t.box, o.spot) < kLeftSpot || t.box.w * t.box.h < kFarSmaller * o.spot.w * o.spot.h;
@@ -195,22 +198,32 @@ private:
         const float shift = std::hypot((t.box.x + t.box.w / 2) - (v.first.x + v.first.w / 2),
                                        (t.box.y + t.box.h / 2) - (v.first.y + v.first.h / 2));
         const float grew = t.box.h / v.first.h;
+        const bool was_moved = v.moved;
         v.moved = v.moved || shift > t.box.w / 2 || grew > 1.25f || grew < .8f;
+        // Kept up to date while it stands there: the tracker may find it again, under
+        // another number, before this visit is over.
+        const uint64_t still = pts - o.resting_since;
+        if (v.moved && !was_moved) {
+            // Cars waiting or starting at one place are not parked there: take their time back.
+            if (Spot* s = spot(v.first)) s->still -= std::min(s->still, o.given);
+            o.counted = 0;
+        } else if (!v.moved || still >= kStillToPark) {
+            forget_spots(pts);
+            Spot* s = spot(t.box);
+            if (!s) s = &spots_.emplace_back(Spot{t.box, pts, 0});
+            s->seen = pts;
+            s->still += still - o.counted;
+            o.given += still - o.counted;
+            o.counted = still;
+        }
         return v.id;
     }
 
-    void close(Open& o) {
-        const Visit& v = o.visit;
-        const uint64_t still = v.last_pts - o.resting_since;
-        // Cars driving off all fade out at the same place: a short rest there says nothing.
-        if (still >= kStillToPark || !v.moved) {
-            forget_spots(v.last_pts);
-            const auto s = std::find_if(spots_.begin(), spots_.end(),
-                                        [&](const Spot& have) { return iou(have.box, v.last) >= kSameSpot; });
-            if (s == spots_.end()) spots_.push_back({v.last, v.last_pts, still});
-            else *s = {v.last, v.last_pts, s->still + still};
-        }
-        ended_.push_back(v);
+    void close(const Open& o) { ended_.push_back(o.visit); }
+
+    Spot* spot(const Box& box) {
+        const auto s = std::find_if(spots_.begin(), spots_.end(), [&](const Spot& have) { return iou(have.box, box) >= kSameSpot; });
+        return s == spots_.end() ? nullptr : &*s;
     }
 
     void forget_spots(uint64_t now) {
