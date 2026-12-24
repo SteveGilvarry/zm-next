@@ -6,6 +6,7 @@
 #include <atomic>
 #include <filesystem>
 #include <fstream>
+#include <random>
 #include <stdexcept>
 #include <thread>
 
@@ -288,7 +289,7 @@ TEST_F(LprEngine, WholeFrameFindsPlateWiderThanTheOverlap) {
 }
 
 TEST_F(LprEngine, LogFailureKeepsEventsFlowing) {
-    const auto file = std::filesystem::temp_directory_path() / "zm_lpr_engine_not_a_folder";
+    const auto file = std::filesystem::temp_directory_path() / ("zm_lpr_engine_not_a_folder_" + std::to_string(std::random_device{}()));
     std::ofstream(file) << "x";
     PassLog log((file / "below").string(), 30);
     make({}, &log);
@@ -304,7 +305,7 @@ TEST_F(LprEngine, LogFailureKeepsEventsFlowing) {
 }
 
 TEST_F(LprEngine, LogsThePassWithPictures) {
-    const auto dir = std::filesystem::temp_directory_path() / "zm_lpr_engine_log";
+    const auto dir = std::filesystem::temp_directory_path() / ("zm_lpr_engine_log_" + std::to_string(std::random_device{}()));
     std::filesystem::remove_all(dir);
     PassLog log(dir.string(), 30);
     make({}, &log);

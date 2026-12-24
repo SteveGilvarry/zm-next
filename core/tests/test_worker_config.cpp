@@ -251,6 +251,53 @@ TEST(WorkerConfig, AMaskedPipelineCannotRecordOrShowUnmaskedVideoByAccident) {
     EXPECT_TRUE(check(node("capture_file", O, L{node("store"), node("decode_ffmpeg")})).empty());
 }
 
+// lpr writes pictures only when it is given a folder, so it is a sink only then.
+class LprAndMask : public ::testing::Test {
+protected:
+    void SetUp() override {
+        add("decode_ffmpeg", R"("x-frames":{"in":"compressed","out":"decoded"})");
+        add("encode_ffmpeg", R"("x-frames":{"in":"decoded","out":"compressed"})");
+        add("privacy_mask", R"("x-frames":{"in":"decoded"},"x-privacy":"mask")");
+        add("lpr", R"("x-frames":{"in":"decoded"},"x-privacy":"sink","x-privacy-when":"log_dir")");
+    }
+    std::vector<ConfigError> check(json lpr_cfg) {   // capture -> decode -> lpr -> mask -> encode
+        using L = std::vector<json>;
+        const json O = json::object();
+        const auto node = [](const char* kind, json cfg, L children) {
+            return json{{"kind", kind}, {"cfg", cfg}, {"children", json(children)}};
+        };
+        const json encode = node("encode_ffmpeg", {{"output_stream_id", 100}}, L{});
+        const json lpr = node("lpr", lpr_cfg, L{node("privacy_mask", O, L{encode})});
+        json top = node("capture_file", O, L{node("decode_ffmpeg", O, L{lpr})});
+        top["worker_stream"] = 100;
+        return validate_pipeline({{"plugins", json(L{top})}}, cat, json::object());
+    }
+    Catalog cat = test_catalog();
+
+private:
+    void add(const char* kind, const std::string& extra) {
+        PluginInfo i;
+        i.kind = kind;
+        i.schema = json::parse(R"({"type":"object",)" + extra + "}");
+        cat.plugins.push_back(i);
+    }
+};
+
+TEST_F(LprAndMask, LprAboveMaskIsFineWithoutLog) {
+    EXPECT_TRUE(check(json::object()).empty()) << dump(check(json::object()));
+    EXPECT_TRUE(check({{"log_dir", ""}}).empty());
+}
+
+TEST_F(LprAndMask, LprLogAboveMaskIsRejected) {
+    const auto errors = check({{"log_dir", "/var/plates"}});
+    EXPECT_EQ(errors.size(), 1u) << dump(errors);
+    EXPECT_TRUE(has_error(errors, "plugins[0].children[0].children[0]", "unmasked")) << dump(errors);
+}
+
+TEST_F(LprAndMask, LprLogAllowedOnPurpose) {
+    EXPECT_TRUE(check({{"log_dir", "/var/plates"}, {"allow_unmasked", true}}).empty());
+}
+
 TEST(WorkerConfig, ResolveReplacesReferencesAndRecordsPointers) {
     const json p = pipeline_with({{"url", "rtsp://h/"},
                                   {"username", {{"$secret", "u"}}},

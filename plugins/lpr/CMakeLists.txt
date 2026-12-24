@@ -21,16 +21,17 @@ find_path(ORT_INCLUDE onnxruntime_cxx_api.h
     PATHS ${ONNXRUNTIME_ROOT}/include/onnxruntime ${ONNXRUNTIME_ROOT}/include REQUIRED)
 find_library(ORT_LIB NAMES onnxruntime PATHS ${ONNXRUNTIME_ROOT}/lib REQUIRED)
 
+set(LPR_SOURCES lpr.cpp engine.cpp pass_log.cpp plate_models.cpp)
+
 # Build a single plugin with the correct extension for the OS
 if(APPLE)
-    add_library(lpr SHARED lpr.cpp)
+    add_library(lpr SHARED ${LPR_SOURCES})
 else()
-    add_library(lpr MODULE lpr.cpp)
+    add_library(lpr MODULE ${LPR_SOURCES})
 endif()
 
 target_include_directories(lpr PRIVATE
     ${CMAKE_SOURCE_DIR}/core/include
-    ${CMAKE_SOURCE_DIR}/plugins/detect_onnx
     ${ORT_INCLUDE}
 )
 
@@ -50,6 +51,9 @@ set_target_properties(lpr PROPERTIES
 )
 
 target_compile_options(lpr PRIVATE "-fvisibility=hidden")
+if(NOT MSVC)
+    target_compile_options(lpr PRIVATE -Wall)
+endif()
 
 # JPEG pictures need swscale as well as the parent's FFmpeg libraries.
 find_package(PkgConfig REQUIRED)
@@ -59,6 +63,8 @@ function(zm_lpr_jpeg target)
     target_link_directories(${target} PRIVATE ${ZM_FFMPEG_LIBDIRS} ${SWSCALE_LIBRARY_DIRS})
     target_link_libraries(${target} PRIVATE ${ZM_FFMPEG_LIBS} ${SWSCALE_LIBRARIES})
 endfunction()
+
+zm_lpr_jpeg(lpr)
 
 # Unit tests. The parts that need no model are header-only.
 function(zm_lpr_test target name)
@@ -83,15 +89,11 @@ zm_lpr_test(test_pass_log LprPassLogTest pass_log.cpp)
 zm_lpr_jpeg(test_pass_log)
 zm_lpr_test(test_engine LprEngineTest engine.cpp pass_log.cpp)
 zm_lpr_jpeg(test_engine)
-
-# Unit tests for the pure decode helpers (no ONNX Runtime needed).
-add_executable(test_lpr_decode tests/test_lpr_decode.cpp)
-target_link_libraries(test_lpr_decode PRIVATE GTest::gtest_main)
-set_target_properties(test_lpr_decode PROPERTIES
-    CXX_STANDARD 17
-    CXX_STANDARD_REQUIRED ON
-)
-add_test(NAME LprTest COMMAND $<TARGET_FILE:test_lpr_decode>)
+zm_lpr_test(test_lpr_plugin LprPluginTest ${LPR_SOURCES})
+zm_lpr_jpeg(test_lpr_plugin)
+target_include_directories(test_lpr_plugin PRIVATE ${ORT_INCLUDE})
+target_link_libraries(test_lpr_plugin PRIVATE zmcore ${ORT_LIB})
+zm_deploy_onnxruntime(test_lpr_plugin)
 
 # Windows: ONNX Runtime's DLLs beside the plugin (see plugins/CMakeLists.txt).
 zm_deploy_onnxruntime(lpr)

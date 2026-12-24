@@ -1,0 +1,75 @@
+{
+  "_comment": [
+    "Reads the licence plate of every vehicle that passes.",
+    "  capture -> decode_detect -> tracker -> decode (full size) -> lpr",
+    "decode_detect finds the vehicles, the tracker follows them, and lpr reads plates",
+    "from the full-size frame. class_gated is off because a detector may call one",
+    "vehicle a car and then a truck. The classes are COCO car, motorcycle, bus, truck.",
+    "Plates should be 50 pixels wide or more. Models are not shipped: see lpr in",
+    "docs/Plugin_Config_Reference.md. Set formats to your plate layouts for better",
+    "results, and log_dir to keep a daily log with pictures.",
+    "Copy to pipelines/<name>.json with a real camera URL (git-ignored)."
+  ],
+  "name": "lpr",
+  "plugins": [
+    {
+      "id": "capture",
+      "kind": "capture_rtsp_multi",
+      "cfg": {
+        "streams": [
+          {
+            "stream_id": 0,
+            "url": "rtsp://USER:PASS@CAMERA:554/Streaming/Channels/101",
+            "transport": "tcp",
+            "max_retry_attempts": -1
+          }
+        ]
+      },
+      "queue_depth": 32,
+      "children": [
+        {
+          "id": "vehicles",
+          "kind": "decode_detect",
+          "cfg": {
+            "model_path": "/path/to/yolo26n.onnx",
+            "hw": "auto",
+            "conf_threshold": 0.35,
+            "class_filter": [2, 3, 5, 7],
+            "stream_filter": [0]
+          },
+          "queue_depth": 32,
+          "children": [
+            {
+              "id": "tracker",
+              "kind": "tracker",
+              "cfg": { "class_gated": false },
+              "queue_depth": 32,
+              "children": [
+                {
+                  "id": "decode",
+                  "kind": "decode_ffmpeg",
+                  "cfg": { "output_format": "yuv420p", "hwaccel": "auto", "stream_filter": [0] },
+                  "queue_depth": 32,
+                  "children": [
+                    {
+                      "id": "plates",
+                      "kind": "lpr",
+                      "cfg": {
+                        "detector_model_path": "/path/to/yolo-v9-t-384-license-plates-end2end.onnx",
+                        "ocr_model_path": "/path/to/cct_s_v2_global.onnx",
+                        "ep": "cpu",
+                        "formats": [],
+                        "log_dir": ""
+                      },
+                      "queue_depth": 8
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

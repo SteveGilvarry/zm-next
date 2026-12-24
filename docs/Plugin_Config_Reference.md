@@ -219,7 +219,8 @@ optional with the defaults shown. Common keys:
 
   Once a pipeline has a `privacy_mask`, `configure` refuses to let unmasked
   video out by accident:
-  - a `store` or `store_snapshot` that is not below the mask is an error, unless
+  - a `store`, a `store_snapshot`, or an `lpr` with `log_dir` set, that is not
+    below the mask is an error, unless
     its `allow_unmasked` is true (an unmasked evidence copy, kept on purpose);
   - `worker_stream` must be the `output_stream_id` of an encoder below the
     mask, unless the input node sets `allow_unmasked_live: true`;
@@ -247,9 +248,39 @@ optional with the defaults shown. Common keys:
 - **recognize_face** — `detector_model_path`, `embedder_model_path`,
   `gallery` (`[{name, embedding[]}]`), `match_threshold` (0.5), `conf_threshold`,
   `embed_size` (112), `embed_mean` (127.5), `embed_scale` (128), dims, `ep`.
-- **lpr** — `detector_model_path`, `ocr_model_path`, `charset`, `watchlist`,
-  `ocr_width` (168), `ocr_height` (48), `ocr_grayscale` (false), `ctc_blank` (-1),
-  `conf_threshold`, dims, `ep`, `stream_filter`.
+- **lpr**: reads licence plates. `detector_model_path` and `ocr_model_path` are required;
+  `ep` ("cpu"), `find_in` ("vehicles" | "frame"), `formats` ([]), `watchlist` ([]),
+  `conf_threshold` (0.4), `log_dir` (""), `keep_days` (30), `allow_unmasked` (false), dims
+  (0 = from the decoder), `stream_filter`.
+
+  It goes below the tracker and a decoder (`pipelines/lpr.template.json`), and takes yuv420p or rgb24:
+
+  ```
+  capture -> decode_detect -> tracker (class_gated: false) -> decode_ffmpeg -> lpr
+  ```
+
+  - `find_in: "vehicles"` looks inside each tracked car, truck, bus or motorcycle. Use `"frame"` for
+    a camera zoomed in so far that it never sees a whole vehicle; it needs no detector or tracker but
+    searches about 16 tiles of a 4K frame each time, so run it on a GPU.
+  - `formats` lists the plate layouts to expect, 9 for a digit and A for a letter (`"9AA9AA"`), or the
+    set `"au-vic"`. It settles lookalikes such as 0 and O. A plate that fits none, such as a custom
+    one, is reported as doubtful.
+  - Events: `plate_read` once per vehicle as soon as its plate is certain, `plate_pass` once when it
+    has gone, and `lpr` for each frame with every plate in it, read or not, for `privacy_mask` and
+    `overlay`. A parked car is reported once.
+  - `result` is `confident`, `doubtful` (text given, may be wrong) or `unreadable` (no text). A
+    `watchlist` plate is marked in both. Don't open a gate on a plate alone: plates can be copied.
+  - `log_dir` keeps one JSON line per vehicle in a file per day, with a picture of the plate and the
+    vehicle, for `keep_days` days. These are other people's plates, so check what your local rules
+    allow. In a pipeline with a `privacy_mask` it is rejected unless the node is below the mask or
+    `allow_unmasked` is true.
+  - The camera decides how well this works. Plates need to be about 50 pixels wide or more in the
+    picture, 150 where you can get it. At night use infrared and a fast shutter, or plates burn out
+    white. The plugin warns in the log when most plates are too small or overexposed.
+  - Models tested: `yolo-v9-t-384-license-plates-end2end.onnx` from
+    [open-image-models](https://github.com/ankandrew/open-image-models) to find plates, and
+    `cct_s_v2_global.onnx` from [fast-plate-ocr](https://github.com/ankandrew/fast-plate-ocr) to read
+    them. zm-next ships neither.
 - **audio_detect** — `model_path`, `codec` ("aac"), `audio_stream_id` (-1=any),
   `sample_rate` (16000), `window_sec` (1.0), `hop_sec` (0.5),
   `conf_threshold` (0.4), `top_k` (3), `labels`. `input_type` ("waveform"
@@ -343,7 +374,8 @@ Try it with `./wl_dump /tmp/zm.sock 5 '{"cmd":"snapshot_now","request_id":1}'`.
 
 Detectors publish events (`detection`, `pose`, `segmentation`, `face`, `lpr`,
 `audio_event`); **tracker** consumes `detection` → emits `tracked_detection`
-(adds `track_id`); **analytics_rules** consumes `tracked_detection` → emits
+(adds `track_id`); **lpr** consumes `tracked_detection` → emits `lpr`,
+`plate_read` and `plate_pass`; **analytics_rules** consumes `tracked_detection` → emits
 `analytics`; **store** (mode=event/both) / **store_snapshot** / **output_mqtt** /
 **output_webhook** consume any of these as triggers. All cross-plugin events flow
 through the host event API (`subscribe_evt`/`publish_evt`).
