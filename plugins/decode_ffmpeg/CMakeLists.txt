@@ -31,6 +31,11 @@ if(NOT MSVC)
 endif()
 target_compile_features(decode_ffmpeg PRIVATE cxx_std_20)
 target_link_libraries(decode_ffmpeg PRIVATE ${ZM_FFMPEG_LIBS} zmcore swscale)
+if(ZM_WITH_CUDA)
+    # <cuda.h> for the types only; the driver library is loaded at run time.
+    target_include_directories(decode_ffmpeg PRIVATE ${CUDAToolkit_INCLUDE_DIRS})
+    target_link_libraries(decode_ffmpeg PRIVATE ${CMAKE_DL_LIBS})
+endif()
 
 if(APPLE)
     install(TARGETS decode_ffmpeg DESTINATION ${CMAKE_BINARY_DIR}/plugins/decode_ffmpeg)

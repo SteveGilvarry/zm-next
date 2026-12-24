@@ -203,3 +203,14 @@ set_target_properties(test_detect_postprocess PROPERTIES
     CXX_STANDARD_REQUIRED ON
 )
 add_test(NAME DetectOnnxTest COMMAND $<TARGET_FILE:test_detect_postprocess>)
+
+# CUDA preprocessing vs ONNX Runtime ordering (needs an NVIDIA GPU; skips without one).
+if(ZM_WITH_CUDA)
+    add_executable(test_cuda_sync tests/test_cuda_sync.cpp detect_cuda.cpp detect_cuda.cu detect_engine.cpp)
+    target_include_directories(test_cuda_sync PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${ORT_INCLUDE})
+    target_compile_definitions(test_cuda_sync PRIVATE TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
+    target_link_libraries(test_cuda_sync PRIVATE GTest::gtest_main CUDA::cudart ${ORT_LIB} Threads::Threads)
+    set_target_properties(test_cuda_sync PROPERTIES
+        CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON)
+    add_test(NAME DetectCudaSyncTest COMMAND $<TARGET_FILE:test_cuda_sync>)
+endif()

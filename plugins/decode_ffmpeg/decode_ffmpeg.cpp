@@ -22,6 +22,14 @@ extern "C" {
 #include <libavutil/base64.h>
 }
 
+#ifdef ZMP_WITH_CUDA
+#include "zm/dl_compat.hpp"
+#include <cuda.h>
+extern "C" {
+#include <libavutil/hwcontext_cuda.h>
+}
+#endif
+
 // Map a config "hwaccel" string to an FFmpeg hw device type. "none"/"auto"->NONE
 // ("auto" is resolved later by probing). Unknown strings -> NONE.
 static enum AVHWDeviceType hwaccel_device_type(const std::string& s) {
@@ -359,6 +367,37 @@ static void process_stop(zm_plugin_t* plugin) {
 }
 
 
+#ifdef ZMP_WITH_CUDA
+// Wait until NVDEC has finished writing the surface FFmpeg just returned. FFmpeg
+// queues that write on its own stream, in its own CUDA context, so a consumer can
+// neither see it nor wait for it, and reading early yields the previous picture
+// held by the same pooled memory. libcuda is loaded at run time, as FFmpeg does,
+// so a CUDA build still loads on a machine without an NVIDIA driver.
+static bool wait_for_cuda_surface(AVBufferRef* device_ref) {
+    struct Cuda {
+        decltype(&cuCtxPushCurrent) push = nullptr;
+        decltype(&cuCtxPopCurrent) pop = nullptr;
+        decltype(&cuStreamSynchronize) sync = nullptr;
+        Cuda() {
+            void* lib = zm_dlopen("libcuda.so.1");
+            if (!lib) return;
+            push = reinterpret_cast<decltype(push)>(zm_dlsym(lib, "cuCtxPushCurrent_v2"));
+            pop = reinterpret_cast<decltype(pop)>(zm_dlsym(lib, "cuCtxPopCurrent_v2"));
+            sync = reinterpret_cast<decltype(sync)>(zm_dlsym(lib, "cuStreamSynchronize"));
+        }
+    };
+    static const Cuda cuda;
+    if (!device_ref || !cuda.push || !cuda.pop || !cuda.sync) return false;
+    const auto* dev = reinterpret_cast<const AVHWDeviceContext*>(device_ref->data);
+    const auto* cu = static_cast<const AVCUDADeviceContext*>(dev->hwctx);
+    if (cuda.push(cu->cuda_ctx) != CUDA_SUCCESS) return false;
+    const bool ok = cuda.sync(cu->stream) == CUDA_SUCCESS;
+    CUcontext popped;
+    cuda.pop(&popped);
+    return ok;
+}
+#endif
+
 // Standardized single-buffer on_frame: buf = [zm_frame_hdr_t][payload]
 static void process_on_frame(zm_plugin_t* plugin, const void* buf, size_t size) {
     if (!plugin || !plugin->instance || !buf || size < sizeof(zm_frame_hdr_t)) return;
@@ -440,6 +479,16 @@ static void process_on_frame(zm_plugin_t* plugin, const void* buf, size_t size) 
         // descriptor referencing the device memory instead of downloading/converting
         // on CPU. The AVFrame is valid only for this synchronous on_frame call.
         if (ctx->gpu_output && avf->format == AV_PIX_FMT_CUDA && avf->hw_frames_ctx) {
+#ifdef ZMP_WITH_CUDA
+            if (!wait_for_cuda_surface(dec->codec_ctx->hw_device_ctx)) {
+                // Not safe to read: drop it rather than pass on an old picture.
+                if (dec->decode_errors++ % 100 == 0)
+                    log(ctx->host, ctx->host_ctx, 3,
+                        "decode_ffmpeg: waiting for the CUDA surface failed; frame dropped");
+                av_frame_unref(avf);
+                continue;
+            }
+#endif
             zm_gpu_frame_t g{};
             g.hw_type = ZM_HW_CUDA;
             g.width = avf->width;
