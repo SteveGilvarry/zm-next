@@ -51,6 +51,19 @@ set_target_properties(lpr PROPERTIES
 
 target_compile_options(lpr PRIVATE "-fvisibility=hidden")
 
+# Unit tests. The parts that need no model are header-only.
+function(zm_lpr_test target name)
+    add_executable(${target} tests/${target}.cpp ${ARGN})
+    target_include_directories(${target} PRIVATE ${CMAKE_SOURCE_DIR}/core/include)
+    target_link_libraries(${target} PRIVATE GTest::gtest_main nlohmann_json::nlohmann_json)
+    set_target_properties(${target} PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+    if(NOT MSVC)
+        target_compile_options(${target} PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME ${name} COMMAND $<TARGET_FILE:${target}>)
+endfunction()
+zm_lpr_test(test_plate_text LprPlateTextTest)
+
 # Unit tests for the pure decode helpers (no ONNX Runtime needed).
 add_executable(test_lpr_decode tests/test_lpr_decode.cpp)
 target_link_libraries(test_lpr_decode PRIVATE GTest::gtest_main)
