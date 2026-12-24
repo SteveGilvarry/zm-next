@@ -199,7 +199,12 @@ private:
 std::unique_ptr<PlateModels> load_plate_models(const std::string& detector, const std::string& reader,
                                                const std::string& ep, std::string& error) {
     try {
-        return std::make_unique<OrtPlateModels>(detector, reader, ep);
+        auto models = std::make_unique<OrtPlateModels>(detector, reader, ep);
+        // The first run on a GPU takes a second or more: do it now, not while frames wait.
+        const RgbImage grey{64, 32, std::vector<uint8_t>(64 * 32 * 3, 114)};
+        models->find(grey, 1);
+        models->read(grey);
+        return models;
     } catch (const std::exception& e) {
         error = e.what();
         return nullptr;

@@ -17,6 +17,7 @@ constexpr uint64_t kSamePlate = 10 * kSecond;
 constexpr size_t kRecent = 20;
 constexpr float kSmallPlatePx = 40;
 constexpr int kMaxUnseen = 750;                     // box events without a frame, 30 s at 25 fps
+constexpr int kMaxLate = 250;                       // box events in a row after their frame
 
 bool is_vehicle(const std::string& label) {
     static const std::array<const char*, 4> kLabels = {"car", "truck", "bus", "motorcycle"};
@@ -73,20 +74,50 @@ void Engine::on_tracked(const nlohmann::json& e) {
     Stream& s = stream(id);
     s.box_w = e.value("frame_w", 0);
     s.box_h = e.value("frame_h", 0);
-    s.book.add_boxes(e.value("pts_usec", uint64_t{0}), std::move(boxes));
+    const auto pts = e.value("pts_usec", uint64_t{0});
+    const bool any = !boxes.empty();
+    s.book.add_boxes(pts, std::move(boxes));
+    Pending out;
+    bool always_late = false;
+    {
+        std::lock_guard<std::mutex> lock(s.arrival_mutex);
+        s.newest_box = pts;
+        s.quiet = false;
+        if (pts > s.newest_frame) s.late = 0;
+        else if (any && ++s.late > kMaxLate) {
+            always_late = true;
+            s.late = 0;
+        }
+    }
+    s.arrival.notify_all();
+    if (always_late) {
+        warn("late" + std::to_string(id),
+             "stream " + std::to_string(id) + ": vehicle boxes come too late for their frames, so plates are missed", out);
+        send(out);
+        out = {};
+    }
     if (++s.unseen > kMaxUnseen) {
         s.book.close_all();
         s.unseen = 0;
-        Pending out;
         warn("frames" + std::to_string(id),
              "stream " + std::to_string(id) + " has vehicle boxes but no frames reach lpr", out);
         send(out);
     }
 }
 
+// decode_detect passes a frame on before it detects, so the frame often gets here
+// a few milliseconds ahead of its boxes. A detector may send nothing for an empty
+// scene: after one wait in vain there are no more until boxes come again.
+void Engine::wait_for_boxes(Stream& s, uint64_t pts) {
+    std::unique_lock<std::mutex> lock(s.arrival_mutex);
+    if (!s.quiet && !s.arrival.wait_for(lock, cfg_.box_wait, [&] { return s.newest_box >= pts; })) s.quiet = true;
+    s.newest_frame = pts;
+}
+
 void Engine::on_frame(int id, uint64_t pts, const FrameView& frame) {
     Stream& s = stream(id);
     s.unseen = 0;
+    if (!cfg_.whole_frame) wait_for_boxes(s, pts);
     Pending out;
     {
         std::lock_guard<std::mutex> lock(work_mutex_);

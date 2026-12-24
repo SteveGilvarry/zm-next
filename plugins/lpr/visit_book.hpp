@@ -7,8 +7,8 @@
 // time, and a detector sends none for an empty scene, so a car arriving long
 // after another left can be given the same id. Frame times decide instead.
 //
-// Boxes arrive from the event thread, usually a little ahead of the frames they
-// belong to; frames come from the plugin's own thread.
+// Boxes arrive from the event thread and frames from the plugin's own thread, in
+// no fixed order. at() needs a frame's boxes to be here: the engine waits for them.
 
 #include "geometry.hpp"
 

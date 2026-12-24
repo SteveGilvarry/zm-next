@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <random>
@@ -50,7 +51,8 @@ struct Car { int track; Box box; std::string label = "car"; };
 
 class LprEngine : public ::testing::Test {
 protected:
-    void make(EngineConfig cfg = {}, PassLog* log = nullptr) {
+    void make(EngineConfig cfg = {}, PassLog* log = nullptr, int wait_ms = 0) {
+        cfg.box_wait = std::chrono::milliseconds(wait_ms);   // boxes come first here, unless a test says otherwise
         engine = std::make_unique<Engine>(cfg, models, log, EngineOut{
             [this](const json& e) { events.push_back(e); }, [this](const std::string& w) { warnings.push_back(w); }});
     }
@@ -348,6 +350,47 @@ TEST_F(LprEngine, WarnsWhenBoxesHaveNoFrames) {
     EXPECT_EQ(warnings.size(), 1u);
     engine->stop();
     EXPECT_LT(of("plate_pass").size(), 800u);   // nothing piles up for ever
+}
+
+// decode_detect passes a frame on before it looks for vehicles, so the frame wins the race.
+TEST_F(LprEngine, WaitsForBoxesThatComeAfterTheirFrame) {
+    make({}, nullptr, 2000);
+    drive(7, 1);   // boxes have been seen, so they are worth waiting for
+    for (int i = 1; i <= 20; ++i) {
+        const float x = 100.f + 15 * i;
+        models.plates = {{x + 125, 320, 50, 20}};
+        const uint64_t at = pts;
+        std::thread detector([&, x, at] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            engine->on_tracked({{"stream_id", 0}, {"pts_usec", at}, {"frame_w", fw}, {"frame_h", fh},
+                                {"detections", {{{"label", "car"}, {"track_id", 7}, {"bbox", {x, 200, 300, 200}}}}}});
+        });
+        frame();
+        detector.join();
+    }
+    EXPECT_EQ(of("lpr").size(), 21u);
+    EXPECT_EQ(of("plate_read").size(), 1u);
+}
+
+// A detector may send nothing at all while the road is empty.
+TEST_F(LprEngine, EmptyRoadIsNotWaitedForTwice) {
+    make({}, nullptr, 200);
+    drive(7, 1);
+    const auto start = std::chrono::steady_clock::now();
+    empty_frames(50);
+    EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(1000));
+}
+
+TEST_F(LprEngine, WarnsWhenBoxesAreAlwaysTooLate) {
+    make();
+    for (int i = 0; i < 400; ++i) {
+        frame();
+        pts -= kFrame;
+        tracked({{7, {100.f + i, 200, 300, 200}}});
+        pts += kFrame;
+    }
+    ASSERT_EQ(warnings.size(), 1u);
+    EXPECT_NE(warnings[0].find("late"), std::string::npos);
 }
 
 TEST_F(LprEngine, StopClosesOpenVisits) {

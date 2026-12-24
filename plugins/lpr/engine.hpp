@@ -11,6 +11,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <deque>
 #include <functional>
 #include <map>
@@ -27,6 +28,7 @@ struct EngineConfig {
     std::vector<std::string> patterns;    // from expand_formats; empty allows any
     std::vector<std::string> watchlist;
     float min_score = .4f;                // of the plate finder
+    std::chrono::milliseconds box_wait{200};   // longest to wait for a frame's boxes
 };
 
 struct EngineOut {
@@ -61,6 +63,11 @@ private:
         VisitBook book;
         std::atomic<int> box_w{0}, box_h{0};    // the picture size the boxes are in
         std::atomic<int> unseen{0};             // box events since the last frame
+        std::mutex arrival_mutex;               // the next five; never held with another lock
+        std::condition_variable arrival;
+        uint64_t newest_box = 0, newest_frame = 0;
+        bool quiet = true;                      // no boxes are coming, so don't wait for them
+        int late = 0;                           // box events in a row that missed their frame
         // Below: under work_mutex_.
         std::map<uint64_t, Reading> readings;   // by visit
         std::vector<PlateTrack> plate_tracks;   // whole_frame only
@@ -76,6 +83,7 @@ private:
     };
 
     Stream& stream(int id);
+    void wait_for_boxes(Stream& s, uint64_t pts);
     std::vector<Vehicle> vehicles_at(Stream& s, uint64_t pts, const FrameView& frame);
     std::vector<Plate> find_in_vehicles(std::vector<Vehicle>& vehicles, const FrameView& frame);
     std::vector<Plate> find_in_frame(const FrameView& frame);
