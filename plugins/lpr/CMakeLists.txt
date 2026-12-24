@@ -51,6 +51,15 @@ set_target_properties(lpr PROPERTIES
 
 target_compile_options(lpr PRIVATE "-fvisibility=hidden")
 
+# JPEG pictures need swscale as well as the parent's FFmpeg libraries.
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(SWSCALE REQUIRED libswscale)
+function(zm_lpr_jpeg target)
+    target_include_directories(${target} PRIVATE ${ZM_FFMPEG_INCLUDES} ${SWSCALE_INCLUDE_DIRS})
+    target_link_directories(${target} PRIVATE ${ZM_FFMPEG_LIBDIRS} ${SWSCALE_LIBRARY_DIRS})
+    target_link_libraries(${target} PRIVATE ${ZM_FFMPEG_LIBS} ${SWSCALE_LIBRARIES})
+endfunction()
+
 # Unit tests. The parts that need no model are header-only.
 function(zm_lpr_test target name)
     add_executable(${target} tests/${target}.cpp ${ARGN})
@@ -70,6 +79,8 @@ zm_lpr_test(test_plate_models LprPlateModelsTest plate_models.cpp)
 target_include_directories(test_plate_models PRIVATE ${ORT_INCLUDE})
 target_link_libraries(test_plate_models PRIVATE zmcore ${ORT_LIB})
 zm_deploy_onnxruntime(test_plate_models)
+zm_lpr_test(test_pass_log LprPassLogTest pass_log.cpp)
+zm_lpr_jpeg(test_pass_log)
 
 # Unit tests for the pure decode helpers (no ONNX Runtime needed).
 add_executable(test_lpr_decode tests/test_lpr_decode.cpp)
