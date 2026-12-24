@@ -43,6 +43,15 @@ thread_local Scratch g_input;   // CHW input tensor (single + batched)
 thread_local Scratch g_grid;    // downsampled luma motion grid
 }  // namespace
 
+// ONNX Runtime runs the model on its own stream, which nothing orders after the
+// default stream the preprocessing kernels run on. Without this wait the model can
+// read the input buffer while it still holds the previous frame.
+static void wait_for_input() {
+    const cudaError_t e = cudaStreamSynchronize(nullptr);
+    if (e != cudaSuccess)
+        throw std::runtime_error(std::string("preprocessing failed: ") + cudaGetErrorString(e));
+}
+
 std::vector<Box> cuda_infer_nv12(Ort::Session& session,
                                  const std::string& input_name,
                                  const std::string& output_name,
@@ -85,6 +94,7 @@ std::vector<Box> cuda_infer_nv12(Ort::Session& session,
     Ort::MemoryInfo cpuMem = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
     binding.BindOutput(output_name.c_str(), cpuMem);
 
+    wait_for_input();
     session.Run(Ort::RunOptions{nullptr}, binding);
     cudaDeviceSynchronize();
 
@@ -403,6 +413,7 @@ std::vector<Box> cuda_infer_nv12_batch(Ort::Session& session,
     Ort::IoBinding binding(session);
     binding.BindInput(input_name.c_str(), inTensor);
     binding.BindOutput(output_name.c_str(), Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault));
+    wait_for_input();
     session.Run(Ort::RunOptions{nullptr}, binding);
     cudaDeviceSynchronize();
 

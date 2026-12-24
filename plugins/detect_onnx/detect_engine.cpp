@@ -173,9 +173,8 @@ void InferenceEngine::profile(int n, size_t backlog, size_t host, std::chrono::s
     const size_t idx = static_cast<size_t>(0.99 * (p.fracN - 1));
     std::nth_element(tmp.begin(), tmp.begin() + idx, tmp.begin() + p.fracN);
     const double secs = std::chrono::duration<double>(t2 - p.since).count();
-    // copy_ms is what the host saw. A host-to-device cudaMemcpy from pinned memory
-    // returns when the copy is done, so for zm-infer (host=items) it is the copy;
-    // device-to-device copies return early and under-read it.
+    // copy_ms runs until the whole batch is on the device. For device-to-device
+    // copies that includes any preprocessing still queued ahead of them.
     char line[384];
     std::snprintf(line, sizeof(line),
                   "[engine] profile: batches=%llu copy_ms(mean/max)=%.3f/%.3f run_ms(mean)=%.3f "
@@ -227,6 +226,12 @@ void InferenceEngine::loop() {
             if (ce != cudaSuccess)
                 throw std::runtime_error(std::string("batch copy failed: ") + cudaGetErrorString(ce));
         }
+        // A device-to-device copy returns before it has run, and ONNX Runtime uses
+        // a stream of its own that is not ordered after it. Without this wait the
+        // model can read the previous batch.
+        const cudaError_t we = cudaStreamSynchronize(nullptr);
+        if (we != cudaSuccess)
+            throw std::runtime_error(std::string("batch copy failed: ") + cudaGetErrorString(we));
         const auto t1 = std::chrono::steady_clock::now();
 
         Ort::MemoryInfo cudaMem("Cuda", OrtArenaAllocator, 0, OrtMemTypeDefault);
