@@ -81,6 +81,8 @@ target_link_libraries(test_plate_models PRIVATE zmcore ${ORT_LIB})
 zm_deploy_onnxruntime(test_plate_models)
 zm_lpr_test(test_pass_log LprPassLogTest pass_log.cpp)
 zm_lpr_jpeg(test_pass_log)
+zm_lpr_test(test_engine LprEngineTest engine.cpp pass_log.cpp)
+zm_lpr_jpeg(test_engine)
 
 # Unit tests for the pure decode helpers (no ONNX Runtime needed).
 add_executable(test_lpr_decode tests/test_lpr_decode.cpp)
