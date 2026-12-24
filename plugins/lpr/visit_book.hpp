@@ -128,7 +128,7 @@ public:
 private:
     static constexpr uint64_t kSecond = 1000000;
     static constexpr uint64_t kGone = kSecond, kJump = kSecond, kHistory = 2 * kSecond, kMaxGap = kSecond / 10;
-    static constexpr uint64_t kStillToPark = 5 * kSecond, kSpotLife = 24 * 3600 * kSecond, kGlimpseLife = 60 * kSecond;
+    static constexpr uint64_t kStillToPark = 5 * kSecond, kSpotLife = 24 * 3600 * kSecond, kLeftLife = 60 * kSecond;
     static constexpr float kSameSpot = .6f, kStill = .8f;
     static constexpr float kInSpot = .8f, kLeftSpot = .5f, kFarSmaller = .25f;
 
@@ -151,6 +151,12 @@ private:
         uint64_t seen, still;
         bool left = false;        // drove off, it seems
         bool parked() const { return still >= kStillToPark; }
+        // Remembered for as long as it stood there: the next car to wait at the
+        // same place for a gap in the traffic is another one.
+        uint64_t life() const {
+            const uint64_t t = std::clamp(still, kStillToPark, kSpotLife);
+            return left ? std::min(t, kLeftLife) : t;
+        }
     };
 
     uint64_t update(uint64_t pts, const Tracked& t) {
@@ -230,7 +236,7 @@ private:
     void forget_spots(uint64_t now) {
         // A spot from before the clock restarted reads as "in the future": keep it.
         spots_.erase(std::remove_if(spots_.begin(), spots_.end(),
-                                    [&](const Spot& s) { return now > s.seen + (s.parked() && !s.left ? kSpotLife : kGlimpseLife); }),
+                                    [&](const Spot& s) { return now > s.seen + s.life(); }),
                      spots_.end());
     }
 

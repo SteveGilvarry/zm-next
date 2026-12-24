@@ -405,7 +405,7 @@ TEST_F(LprEngine, ParkedCarIsReportedAgainOnceItsPlateIsRead) {
         }
         empty_frames(30);
     };
-    stand(7, 150, false);
+    stand(7, 650, false);
     ASSERT_EQ(of("plate_pass").size(), 1u);
     stand(8, 30, true);
     ASSERT_EQ(of("plate_pass").size(), 2u);
@@ -427,7 +427,7 @@ TEST_F(LprEngine, ParkedCarStaysReportedWhileOthersPass) {
         }
         empty_frames(27);
     };
-    parked(1, 150);
+    parked(1, 800);
     for (int i = 0; i < 150; ++i) {
         models.text = "XYZ" + std::to_string(100 + i);
         drive(100 + i, 8, 500, 40);

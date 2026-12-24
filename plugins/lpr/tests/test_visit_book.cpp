@@ -144,14 +144,31 @@ TEST(VisitBook, ParkedCarDrivingOffCounts) {
 // The tracker's number jumps from the parked car to one passing in front of it.
 TEST(VisitBook, NumberTakenByPassingCarLeavesParkedCarParked) {
     VisitBook b;
-    drive(b, 0, 10, [](double) { return car(7, 300); });
-    drive(b, 10.5, 12.5, [](double t) { return car(9, static_cast<float>(300 + std::max(0., t - 11.5) * 600)); });
-    b.take_ended(s(14));
-    b.add_boxes(s(14), {car(10, 301)});
-    EXPECT_TRUE(b.at(s(14))[0].first.at_parked_spot);
-    b.take_ended(s(100));
-    b.add_boxes(s(100), {car(11, 301)});   // seen there since, so it had not left
-    EXPECT_TRUE(b.at(s(100))[0].first.at_parked_spot);
+    drive(b, 0, 200, [](double) { return car(7, 300); });
+    drive(b, 200.5, 202.5, [](double t) { return car(9, static_cast<float>(300 + std::max(0., t - 201.5) * 600)); });
+    b.take_ended(s(204));
+    b.add_boxes(s(204), {car(10, 301)});
+    EXPECT_TRUE(b.at(s(204))[0].first.at_parked_spot);
+    b.take_ended(s(290));
+    b.add_boxes(s(290), {car(11, 301)});   // seen there since, so it had not left
+    EXPECT_TRUE(b.at(s(290))[0].first.at_parked_spot);
+}
+
+// Two cars wait for a gap in the traffic at the same place, one after the other.
+TEST(VisitBook, NextCarWaitingAtTheSamePlaceIsAnotherCar) {
+    VisitBook b;
+    drive(b, 0, 7, [](double) { return car(7, 300); });
+    b.take_ended(s(8.5));
+    b.add_boxes(s(18), {car(9, 300)});
+    EXPECT_FALSE(b.at(s(18))[0].first.at_parked_spot);
+}
+
+TEST(VisitBook, LongParkedCarIsRememberedForAsLong) {
+    VisitBook b;
+    drive(b, 0, 600, [](double) { return car(7, 300); });
+    b.take_ended(s(602));
+    b.add_boxes(s(1100), {car(9, 300)});   // a truck stood in front of it
+    EXPECT_TRUE(b.at(s(1100))[0].first.at_parked_spot);
 }
 
 // On a busy road a parked car is never in view for long before a passing car hides it.
