@@ -111,9 +111,9 @@ endif()
 # Windows: ORT's DLLs beside the plugin (see zm_deploy_onnxruntime). detect_onnx
 # preloads the DirectML.dll copied here before enabling the DML EP.
 if(ZM_WITH_DIRECTML)
-    zm_deploy_onnxruntime(detect_onnx DIRECTML)
+    zm_deploy_onnxruntime(detect_onnx DIRECTML OPENVINO)
 else()
-    zm_deploy_onnxruntime(detect_onnx)
+    zm_deploy_onnxruntime(detect_onnx OPENVINO)
 endif()
 
 # ── Metal path (Apple). Objective-C++ .mm — only ever compiled on APPLE so Linux

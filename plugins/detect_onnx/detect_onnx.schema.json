@@ -65,10 +65,21 @@
         "coreml",
         "cuda",
         "dml",
-        "directml"
+        "directml",
+        "openvino"
       ],
       "default": "cpu",
-      "description": "ONNX Runtime execution provider; cuda needs a CUDA build, dml/directml a Windows ZM_WITH_DIRECTML build. Unavailable providers fall back to CPU."
+      "description": "ONNX Runtime execution provider; cuda needs a CUDA build, dml/directml a Windows ZM_WITH_DIRECTML build, openvino an ORT with the OpenVINO EP (Windows builds from fetch-onnxruntime.ps1 -OpenVINO). Unavailable providers fall back to CPU."
+    },
+    "openvino_device": {
+      "type": "string",
+      "enum": [
+        "GPU",
+        "NPU",
+        "CPU"
+      ],
+      "default": "GPU",
+      "description": "Device for ep openvino: an Intel GPU (Arc/Xe), the NPU, or the CPU."
     },
     "class_filter": {
       "type": "array",

@@ -28,6 +28,7 @@
 #include <array>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 #include <cstdint>
 #include <cstdlib>   // getenv (ZM_MOTION_REGIONS opt-in)
@@ -98,6 +99,7 @@ struct DetectOnnxCtx {
     int frameWidth = 0;
     int frameHeight = 0;
     std::string ep = "cpu";
+    std::string openvinoDevice = "GPU";  // ep "openvino": GPU | NPU | CPU
     bool reid = false;                  // attach an appearance embedding per box
     // Optional learned ReID head (OSNet-style ONNX). When set, replaces the HSV
     // colour histogram with a discriminative embedding. Falls back to histogram
@@ -188,6 +190,7 @@ static int detect_onnx_start(zm_plugin_t* plugin, zm_host_api_t* host, void* hos
             ctx->reidW = j.value("reid_input_w", 128);
             ctx->reidH = j.value("reid_input_h", 256);
             ctx->ep = j.value("ep", std::string("cpu"));
+            ctx->openvinoDevice = j.value("openvino_device", std::string("GPU"));
             if (j.contains("class_filter") && j["class_filter"].is_array())
                 ctx->classFilter = j["class_filter"].get<std::vector<int>>();
             if (j.contains("stream_filter") && j["stream_filter"].is_array())
@@ -259,6 +262,23 @@ static int detect_onnx_start(zm_plugin_t* plugin, zm_host_api_t* host, void* hos
                     "rebuild with -DZM_WITH_DIRECTML=ON. Falling back to CPU.", ctx->ep.c_str());
 #endif
     }
+    // OpenVINO execution provider: Intel GPU, NPU or CPU. Needs an ORT with the
+    // OpenVINO EP beside the plugin (on Windows, fetch-onnxruntime.ps1 -OpenVINO
+    // puts Intel's provider next to Microsoft's onnxruntime.dll). On an Arc iGPU
+    // yolo26n takes about 6 ms on the GPU (DirectML 7 ms) but twice DirectML's
+    // host CPU; the NPU frees the GPU, and device CPU is about 5x faster than
+    // ORT's CPU EP. See ep in docs/Plugin_Config_Reference.md.
+    if (ctx->ep == "openvino") {
+        try {
+            std::unordered_map<std::string, std::string> ov{{"device_type", ctx->openvinoDevice}};
+            ctx->sessionOptions.AppendExecutionProvider("OpenVINO", ov);
+            ZM_LOG_INFO("detect_onnx: OpenVINO execution provider enabled (device %s)",
+                        ctx->openvinoDevice.c_str());
+        } catch (const std::exception& e) {
+            ZM_LOG_WARN("detect_onnx: OpenVINO EP unavailable, falling back to CPU: %s", e.what());
+        }
+    }
+
 #ifdef ZMP_WITH_CUDA
     // CUDA execution provider — required for the zero-copy GPU detect path.
     if (ctx->ep == "cuda") {
