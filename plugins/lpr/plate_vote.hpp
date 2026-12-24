@@ -1,0 +1,164 @@
+#pragma once
+
+// Combines every read of one plate, over a whole visit, into one result.
+//
+// Each read is a probability for every character at every position. Adding up
+// their logarithms lets many poor views settle a character that no single view
+// shows clearly. The cut-offs come from the measurements in
+// docs/superpowers/specs/2026-12-25-lpr-design.md.
+
+#include "plate_text.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <limits>
+#include <string>
+#include <vector>
+
+namespace zm::lpr {
+
+enum class Verdict { Unreadable, Doubtful, Confident };
+
+struct PlateResult {
+    Verdict verdict = Verdict::Unreadable;
+    std::string text;         // empty when Unreadable
+    float confidence = 0;     // of the least certain character, 0-1
+    int views = 0;
+};
+
+class PlateVote {
+public:
+    static constexpr int kSlots = static_cast<int>(kMaxPlateLength);
+    static constexpr int kPad = 36;               // classes: 0-9, A-Z, padding
+    static constexpr int kClasses = kPad + 1;
+
+    // `probs` is slots*classes probabilities, `plate_px` the plate's width in the
+    // frame. A read that starts with padding means "this is not a plate".
+    void add(const float* probs, int slots, int classes, float plate_px) {
+        if (!probs || slots != kSlots || classes != kClasses || !(plate_px > 0)) return;
+        if (std::max_element(probs, probs + kClasses) - probs == kPad) return;
+        const double weight = (plate_px / 45.0) * (plate_px / 45.0);
+        for (int i = 0; i < kSlots * kClasses; ++i)
+            sum_[i] += weight * std::log(std::clamp(static_cast<double>(probs[i]), 1e-3, 1.0));
+        weight_ += weight;
+        ++views_;
+    }
+
+    int views() const { return views_; }
+
+    PlateResult result(const std::vector<std::string>& patterns) const {
+        PlateResult r;
+        r.views = views_;
+        if (views_ < kMinViews) return r;
+
+        const Read free = free_read();
+        Read best = free;
+        bool allowed = true;
+        if (!patterns.empty()) {
+            best = Read{};
+            for (const auto& p : patterns) {
+                const Read f = pattern_read(p);
+                if (f.score > best.score) best = f;
+            }
+            // Clearly something else: a custom plate, or a layout not listed.
+            if (free.text != best.text && free.score - best.score > kFreeAdvantage) {
+                best = free;
+                allowed = false;
+            }
+        }
+        if (best.score < kMinScore || best.margin < kDoubtfulMargin) return r;
+        r.verdict = allowed && best.margin >= kConfidentMargin ? Verdict::Confident : Verdict::Doubtful;
+        r.text = best.text;
+        r.confidence = static_cast<float>(1 / (1 + std::exp(-best.margin)));
+        return r;
+    }
+
+private:
+    static constexpr int kMinViews = 3;
+    static constexpr int kMinFreeLength = 3;
+    static constexpr double kMinScore = -12, kDoubtfulMargin = .5, kConfidentMargin = 1.6, kFreeAdvantage = 1;
+
+    struct Read {
+        double score = -std::numeric_limits<double>::infinity();
+        double margin = std::numeric_limits<double>::infinity();   // smallest gap to the runner-up
+        std::string text;
+    };
+
+    double at(int slot, int cls) const { return sum_[slot * kClasses + cls] / weight_; }
+    static char character(int cls) { return static_cast<char>(cls < 10 ? '0' + cls : 'A' + cls - 10); }
+
+    // Best class in [from, to), and how far it leads the others there.
+    int best_class(int slot, int from, int to, double& lead) const {
+        int best = from;
+        double second = -std::numeric_limits<double>::infinity();
+        for (int c = from + 1; c < to; ++c) {
+            if (at(slot, c) > at(slot, best)) {
+                second = at(slot, best);
+                best = c;
+            } else {
+                second = std::max(second, at(slot, c));
+            }
+        }
+        lead = at(slot, best) - second;
+        return best;
+    }
+
+    double padding_from(int slot) const {
+        double s = 0;
+        for (; slot < kSlots; ++slot) s += at(slot, kPad);
+        return s;
+    }
+
+    Read pattern_read(const std::string& pattern) const {
+        Read r;
+        const int n = static_cast<int>(pattern.size());
+        r.score = padding_from(n);
+        for (int k = 0; k < n; ++k) {
+            double lead;
+            const bool digit = pattern[k] == '9';
+            const int c = best_class(k, digit ? 0 : 10, digit ? 10 : kPad, lead);
+            r.score += at(k, c);
+            r.margin = std::min(r.margin, lead);
+            r.text.push_back(character(c));
+        }
+        return r;
+    }
+
+    // The best length with any characters. Where the plate ends counts too, so an
+    // unsure last character is not hidden.
+    Read free_read() const {
+        Read r;
+        std::array<int, kSlots> chars{};
+        std::array<double, kSlots> chars_score{};
+        for (int k = 0; k < kSlots; ++k) {
+            double lead;
+            chars[k] = best_class(k, 0, kPad, lead);
+            chars_score[k] = at(k, chars[k]);
+        }
+        int length = 0;
+        for (int n = kMinFreeLength; n <= kSlots; ++n) {
+            double s = padding_from(n);
+            for (int k = 0; k < n; ++k) s += chars_score[k];
+            if (s > r.score) {
+                r.score = s;
+                length = n;
+            }
+        }
+        for (int k = 0; k < std::min(length + 1, kSlots); ++k) {
+            const int want = k < length ? chars[k] : kPad;
+            double other = -std::numeric_limits<double>::infinity();
+            for (int c = 0; c < kClasses; ++c)
+                if (c != want) other = std::max(other, at(k, c));
+            r.margin = std::min(r.margin, at(k, want) - other);
+            if (k < length) r.text.push_back(character(chars[k]));
+        }
+        return r;
+    }
+
+    std::array<double, kSlots * kClasses> sum_{};
+    double weight_ = 0;
+    int views_ = 0;
+};
+
+}  // namespace zm::lpr
