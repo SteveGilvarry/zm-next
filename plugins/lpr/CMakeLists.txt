@@ -65,6 +65,7 @@ endfunction()
 zm_lpr_test(test_plate_text LprPlateTextTest)
 zm_lpr_test(test_plate_vote LprPlateVoteTest)
 zm_lpr_test(test_visit_book LprVisitBookTest)
+zm_lpr_test(test_image_ops LprImageOpsTest)
 
 # Unit tests for the pure decode helpers (no ONNX Runtime needed).
 add_executable(test_lpr_decode tests/test_lpr_decode.cpp)
