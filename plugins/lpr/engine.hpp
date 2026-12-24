@@ -50,7 +50,7 @@ private:
     struct Reading {
         PlateVote vote;
         PlateResult result;
-        bool announced = false;
+        std::string announced;   // the plate last sent as plate_read
         int reads = 0;
         float widest_read = 0, plate_px = 0;
         float best_plate = 0, best_car = 0;   // how good the pictures kept so far are
@@ -59,6 +59,7 @@ private:
     };
     struct PlateTrack { int id; Box box; uint64_t pts; };
     struct ReportedPlate { std::string plate; uint64_t first, last; };
+    using Reported = std::deque<ReportedPlate>;   // least recently seen first
     struct Stream {
         VisitBook book;
         std::atomic<int> box_w{0}, box_h{0};    // the picture size the boxes are in
@@ -72,7 +73,7 @@ private:
         std::map<uint64_t, Reading> readings;   // by visit
         std::vector<PlateTrack> plate_tracks;   // whole_frame only
         int last_plate_track = 0;
-        std::deque<ReportedPlate> reported;
+        Reported announced, reported;           // sent as plate_read, as plate_pass
         std::deque<std::pair<bool, bool>> recent;   // small, overexposed
     };
     struct Plate { Box box; float score = 0; int vehicle = -1; };
@@ -91,6 +92,7 @@ private:
     void look(Stream& s, int id, uint64_t pts, const FrameView& frame, Pending& out);
     void read(Reading& r, const Plate& plate, const FrameView& frame);
     void keep_pictures(Reading& r, Vehicle& v, const Plate* plate, const FrameView& frame);
+    static bool known(Reported& list, const std::string& plate, const Visit& v);
     void finish(Stream& s, int id, const Visit& v, Pending& out);
     void warn(const std::string& kind, const std::string& text, Pending& out);
     void send(const Pending& p) const;

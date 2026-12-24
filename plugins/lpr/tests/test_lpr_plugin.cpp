@@ -162,6 +162,14 @@ TEST(LprPluginTest, BadConfigTypeIsReported) {
     EXPECT_EQ(h.errors().size(), 1u);
 }
 
+TEST(LprPluginTest, BadStreamFilterIsReported) {
+    Host h;
+    Plugin p(h, with_models({{"stream_filter", "0"}, {"frame_width", W}, {"frame_height", H}}));
+    p.frame(1, std::vector<uint8_t>(W * H * 3, 7));
+    EXPECT_EQ(h.frames, p.sent);
+    EXPECT_EQ(h.errors().size(), 1u);
+}
+
 TEST(LprPluginTest, FrameOfUnknownSizePasses) {
     NEEDS_MODELS();
     Host h;

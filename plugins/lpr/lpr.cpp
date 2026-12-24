@@ -99,6 +99,7 @@ void configure(Ctx& ctx, const char* text) {
     const auto find_in = cfg.value("find_in", std::string("vehicles"));
     if (find_in != "vehicles" && find_in != "frame") throw std::runtime_error("find_in must be vehicles or frame");
     engine.whole_frame = find_in == "frame";
+    const auto streams = cfg.value("stream_filter", std::vector<int>());
 
     auto reader = std::make_unique<Reader>();
     const auto detector = cfg.value("detector_model_path", std::string());
@@ -122,10 +123,12 @@ void configure(Ctx& ctx, const char* text) {
                                },
                                [](const std::string& w) { ZM_LOG_WARN("lpr: %s", w.c_str()); }});
 
-    ctx.shared = new Shared;
-    ctx.shared->reader = reader.get();
-    ctx.shared->streams = cfg.value("stream_filter", std::vector<int>());
+    // Last, so that a config error leaves neither set.
+    auto shared = std::make_unique<Shared>();
+    shared->reader = reader.get();
+    shared->streams = streams;
     ctx.reader = std::move(reader);
+    ctx.shared = shared.release();
     ZM_LOG_INFO("lpr: looking for plates in %s, %zu plate layouts, log %s", find_in.c_str(), engine.patterns.size(),
                 log_dir.empty() ? "off" : "on");
 }

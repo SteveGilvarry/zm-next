@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <iterator>
 #include <limits>
+#include <utility>
 
 namespace zm::lpr {
 namespace {
@@ -14,6 +16,7 @@ constexpr int kSureViews = 10, kMaxReads = 60;
 constexpr int kTile = 960, kTileOverlap = 160;
 constexpr uint64_t kSecond = 1000000;
 constexpr uint64_t kSamePlate = 10 * kSecond;
+constexpr size_t kMaxReported = 1000;
 constexpr size_t kRecent = 20;
 constexpr float kSmallPlatePx = 40;
 constexpr int kMaxUnseen = 750;                     // box events without a frame, 30 s at 25 fps
@@ -163,13 +166,16 @@ void Engine::look(Stream& s, int id, uint64_t pts, const FrameView& frame, Pendi
         Reading& r = s.readings[v.visit.id];
         if (own[i]) read(r, *own[i], frame);
         keep_pictures(r, v, own[i], frame);
-        if (r.result.verdict == Verdict::Confident && !r.announced) {
-            r.announced = true;
-            out.events.push_back({{"type", "plate_read"}, {"stream_id", id}, {"pts_usec", pts},
-                                  {"visit", v.visit.id}, {"track_id", v.visit.track_id}, {"label", v.visit.label},
-                                  {"result", name(r.result.verdict)}, {"plate", r.result.text},
-                                  {"confidence", rounded(r.result.confidence)}, {"views", r.result.views},
-                                  {"watchlisted", watchlisted(cfg_.watchlist, r.result.text)}});
+        if (r.result.verdict == Verdict::Confident && r.announced != r.result.text) {
+            const std::string before = std::exchange(r.announced, r.result.text);
+            if (known(s.announced, r.result.text, v.visit)) continue;
+            nlohmann::json e = {{"type", "plate_read"}, {"stream_id", id}, {"pts_usec", pts},
+                                {"visit", v.visit.id}, {"track_id", v.visit.track_id}, {"label", v.visit.label},
+                                {"result", name(r.result.verdict)}, {"plate", r.result.text},
+                                {"confidence", rounded(r.result.confidence)}, {"views", r.result.views},
+                                {"watchlisted", watchlisted(cfg_.watchlist, r.result.text)}};
+            if (!before.empty()) e["replaces"] = before;   // closer views changed it
+            out.events.push_back(std::move(e));
         }
     }
 
@@ -320,6 +326,23 @@ void Engine::keep_pictures(Reading& r, Vehicle& v, const Plate* plate, const Fra
     if (log_) r.car = cfg_.whole_frame ? crop_rgb(frame, v.box, 3) : std::move(v.crop);
 }
 
+// Whether this plate was already reported for this vehicle: a parked one, or one
+// the tracker lost for a moment. If not, it counts as reported from here on.
+bool Engine::known(Reported& list, const std::string& plate, const Visit& v) {
+    const bool parked = v.at_parked_spot && !v.moved;
+    for (auto it = list.rbegin(); it != list.rend(); ++it) {
+        if (it->plate != plate) continue;
+        if (!parked && (v.first_pts > it->last + kSamePlate || it->first > v.last_pts + kSamePlate)) continue;
+        ReportedPlate seen{plate, std::min(it->first, v.first_pts), std::max(it->last, v.last_pts)};
+        list.erase(std::next(it).base());
+        list.push_back(std::move(seen));
+        return true;
+    }
+    list.push_back({plate, v.first_pts, v.last_pts});
+    if (list.size() > kMaxReported) list.pop_front();
+    return false;
+}
+
 void Engine::finish(Stream& s, int id, const Visit& v, Pending& out) {
     Reading r;
     if (const auto it = s.readings.find(v.id); it != s.readings.end()) {
@@ -327,26 +350,9 @@ void Engine::finish(Stream& s, int id, const Visit& v, Pending& out) {
         s.readings.erase(it);
     }
     const bool sure = r.result.verdict == Verdict::Confident;
-    if (v.at_parked_spot && !v.moved) {   // reported when it first parked, unless its plate is news
-        if (!sure) return;
-        const auto have = std::find_if(s.reported.rbegin(), s.reported.rend(),
-                                       [&](const ReportedPlate& p) { return p.plate == r.result.text; });
-        if (have != s.reported.rend()) {
-            have->last = std::max(have->last, v.last_pts);
-            return;
-        }
-    }
-    if (sure) {
-        for (auto& have : s.reported) {
-            if (have.plate != r.result.text || v.first_pts > have.last + kSamePlate || have.first > v.last_pts + kSamePlate)
-                continue;
-            have.first = std::min(have.first, v.first_pts);   // the tracker lost it for a moment
-            have.last = std::max(have.last, v.last_pts);
-            return;
-        }
-        s.reported.push_back({r.result.text, v.first_pts, v.last_pts});
-        if (s.reported.size() > 100) s.reported.pop_front();
-    }
+    if (v.at_parked_spot && !v.moved && !sure) return;   // reported when it first parked
+    const bool drove_off = v.at_parked_spot && v.moved;
+    if (sure && known(s.reported, r.result.text, v) && !drove_off) return;
 
     nlohmann::json pass = {{"type", "plate_pass"}, {"stream_id", id}, {"pts_usec", v.last_pts}, {"first_pts_usec", v.first_pts},
                            {"visit", v.id}, {"track_id", v.track_id}, {"label", v.label}, {"direction", direction(v)},

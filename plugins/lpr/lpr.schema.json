@@ -85,6 +85,6 @@
       "description": "Stream ids to read plates on; empty accepts all."
     }
   },
-  "x-not-config": ["bbox", "detections", "event", "frame_h", "frame_w", "height", "label", "plate", "pts_usec", "stream_id",
+  "x-not-config": ["bbox", "detections", "event", "frame_h", "frame_w", "height", "label", "plate", "pts_usec", "replaces", "stream_id",
                    "text", "time", "track_id", "type", "visit", "width"]
 }

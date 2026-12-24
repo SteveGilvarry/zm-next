@@ -416,6 +416,73 @@ TEST_F(LprEngine, ParkedCarIsReportedAgainOnceItsPlateIsRead) {
     EXPECT_EQ(of("plate_pass").size(), 2u);
 }
 
+TEST_F(LprEngine, ParkedCarStaysReportedWhileOthersPass) {
+    make();
+    const auto parked = [&](int track, int frames) {
+        models.text = "ABC123";
+        while (frames--) {
+            models.plates = {{225, 320, 50, 20}};
+            tracked({{track, {100, 200, 300, 200}}});
+            frame();
+        }
+        empty_frames(27);
+    };
+    parked(1, 150);
+    for (int i = 0; i < 150; ++i) {
+        models.text = "XYZ" + std::to_string(100 + i);
+        drive(100 + i, 8, 500, 40);
+        empty_frames(27);
+        if (i % 20 == 19) parked(1000 + i, 12);
+    }
+    int passes = 0, reads = 0;
+    for (const auto& e : events) {
+        passes += e["type"] == "plate_pass" && e.value("plate", "") == "ABC123";
+        reads += e["type"] == "plate_read" && e["plate"] == "ABC123";
+    }
+    EXPECT_EQ(passes, 1);
+    EXPECT_EQ(reads, 1);   // alerts act on this one
+}
+
+TEST_F(LprEngine, ParkedCarDrivingOffIsRecorded) {
+    make();
+    drive(7, 200, 400, 0);
+    empty_frames(27);
+    ASSERT_EQ(of("plate_pass").size(), 1u);
+    drive(8, 20, 400, 0);    // still there
+    drive(8, 20, 400, 20);   // and off
+    empty_frames(50);
+    EXPECT_EQ(of("plate_pass").size(), 2u);
+    EXPECT_EQ(of("plate_read").size(), 1u);
+}
+
+// Found again at once, under another number, before the first visit is over.
+TEST_F(LprEngine, OnePlateReadForASplitTrack) {
+    make();
+    drive(7, 20);
+    drive(8, 20, 400);
+    empty_frames(50);
+    EXPECT_EQ(of("plate_read").size(), 1u);
+    EXPECT_EQ(of("plate_pass").size(), 1u);
+}
+
+// Small views may agree on a wrong plate until the car is close.
+TEST_F(LprEngine, CloserViewsCorrectAnEarlyRead) {
+    make();
+    models.text = "ABC128";
+    drive(7, 5, 100, 15, 35);
+    ASSERT_EQ(of("plate_read").size(), 1u);
+    models.text = "ABC123";
+    drive(7, 12, 175, 15, 120);
+    empty_frames(50);
+    const auto reads = of("plate_read");
+    ASSERT_EQ(reads.size(), 2u);
+    EXPECT_EQ(reads[1]["plate"], "ABC123");
+    EXPECT_EQ(reads[1]["replaces"], "ABC128");
+    EXPECT_FALSE(reads[0].contains("replaces"));
+    ASSERT_EQ(of("plate_pass").size(), 1u);
+    EXPECT_EQ(of("plate_pass")[0]["plate"], "ABC123");
+}
+
 TEST_F(LprEngine, StopClosesOpenVisits) {
     make();
     drive(7, 20);

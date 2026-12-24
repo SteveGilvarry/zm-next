@@ -265,9 +265,10 @@ optional with the defaults shown. Common keys:
   - `formats` lists the plate layouts to expect, 9 for a digit and A for a letter (`"9AA9AA"`), or the
     set `"au-vic"`. It settles lookalikes such as 0 and O. A plate that fits none, such as a custom
     one, is reported as doubtful.
-  - Events: `plate_read` once per vehicle as soon as its plate is certain, `plate_pass` once when it
-    has gone, and `lpr` for each frame with every plate in it, read or not, for `privacy_mask` and
-    `overlay`. A parked car is reported once.
+  - Events: `plate_read` as soon as a vehicle's plate is certain, sent again with `replaces` in the
+    rare case that a closer view changes it, `plate_pass` once when the vehicle has gone, and `lpr`
+    for each frame with every plate in it, read or not, for `privacy_mask` and `overlay`. A parked
+    car is reported once, and again when it drives off.
   - `result` is `confident`, `doubtful` (text given, may be wrong) or `unreadable` (no text). A
     `watchlist` plate is marked in both. Don't open a gate on a plate alone: plates can be copied.
   - `log_dir` keeps one JSON line per vehicle in a file per day, with a picture of the plate and the
