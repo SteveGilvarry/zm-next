@@ -149,6 +149,7 @@ private:
     struct Spot {
         Box box;
         uint64_t seen, still;
+        bool left = false;        // drove off, it seems
         bool parked() const { return still >= kStillToPark; }
     };
 
@@ -171,7 +172,6 @@ private:
             for (auto& s : spots_) {
                 if (!s.parked() || share_inside(t.box, s.box) < kInSpot) continue;   // may be partly hidden
                 v.at_parked_spot = true;
-                s.seen = pts;
                 where = s.box;
                 break;
             }
@@ -188,10 +188,11 @@ private:
         }
         if (v.at_parked_spot) {
             const bool left = share_inside(t.box, o.spot) < kLeftSpot || t.box.w * t.box.h < kFarSmaller * o.spot.w * o.spot.h;
-            if (left && !v.moved)
-                spots_.erase(std::remove_if(spots_.begin(), spots_.end(),
-                                            [&](const Spot& s) { return iou(s.box, v.first) >= kSameSpot; }),
-                             spots_.end());
+            // Or a passing car took over its number: only an empty place is forgotten.
+            if (Spot* s = spot(o.spot)) {
+                if (left && !v.moved) s->left = true;
+                else if (!v.moved && iou(t.box, s->box) >= kSameSpot) *s = {s->box, pts, s->still};
+            }
             v.moved = v.moved || left;
             return v.id;
         }
@@ -229,7 +230,7 @@ private:
     void forget_spots(uint64_t now) {
         // A spot from before the clock restarted reads as "in the future": keep it.
         spots_.erase(std::remove_if(spots_.begin(), spots_.end(),
-                                    [&](const Spot& s) { return now > s.seen + (s.parked() ? kSpotLife : kGlimpseLife); }),
+                                    [&](const Spot& s) { return now > s.seen + (s.parked() && !s.left ? kSpotLife : kGlimpseLife); }),
                      spots_.end());
     }
 

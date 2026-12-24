@@ -137,8 +137,21 @@ TEST(VisitBook, ParkedCarDrivingOffCounts) {
     ASSERT_EQ(left.size(), 1u);
     EXPECT_TRUE(left[0].at_parked_spot);
     EXPECT_TRUE(left[0].moved);
-    b.add_boxes(s(18), {car(10, 300)});
-    EXPECT_FALSE(b.at(s(18))[0].first.at_parked_spot);
+    b.add_boxes(s(80), {car(10, 300)});   // nothing there for a minute: the place is free
+    EXPECT_FALSE(b.at(s(80))[0].first.at_parked_spot);
+}
+
+// The tracker's number jumps from the parked car to one passing in front of it.
+TEST(VisitBook, NumberTakenByPassingCarLeavesParkedCarParked) {
+    VisitBook b;
+    drive(b, 0, 10, [](double) { return car(7, 300); });
+    drive(b, 10.5, 12.5, [](double t) { return car(9, static_cast<float>(300 + std::max(0., t - 11.5) * 600)); });
+    b.take_ended(s(14));
+    b.add_boxes(s(14), {car(10, 301)});
+    EXPECT_TRUE(b.at(s(14))[0].first.at_parked_spot);
+    b.take_ended(s(100));
+    b.add_boxes(s(100), {car(11, 301)});   // seen there since, so it had not left
+    EXPECT_TRUE(b.at(s(100))[0].first.at_parked_spot);
 }
 
 // On a busy road a parked car is never in view for long before a passing car hides it.
