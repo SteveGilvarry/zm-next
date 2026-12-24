@@ -66,6 +66,10 @@ zm_lpr_test(test_plate_text LprPlateTextTest)
 zm_lpr_test(test_plate_vote LprPlateVoteTest)
 zm_lpr_test(test_visit_book LprVisitBookTest)
 zm_lpr_test(test_image_ops LprImageOpsTest)
+zm_lpr_test(test_plate_models LprPlateModelsTest plate_models.cpp)
+target_include_directories(test_plate_models PRIVATE ${ORT_INCLUDE})
+target_link_libraries(test_plate_models PRIVATE zmcore ${ORT_LIB})
+zm_deploy_onnxruntime(test_plate_models)
 
 # Unit tests for the pure decode helpers (no ONNX Runtime needed).
 add_executable(test_lpr_decode tests/test_lpr_decode.cpp)
