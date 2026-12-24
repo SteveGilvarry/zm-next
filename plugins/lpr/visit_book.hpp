@@ -37,7 +37,7 @@ struct Visit {
     uint64_t first_pts = 0, last_pts = 0;
     Box first, last;
     bool moved = false;
-    bool at_parked_spot = false;   // began where a parked car was last seen
+    bool at_parked_spot = false;   // began where a parked car stands; moved is then: has left it
 };
 
 // How the vehicle crossed the picture: left, right, towards, away or still.
@@ -128,8 +128,9 @@ public:
 private:
     static constexpr uint64_t kSecond = 1000000;
     static constexpr uint64_t kGone = kSecond, kJump = kSecond, kHistory = 2 * kSecond, kMaxGap = kSecond / 10;
-    static constexpr uint64_t kStillToPark = 5 * kSecond, kSpotLife = 24 * 3600 * kSecond;
+    static constexpr uint64_t kStillToPark = 5 * kSecond, kSpotLife = 24 * 3600 * kSecond, kGlimpseLife = 60 * kSecond;
     static constexpr float kSameSpot = .6f, kStill = .8f;
+    static constexpr float kInSpot = .8f, kLeftSpot = .5f, kFarSmaller = .25f;
 
     struct Boxes {
         uint64_t pts;
@@ -139,8 +140,15 @@ private:
         Visit visit;
         Box resting;              // where it has been since resting_since
         uint64_t resting_since;
+        Box spot;                 // the parked spot it began in, if any
     };
-    struct Spot { Box box; uint64_t seen; };
+    // Where a car stood still. Passing cars hide a parked one again and again, so
+    // `still` adds up over visits; from kStillToPark on it counts as parked.
+    struct Spot {
+        Box box;
+        uint64_t seen, still;
+        bool parked() const { return still >= kStillToPark; }
+    };
 
     uint64_t update(uint64_t pts, const Tracked& t) {
         auto it = open_.find(t.track_id);
@@ -156,11 +164,16 @@ private:
             v.label = t.label;
             v.first_pts = pts;
             v.first = t.box;
-            if (Spot* s = spot(t.box, pts)) {
+            Box where;
+            forget_spots(pts);
+            for (auto& s : spots_) {
+                if (!s.parked() || share_inside(t.box, s.box) < kInSpot) continue;   // may be partly hidden
                 v.at_parked_spot = true;
-                s->seen = pts;
+                s.seen = pts;
+                where = s.box;
+                break;
             }
-            it = open_.emplace(t.track_id, Open{std::move(v), t.box, pts}).first;
+            it = open_.emplace(t.track_id, Open{std::move(v), t.box, pts, where}).first;
         }
         Open& o = it->second;
         Visit& v = o.visit;
@@ -170,36 +183,41 @@ private:
             o.resting = t.box;
             o.resting_since = pts;
         }
-        const float shift = std::hypot((t.box.x + t.box.w / 2) - (v.first.x + v.first.w / 2),
-                                       (t.box.y + t.box.h / 2) - (v.first.y + v.first.h / 2));
-        const float grew = t.box.h / v.first.h;
-        if (!v.moved && (shift > t.box.w / 2 || grew > 1.25f || grew < .8f)) {
-            v.moved = true;
-            if (v.at_parked_spot)
+        if (v.at_parked_spot) {
+            const bool left = share_inside(t.box, o.spot) < kLeftSpot || t.box.w * t.box.h < kFarSmaller * o.spot.w * o.spot.h;
+            if (left && !v.moved)
                 spots_.erase(std::remove_if(spots_.begin(), spots_.end(),
                                             [&](const Spot& s) { return iou(s.box, v.first) >= kSameSpot; }),
                              spots_.end());
+            v.moved = v.moved || left;
+            return v.id;
         }
+        const float shift = std::hypot((t.box.x + t.box.w / 2) - (v.first.x + v.first.w / 2),
+                                       (t.box.y + t.box.h / 2) - (v.first.y + v.first.h / 2));
+        const float grew = t.box.h / v.first.h;
+        v.moved = v.moved || shift > t.box.w / 2 || grew > 1.25f || grew < .8f;
         return v.id;
     }
 
     void close(Open& o) {
         const Visit& v = o.visit;
-        if (v.last_pts - o.resting_since >= kStillToPark) {
-            if (Spot* s = spot(v.last, v.last_pts)) *s = {v.last, v.last_pts};
-            else spots_.push_back({v.last, v.last_pts});
+        const uint64_t still = v.last_pts - o.resting_since;
+        // Cars driving off all fade out at the same place: a short rest there says nothing.
+        if (still >= kStillToPark || !v.moved) {
+            forget_spots(v.last_pts);
+            const auto s = std::find_if(spots_.begin(), spots_.end(),
+                                        [&](const Spot& have) { return iou(have.box, v.last) >= kSameSpot; });
+            if (s == spots_.end()) spots_.push_back({v.last, v.last_pts, still});
+            else *s = {v.last, v.last_pts, s->still + still};
         }
         ended_.push_back(v);
     }
 
-    Spot* spot(const Box& box, uint64_t now) {
+    void forget_spots(uint64_t now) {
         // A spot from before the clock restarted reads as "in the future": keep it.
         spots_.erase(std::remove_if(spots_.begin(), spots_.end(),
-                                    [&](const Spot& s) { return now > s.seen + kSpotLife; }),
+                                    [&](const Spot& s) { return now > s.seen + (s.parked() ? kSpotLife : kGlimpseLife); }),
                      spots_.end());
-        for (auto& s : spots_)
-            if (iou(s.box, box) >= kSameSpot) return &s;
-        return nullptr;
     }
 
     // Open, or closed but not taken yet: late frames still belong to it.

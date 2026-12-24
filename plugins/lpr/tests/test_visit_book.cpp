@@ -141,6 +141,64 @@ TEST(VisitBook, ParkedCarDrivingOffCounts) {
     EXPECT_FALSE(b.at(s(18))[0].first.at_parked_spot);
 }
 
+// On a busy road a parked car is never in view for long before a passing car hides it.
+TEST(VisitBook, ParkedCarOftenHiddenIsStillParked) {
+    VisitBook b;
+    double t = 0;
+    const auto glimpse = [&](int id, Tracked box, double sec) {
+        drive(b, t, t + sec, [&](double) { box.track_id = id; return box; });
+        b.at(s(t + sec + 1.1));
+        t += sec + 1.2;
+        const auto ended = b.take_ended(s(t));
+        EXPECT_EQ(ended.size(), 1u);
+        return ended.at(0);
+    };
+    for (int i = 0; i < 5; ++i) glimpse(10 + i, car(0, 300), 1.5);
+    const auto whole = glimpse(20, car(0, 302), .5);
+    EXPECT_TRUE(whole.at_parked_spot);
+    EXPECT_FALSE(whole.moved);
+    const auto front_only = glimpse(21, car(0, 420, 110, 80, 90), .5);
+    EXPECT_TRUE(front_only.at_parked_spot);
+    EXPECT_FALSE(front_only.moved);
+}
+
+// Half of it hidden for a moment is not a car driving off.
+TEST(VisitBook, ParkedCarPartlyHiddenHasNotMoved) {
+    VisitBook b;
+    drive(b, 0, 10, [](double) { return car(7, 300); });
+    b.take_ended(s(12));
+    drive(b, 13, 15, [](double t) { return t < 14 ? car(9, 300) : car(9, 420, 100, 80); });
+    const auto v = b.take_ended(s(17));
+    ASSERT_EQ(v.size(), 1u);
+    EXPECT_TRUE(v[0].at_parked_spot);
+    EXPECT_FALSE(v[0].moved);
+}
+
+// It gets smaller without leaving the place where it stood.
+TEST(VisitBook, ParkedCarDrivingAwayUpTheRoadCounts) {
+    VisitBook b;
+    drive(b, 0, 10, [](double) { return car(7, 300, 100, 400, 400); });
+    b.take_ended(s(12));
+    drive(b, 13, 16, [](double t) {
+        const float w = static_cast<float>(400 - (t - 13) * 110);
+        return car(9, 500 - w / 2, 100, w, w);
+    });
+    const auto v = b.take_ended(s(18));
+    ASSERT_EQ(v.size(), 1u);
+    EXPECT_TRUE(v[0].moved);
+}
+
+// Every car is last seen at the same far end of the road.
+TEST(VisitBook, CarsFadingAtOnePlaceLeaveNoParkedSpot) {
+    VisitBook b;
+    for (int i = 0; i < 20; ++i) {
+        drive(b, i * 4, i * 4 + 2, [&](double t) { return car(10 + i, static_cast<float>(std::min(1., t - i * 4) * 600)); });
+        b.take_ended(s(i * 4 + 3.5));
+    }
+    b.add_boxes(s(81), {car(50, 600)});
+    EXPECT_FALSE(b.at(s(81))[0].first.at_parked_spot);
+}
+
 TEST(VisitBook, Directions) {
     const auto dir = [](Box a, Box z) {
         Visit v;

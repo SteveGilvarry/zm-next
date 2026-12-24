@@ -393,6 +393,29 @@ TEST_F(LprEngine, WarnsWhenBoxesAreAlwaysTooLate) {
     EXPECT_NE(warnings[0].find("late"), std::string::npos);
 }
 
+// The plate of a parked car may only come into view later.
+TEST_F(LprEngine, ParkedCarIsReportedAgainOnceItsPlateIsRead) {
+    make();
+    const auto stand = [&](int track, int frames, bool plate) {
+        while (frames--) {
+            models.plates.clear();
+            if (plate) models.plates = {{225, 320, 50, 20}};
+            tracked({{track, {100, 200, 300, 200}}});
+            frame();
+        }
+        empty_frames(30);
+    };
+    stand(7, 150, false);
+    ASSERT_EQ(of("plate_pass").size(), 1u);
+    stand(8, 30, true);
+    ASSERT_EQ(of("plate_pass").size(), 2u);
+    EXPECT_EQ(of("plate_pass")[1]["plate"], "ABC123");
+    empty_frames(500);   // well past the 10 s in which the same plate is one pass
+    stand(9, 30, true);
+    stand(10, 30, false);
+    EXPECT_EQ(of("plate_pass").size(), 2u);
+}
+
 TEST_F(LprEngine, StopClosesOpenVisits) {
     make();
     drive(7, 20);

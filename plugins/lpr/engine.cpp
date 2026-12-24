@@ -326,9 +326,16 @@ void Engine::finish(Stream& s, int id, const Visit& v, Pending& out) {
         r = std::move(it->second);
         s.readings.erase(it);
     }
-    if (v.at_parked_spot && !v.moved) return;   // reported when it first parked
-
     const bool sure = r.result.verdict == Verdict::Confident;
+    if (v.at_parked_spot && !v.moved) {   // reported when it first parked, unless its plate is news
+        if (!sure) return;
+        const auto have = std::find_if(s.reported.rbegin(), s.reported.rend(),
+                                       [&](const ReportedPlate& p) { return p.plate == r.result.text; });
+        if (have != s.reported.rend()) {
+            have->last = std::max(have->last, v.last_pts);
+            return;
+        }
+    }
     if (sure) {
         for (auto& have : s.reported) {
             if (have.plate != r.result.text || v.first_pts > have.last + kSamePlate || have.first > v.last_pts + kSamePlate)
