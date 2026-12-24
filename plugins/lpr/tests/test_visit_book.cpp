@@ -1,0 +1,163 @@
+// Following vehicles as visits. Times are in seconds here, microseconds in the book.
+#include "../visit_book.hpp"
+
+#include <gtest/gtest.h>
+
+using namespace zm::lpr;
+
+namespace {
+uint64_t s(double sec) { return static_cast<uint64_t>(sec * 1e6 + .5); }
+
+Tracked car(int id, float x, float y = 100, float w = 200, float h = 100) {
+    return {id, "car", Box{x, y, w, h}};
+}
+
+// Boxes and frames together, as they arrive, every 40 ms from `from` to `to`.
+template <class At>
+void drive(VisitBook& b, double from, double to, At at) {
+    for (int i = 0; from + i * .04 <= to + 1e-6; ++i) {
+        const double t = from + i * .04;
+        b.add_boxes(s(t), {at(t)});
+        b.at(s(t));
+    }
+}
+}  // namespace
+
+TEST(VisitBook, BoxesMatchFrameTime) {
+    VisitBook b;
+    b.add_boxes(s(1), {car(7, 10), car(8, 500)});
+    b.add_boxes(s(1.04), {car(7, 20)});
+    const auto v = b.at(s(1));
+    ASSERT_EQ(v.size(), 2u);
+    EXPECT_FLOAT_EQ(v[0].second.x, 10);
+    EXPECT_EQ(v[1].first.track_id, 8);
+    EXPECT_NE(v[0].first.id, v[1].first.id);
+}
+
+TEST(VisitBook, InterpolatesMissingFrame) {
+    VisitBook b;
+    b.add_boxes(s(1), {car(7, 0)});
+    b.add_boxes(s(1.08), {car(7, 80)});
+    const auto v = b.at(s(1.04));
+    ASSERT_EQ(v.size(), 1u);
+    EXPECT_NEAR(v[0].second.x, 40, .1);
+}
+
+TEST(VisitBook, NoGuessAcrossLongGap) {
+    VisitBook b;
+    b.add_boxes(s(1), {car(7, 0)});
+    b.add_boxes(s(1.3), {car(7, 80)});
+    EXPECT_TRUE(b.at(s(1.15)).empty());
+    EXPECT_TRUE(b.at(s(1.32)).empty());   // and none past the newest box
+}
+
+TEST(VisitBook, EndsOnFrameTimeWithNoEvents) {
+    VisitBook b;
+    b.add_boxes(s(1), {car(7, 0)});
+    b.at(s(1));
+    EXPECT_TRUE(b.take_ended(s(2)).empty());
+    ASSERT_EQ(b.take_ended(s(2.1)).size(), 1u);
+    EXPECT_TRUE(b.take_ended(s(2.2)).empty());
+}
+
+TEST(VisitBook, ReusedTrackIdIsANewVisit) {
+    VisitBook b;
+    drive(b, 0, 1, [](double) { return car(7, 0); });
+    b.add_boxes(s(5), {car(7, 0)});       // nobody asked for ended visits in between
+    const auto again = b.at(s(5));
+    ASSERT_EQ(again.size(), 1u);
+    const auto ended = b.take_ended(s(5));
+    ASSERT_EQ(ended.size(), 1u);
+    EXPECT_NE(ended[0].id, again[0].first.id);
+    EXPECT_EQ(ended[0].last_pts, s(1));
+}
+
+TEST(VisitBook, PtsJumpBackClosesVisits) {
+    VisitBook b;
+    b.add_boxes(s(100), {car(7, 0)});
+    const auto before = b.at(s(100));
+    b.add_boxes(s(2), {car(7, 0)});
+    const auto after = b.at(s(2));
+    ASSERT_EQ(after.size(), 1u);
+    EXPECT_NE(after[0].first.id, before[0].first.id);
+    ASSERT_EQ(b.take_ended(s(2)).size(), 1u);
+}
+
+// The video restarts on an empty road: no boxes come to announce it.
+TEST(VisitBook, FramesJumpingBackCloseVisits) {
+    VisitBook b;
+    b.add_boxes(s(100), {car(7, 0)});
+    b.at(s(100));
+    EXPECT_EQ(b.take_ended(s(2)).size(), 1u);
+}
+
+// Boxes run a little ahead of the frames they belong to.
+TEST(VisitBook, SlowFramesDoNotCloseVisits) {
+    VisitBook b;
+    for (int i = 0; i <= 20; ++i) b.add_boxes(s(10 + i * .04), {car(7, 0)});
+    EXPECT_EQ(b.at(s(10)).size(), 1u);
+    EXPECT_TRUE(b.take_ended(s(10)).empty());
+}
+
+TEST(VisitBook, ParkedCarIsRecognisedAgain) {
+    VisitBook b;
+    drive(b, 0, 10, [](double) { return car(7, 300); });
+    ASSERT_EQ(b.take_ended(s(12)).size(), 1u);
+    b.add_boxes(s(13), {car(9, 305)});
+    const auto v = b.at(s(13));
+    ASSERT_EQ(v.size(), 1u);
+    EXPECT_TRUE(v[0].first.at_parked_spot);
+    EXPECT_FALSE(v[0].first.moved);
+}
+
+TEST(VisitBook, CarThatStopsThenParks) {
+    VisitBook b;
+    drive(b, 0, 10, [](double t) { return car(7, t < 2 ? static_cast<float>(t * 300) : 600); });
+    const auto ended = b.take_ended(s(12));
+    ASSERT_EQ(ended.size(), 1u);
+    EXPECT_TRUE(ended[0].moved);
+    b.add_boxes(s(13), {car(9, 600)});
+    EXPECT_TRUE(b.at(s(13))[0].first.at_parked_spot);
+}
+
+TEST(VisitBook, PassingCarLeavesNoParkedSpot) {
+    VisitBook b;
+    drive(b, 0, 2, [](double t) { return car(7, static_cast<float>(t * 300)); });
+    b.take_ended(s(4));
+    b.add_boxes(s(5), {car(9, 600)});
+    EXPECT_FALSE(b.at(s(5))[0].first.at_parked_spot);
+}
+
+TEST(VisitBook, ParkedCarDrivingOffCounts) {
+    VisitBook b;
+    drive(b, 0, 10, [](double) { return car(7, 300); });
+    b.take_ended(s(12));
+    drive(b, 13, 15, [](double t) { return car(9, static_cast<float>(300 + (t - 13) * 300)); });
+    const auto left = b.take_ended(s(17));
+    ASSERT_EQ(left.size(), 1u);
+    EXPECT_TRUE(left[0].at_parked_spot);
+    EXPECT_TRUE(left[0].moved);
+    b.add_boxes(s(18), {car(10, 300)});
+    EXPECT_FALSE(b.at(s(18))[0].first.at_parked_spot);
+}
+
+TEST(VisitBook, Directions) {
+    const auto dir = [](Box a, Box z) {
+        Visit v;
+        v.first = a;
+        v.last = z;
+        return direction(v);
+    };
+    EXPECT_EQ(dir({500, 0, 200, 100}, {100, 0, 200, 100}), "left");
+    EXPECT_EQ(dir({100, 0, 200, 100}, {500, 0, 200, 100}), "right");
+    EXPECT_EQ(dir({100, 0, 200, 100}, {100, 0, 400, 200}), "towards");
+    EXPECT_EQ(dir({100, 0, 400, 200}, {100, 0, 200, 100}), "away");
+    EXPECT_EQ(dir({100, 0, 200, 100}, {110, 0, 200, 100}), "still");
+}
+
+TEST(VisitBook, CloseAll) {
+    VisitBook b;
+    b.add_boxes(s(1), {car(7, 0), car(8, 500)});
+    EXPECT_EQ(b.close_all().size(), 2u);
+    EXPECT_TRUE(b.close_all().empty());
+}

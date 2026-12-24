@@ -1,0 +1,222 @@
+#pragma once
+
+// Follows tracked vehicles as visits: one visit per vehicle from when it is
+// first seen until it has not been seen for a second of video time.
+//
+// The tracker's ids alone cannot do this. It counts detection messages, not
+// time, and a detector sends none for an empty scene, so a car arriving long
+// after another left can be given the same id. Frame times decide instead.
+//
+// Boxes arrive from the event thread, usually a little ahead of the frames they
+// belong to; frames come from the plugin's own thread.
+
+#include "geometry.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <deque>
+#include <map>
+#include <mutex>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace zm::lpr {
+
+struct Tracked {
+    int track_id = 0;
+    std::string label;
+    Box box;
+};
+
+struct Visit {
+    uint64_t id = 0;
+    int track_id = 0;
+    std::string label;
+    uint64_t first_pts = 0, last_pts = 0;
+    Box first, last;
+    bool moved = false;
+    bool at_parked_spot = false;   // began where a parked car was last seen
+};
+
+// How the vehicle crossed the picture: left, right, towards, away or still.
+inline std::string direction(const Visit& v) {
+    const float grew = v.first.h > 0 ? v.last.h / v.first.h : 1;
+    if (grew > 1.5f) return "towards";
+    if (grew < .67f) return "away";
+    const float dx = (v.last.x + v.last.w / 2) - (v.first.x + v.first.w / 2);
+    if (std::abs(dx) <= v.last.w / 2) return "still";
+    return dx < 0 ? "left" : "right";
+}
+
+class VisitBook {
+public:
+    void add_boxes(uint64_t pts, std::vector<Tracked> boxes) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (pts + kJump < newest_box_) {   // the camera reconnected and its clock restarted
+            for (auto& [track, o] : open_) close(o);
+            open_.clear();
+            history_.clear();
+        }
+        newest_box_ = pts;
+
+        Boxes entry{pts, {}};
+        for (auto& t : boxes) {
+            if (t.track_id <= 0 || t.box.w <= 0 || t.box.h <= 0) continue;   // 0: not tracked yet
+            entry.items.emplace_back(update(pts, t), t.box);
+        }
+        history_.push_back(std::move(entry));
+        while (history_.front().pts + kHistory < pts) history_.pop_front();
+    }
+
+    // The vehicles in the frame at `pts`, and where they are in it.
+    std::vector<std::pair<Visit, Box>> at(uint64_t pts) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        newest_frame_ = std::max(newest_frame_, pts);   // take_ended notices a jump back
+        std::vector<std::pair<Visit, Box>> out;
+        const auto next = std::lower_bound(history_.begin(), history_.end(), pts,
+                                           [](const Boxes& b, uint64_t p) { return b.pts < p; });
+        if (next == history_.end()) return out;
+        if (next->pts == pts) {
+            for (const auto& [id, box] : next->items)
+                if (const Visit* v = find(id)) out.emplace_back(*v, box);
+            return out;
+        }
+        if (next == history_.begin()) return out;
+        const auto prev = std::prev(next);
+        if (next->pts - pts > kMaxGap || pts - prev->pts > kMaxGap) return out;
+        const float f = static_cast<float>(pts - prev->pts) / static_cast<float>(next->pts - prev->pts);
+        for (const auto& [id, a] : prev->items)
+            for (const auto& [id2, b] : next->items)
+                if (id == id2)
+                    if (const Visit* v = find(id))
+                        out.emplace_back(*v, Box{a.x + f * (b.x - a.x), a.y + f * (b.y - a.y),
+                                                 a.w + f * (b.w - a.w), a.h + f * (b.h - a.h)});
+        return out;
+    }
+
+    // Visits that are over by frame time `now_pts`, each returned once.
+    std::vector<Visit> take_ended(uint64_t now_pts) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const bool jumped_back = now_pts + kJump < newest_frame_;
+        newest_frame_ = now_pts;
+        for (auto it = open_.begin(); it != open_.end();) {
+            const uint64_t seen = it->second.visit.last_pts;
+            if (now_pts > seen + kGone || (jumped_back && seen > now_pts + kHistory)) {
+                close(it->second);
+                it = open_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        if (jumped_back)
+            history_.erase(std::remove_if(history_.begin(), history_.end(),
+                                          [&](const Boxes& b) { return b.pts > now_pts + kHistory; }),
+                           history_.end());
+        return std::exchange(ended_, {});
+    }
+
+    std::vector<Visit> close_all() {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (auto& [track, o] : open_) close(o);
+        open_.clear();
+        history_.clear();
+        return std::exchange(ended_, {});
+    }
+
+private:
+    static constexpr uint64_t kSecond = 1000000;
+    static constexpr uint64_t kGone = kSecond, kJump = kSecond, kHistory = 2 * kSecond, kMaxGap = kSecond / 10;
+    static constexpr uint64_t kStillToPark = 5 * kSecond, kSpotLife = 24 * 3600 * kSecond;
+    static constexpr float kSameSpot = .6f, kStill = .8f;
+
+    struct Boxes {
+        uint64_t pts;
+        std::vector<std::pair<uint64_t, Box>> items;   // visit id, box
+    };
+    struct Open {
+        Visit visit;
+        Box resting;              // where it has been since resting_since
+        uint64_t resting_since;
+    };
+    struct Spot { Box box; uint64_t seen; };
+
+    uint64_t update(uint64_t pts, const Tracked& t) {
+        auto it = open_.find(t.track_id);
+        if (it != open_.end() && pts > it->second.visit.last_pts + kGone) {
+            close(it->second);
+            open_.erase(it);
+            it = open_.end();
+        }
+        if (it == open_.end()) {
+            Visit v;
+            v.id = ++last_id_;
+            v.track_id = t.track_id;
+            v.label = t.label;
+            v.first_pts = pts;
+            v.first = t.box;
+            if (Spot* s = spot(t.box, pts)) {
+                v.at_parked_spot = true;
+                s->seen = pts;
+            }
+            it = open_.emplace(t.track_id, Open{std::move(v), t.box, pts}).first;
+        }
+        Open& o = it->second;
+        Visit& v = o.visit;
+        v.last_pts = pts;
+        v.last = t.box;
+        if (iou(o.resting, t.box) < kStill) {
+            o.resting = t.box;
+            o.resting_since = pts;
+        }
+        const float shift = std::hypot((t.box.x + t.box.w / 2) - (v.first.x + v.first.w / 2),
+                                       (t.box.y + t.box.h / 2) - (v.first.y + v.first.h / 2));
+        const float grew = t.box.h / v.first.h;
+        if (!v.moved && (shift > t.box.w / 2 || grew > 1.25f || grew < .8f)) {
+            v.moved = true;
+            if (v.at_parked_spot)
+                spots_.erase(std::remove_if(spots_.begin(), spots_.end(),
+                                            [&](const Spot& s) { return iou(s.box, v.first) >= kSameSpot; }),
+                             spots_.end());
+        }
+        return v.id;
+    }
+
+    void close(Open& o) {
+        const Visit& v = o.visit;
+        if (v.last_pts - o.resting_since >= kStillToPark) {
+            if (Spot* s = spot(v.last, v.last_pts)) *s = {v.last, v.last_pts};
+            else spots_.push_back({v.last, v.last_pts});
+        }
+        ended_.push_back(v);
+    }
+
+    Spot* spot(const Box& box, uint64_t now) {
+        // A spot from before the clock restarted reads as "in the future": keep it.
+        spots_.erase(std::remove_if(spots_.begin(), spots_.end(),
+                                    [&](const Spot& s) { return now > s.seen + kSpotLife; }),
+                     spots_.end());
+        for (auto& s : spots_)
+            if (iou(s.box, box) >= kSameSpot) return &s;
+        return nullptr;
+    }
+
+    // Open, or closed but not taken yet: late frames still belong to it.
+    const Visit* find(uint64_t id) const {
+        for (const auto& [track, o] : open_)
+            if (o.visit.id == id) return &o.visit;
+        for (const auto& v : ended_)
+            if (v.id == id) return &v;
+        return nullptr;
+    }
+
+    std::mutex mutex_;
+    std::map<int, Open> open_;     // by track id
+    std::deque<Boxes> history_;    // oldest first
+    std::vector<Visit> ended_;
+    std::vector<Spot> spots_;
+    uint64_t newest_box_ = 0, newest_frame_ = 0, last_id_ = 0;
+};
+
+}  // namespace zm::lpr
