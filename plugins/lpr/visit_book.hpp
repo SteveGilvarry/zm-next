@@ -160,7 +160,7 @@ private:
     // A vehicle coming out from behind something.
     static constexpr uint64_t kHidden = 2 * kSecond, kVanished = kSecond / 5, kProven = 3 * kSecond / 10,
                               kLongest = 5 * kSecond / 2;
-    static constexpr float kReach = 3, kAhead = .8f, kHeights = 2.2f;
+    static constexpr float kReach = 4, kCreeps = .1f, kAhead = .8f, kHeights = 2.2f;
 
     struct Boxes {
         uint64_t pts;
@@ -345,8 +345,12 @@ private:
         }
     }
 
-    // Only a vehicle on the move can be behind something and come out again.
-    static bool may_be_hidden(const Open& o) { return o.visit.moved && o.visit.last_pts < o.resting_since + kSecond; }
+    // Only a vehicle that was going somewhere, however slowly, can be behind
+    // something and come out ahead.
+    static bool may_be_hidden(const Open& o) {
+        const Visit& v = o.visit;
+        return v.moved || (!v.at_parked_spot && std::hypot(centre_x(v.last) - centre_x(v.first), centre_y(v.last) - centre_y(v.first)) > kCreeps * v.last.w);
+    }
 
     // Visits that began ahead of where another vanished, going the same way, are
     // the rest of it. Both ends can show at once on either side of a thin pole.
@@ -378,11 +382,9 @@ private:
     }
 
     static bool continues(const Visit& a, const Visit& b) {
-        const auto cx = [](const Box& box) { return box.x + box.w / 2; };
-        const auto cy = [](const Box& box) { return box.y + box.h / 2; };
-        const float ax = cx(a.last) - cx(a.first), ay = cy(a.last) - cy(a.first), along = std::hypot(ax, ay);
-        const float gx = cx(b.first) - cx(a.last), gy = cy(b.first) - cy(a.last), gap = std::hypot(gx, gy);
-        const float bx = cx(b.last) - cx(b.first), by = cy(b.last) - cy(b.first);
+        const float ax = centre_x(a.last) - centre_x(a.first), ay = centre_y(a.last) - centre_y(a.first), along = std::hypot(ax, ay);
+        const float gx = centre_x(b.first) - centre_x(a.last), gy = centre_y(b.first) - centre_y(a.last), gap = std::hypot(gx, gy);
+        const float bx = centre_x(b.last) - centre_x(b.first), by = centre_y(b.last) - centre_y(b.first);
         const float taller = std::max(a.last.h, b.first.h) / std::min(a.last.h, b.first.h);
         // Of a car half behind the pole only the height is whole.
         return gap <= kReach * std::max({a.last.w, a.last.h, b.first.w, b.first.h}) && gx * ax + gy * ay >= kAhead * gap * along &&
@@ -403,6 +405,8 @@ private:
         return best;
     }
 
+    static float centre_x(const Box& b) { return b.x + b.w / 2; }
+    static float centre_y(const Box& b) { return b.y + b.h / 2; }
     static float area(const Box& b) { return b.w * b.h; }
 
     // Part of what stood there, or more of it than was seen before.

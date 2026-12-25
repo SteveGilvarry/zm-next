@@ -76,6 +76,13 @@ and uses the same plugin.
 - A visit ends when the car has not been seen for 1 second of video time. `lpr` keeps this rule
   itself and starts afresh after a gap, because the tracker counts messages, not time, and can give a
   new car the number of one that left.
+- `lpr` matches boxes to visits itself, by where each car should be by now (changed after the live
+  hour). In heavy traffic the tracker's number jumps from a parked car to the one passing it. The
+  number now only says that the tracker has seen a thing often enough to take it for real.
+- A car hidden for up to 2.5 seconds by a pole or a tree is one visit: one that begins ahead of where
+  another vanished, going the same way, continues it, in the order they went in. So a `plate_pass` for
+  a moving car comes 3 seconds after it was last seen. Two different certain plates stay two cars.
+- A car that never moved, showed for under a second and has no readable plate is not recorded.
 - `watchlist` stays, matched against confident and doubtful plates and marked with which.
 - Log: with `log_dir` set, one JSON line per pass in a file per day, plus a picture of
   the plate and one of the whole car.

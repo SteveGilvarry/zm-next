@@ -267,7 +267,7 @@ optional with the defaults shown. Common keys:
     motorcycles). It settles lookalikes such as 0 and O. A plate that fits none, such as a custom
     one, is reported as doubtful.
   - Events: `plate_read` as soon as a vehicle's plate is certain; `plate_pass` once when the vehicle
-    has gone; and `lpr` for each frame with every plate in it, read or not, for `privacy_mask` and
+    has gone (3 seconds after a moving one was last seen, in case a pole or tree hides it); and `lpr` for each frame with every plate in it, read or not, for `privacy_mask` and
     `overlay`. A parked car is reported once, and again when it drives off.
   - The same plate again within 30 seconds is the same event and is not sent twice. A doubtful plate
     that differs in one character counts as the same. If the doubtful one came first, the certain

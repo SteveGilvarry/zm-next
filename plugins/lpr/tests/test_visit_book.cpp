@@ -116,11 +116,11 @@ TEST(VisitBook, ParkedCarIsRecognisedAgain) {
 TEST(VisitBook, CarThatStopsThenParks) {
     VisitBook b;
     drive(b, 0, 10, [](double t) { return car(7, t < 2 ? static_cast<float>(t * 300) : 600); });
-    const auto ended = b.take_ended(s(12));
+    const auto ended = b.take_ended(s(14));
     ASSERT_EQ(ended.size(), 1u);
     EXPECT_TRUE(ended[0].moved);
-    b.add_boxes(s(13), {car(9, 600)});
-    EXPECT_TRUE(b.at(s(13))[0].first.at_parked_spot);
+    b.add_boxes(s(15), {car(9, 600)});
+    EXPECT_TRUE(b.at(s(15))[0].first.at_parked_spot);
 }
 
 TEST(VisitBook, PassingCarLeavesNoParkedSpot) {
@@ -261,7 +261,7 @@ TEST(VisitBook, ParkedCarSeenFromEitherEndIsOneCar) {
 TEST(VisitBook, CarShowingItsBackThenItsFrontHasNotMoved) {
     VisitBook b;
     drive(b, 0, 6, [](double t) { return t < 2 ? car(1, 420, 100, 80) : t < 4 ? car(1, 300) : car(1, 300, 100, 80); });
-    const auto ended = b.take_ended(s(8));
+    const auto ended = b.take_ended(s(10));
     ASSERT_EQ(ended.size(), 1u);
     EXPECT_FALSE(ended[0].moved);
 }
@@ -505,6 +505,27 @@ TEST(VisitBook, CarsComeOutFromBehindAPoleInOrder) {
     const auto ended = b.take_ended(s(12));
     ASSERT_EQ(ended.size(), 3u);
     for (const auto& v : ended) EXPECT_NEAR(static_cast<double>(v.last_pts - v.first_pts), 4e6, 1e5);
+}
+
+// In a queue: it creeps, stops, and traffic or a tree hides it before it goes on.
+TEST(VisitBook, CreepingOrStoppedCarHiddenForAMomentIsOneVisit) {
+    for (const bool stops : {false, true}) {
+        VisitBook b;
+        const auto x = [&](double t) { return static_cast<float>(stops ? 700 + 300 * std::min(t, 1.) : 970 + 12 * t); };
+        drive(b, 0, 2.5, [&](double t) { return car(1, x(t)); });
+        drive(b, 4, 6, [](double t) { return car(2, static_cast<float>(1350 + (t - 4) * 300)); });
+        const auto ended = b.take_ended(s(10));
+        ASSERT_EQ(ended.size(), 1u);
+        EXPECT_EQ(ended[0].first_pts, 0u);
+    }
+}
+
+// Something else standing where nobody saw it move is not the start of it.
+TEST(VisitBook, StandingCarIsNotTheFirstHalfOfAPassingOne) {
+    VisitBook b;
+    drive(b, 0, 2.5, [](double) { return car(1, 1000); });
+    drive(b, 4, 6, [](double t) { return car(2, static_cast<float>(1350 + (t - 4) * 300)); });
+    EXPECT_EQ(b.take_ended(s(10)).size(), 2u);
 }
 
 TEST(VisitBook, CarComingTheOtherWayFromBehindAPoleIsAnotherCar) {
