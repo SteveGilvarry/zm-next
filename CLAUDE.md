@@ -91,7 +91,8 @@ Plugin logging/event helpers (`zm_plugin_log_info`, `ZM_LOG_*` C++ macros, `zm_p
 - **CaptureThread** — runs the input plugin and hands each captured frame straight from the plugin's
   callback to the worker link (skipped when no client wants media, except keyframes) and to the input's
   child stages. Nothing is buffered there; the shared-memory ring it used was removed 2026-09-15.
-- **StageRunner** — one thread and a bounded drop-oldest queue per stage, with recycled frame buffers.
+- **StageRunner** — one thread and a bounded queue per stage, with recycled frame buffers. A full queue drops
+  the oldest decoded frame, or whole groups of compressed pictures (never a hole inside one).
 - **EventBus** — thread-safe in-process singleton pub/sub (`EventBus::instance()`) for metadata events.
 - **WorkerLink** (`core/src/WorkerLink.cpp`) — the per-monitor Unix-socket server speaking the canonical
   stream-socket protocol (`core/src/stream_socket_protocol.cpp`): media + EVENT push, optional control.
