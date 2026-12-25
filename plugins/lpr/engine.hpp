@@ -96,7 +96,7 @@ private:
     std::vector<Plate> find_in_frame(const FrameView& frame);
     std::vector<Vehicle> follow_plates(Stream& s, uint64_t pts, std::vector<Plate>& plates);
     void look(Stream& s, int id, uint64_t pts, const FrameView& frame, Pending& out);
-    void read(Reading& r, const Plate& plate, const FrameView& frame);
+    bool read(Reading& r, const Plate& plate, const FrameView& frame);
     void follow(Reading& r, const Box& box, const FrameView& frame) const;
     bool crosses(const std::optional<Point>& a, const std::optional<Point>& b) const;
     void keep_pictures(Reading& r, Vehicle& v, const Plate* plate, const FrameView& frame);

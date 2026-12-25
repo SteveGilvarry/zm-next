@@ -170,7 +170,7 @@ void Engine::look(Stream& s, int id, uint64_t pts, const FrameView& frame, Pendi
     for (size_t i = 0; i < vehicles.size(); ++i) {
         Vehicle& v = vehicles[i];
         Reading& r = s.readings[v.visit.id];
-        if (own[i]) read(r, *own[i], frame);
+        if (own[i] && !read(r, *own[i], frame)) own[i] = nullptr;
         keep_pictures(r, v, own[i], frame);
         follow(r, v.box, frame);
         if (r.result.verdict == Verdict::Confident && r.announced != r.result.text) {
@@ -303,18 +303,29 @@ std::vector<Engine::Vehicle> Engine::follow_plates(Stream& s, uint64_t pts, std:
     return out;
 }
 
-void Engine::read(Reading& r, const Plate& plate, const FrameView& frame) {
+// False: this isn't the plate, something else was taken for it.
+bool Engine::read(Reading& r, const Plate& plate, const FrameView& frame) {
     const float px = plate.box.w;
-    r.plate_px = std::max(r.plate_px, px);
-    if (px < kMinReadPx) return;
-    if (r.result.verdict == Verdict::Confident && r.vote.views() >= kSureViews) return;
+    const float widest = std::exchange(r.plate_px, std::max(r.plate_px, px));
+    const bool first = r.vote.views() == 0;
+    if (px < kMinReadPx) return true;
+    if (r.result.verdict == Verdict::Confident && r.vote.views() >= kSureViews) return true;
     // Past the limit only a clearly closer view is worth reading.
-    if (r.reads >= kMaxReads && px < 1.05f * r.widest_read) return;
+    if (r.reads >= kMaxReads && px < 1.05f * r.widest_read) return true;
     const auto probs = models_.read(crop_rgb(frame, plate.box, 0));
     ++r.reads;
     r.widest_read = std::max(r.widest_read, px);
-    r.vote.add(probs.p.data(), probs.slots, probs.classes, px);
+    if (!r.vote.add(probs.p.data(), probs.slots, probs.classes, px)) {
+        if (first) return true;   // maybe a plate too bright to read, so far
+        r.plate_px = widest;
+        return false;
+    }
+    if (first) {   // now what a plate looks like is known: forget what didn't read as one
+        r.plate_px = px;
+        r.best_plate = 0;
+    }
     r.result = r.vote.result(cfg_.patterns);
+    return true;
 }
 
 // Which way it went, for the line it has to cross to be recorded.

@@ -38,10 +38,11 @@ public:
     static constexpr int kClasses = kPad + 1;
 
     // `probs` is slots*classes probabilities, `plate_px` the plate's width in the
-    // frame. A read that starts with padding means "this is not a plate".
-    void add(const float* probs, int slots, int classes, float plate_px) {
-        if (!probs || slots != kSlots || classes != kClasses || !(plate_px > 0)) return;
-        if (std::max_element(probs, probs + kClasses) - probs == kPad) return;
+    // frame. A read that starts with padding means "this is not a plate":
+    // false, and it doesn't count.
+    bool add(const float* probs, int slots, int classes, float plate_px) {
+        if (!probs || slots != kSlots || classes != kClasses || !(plate_px > 0)) return false;
+        if (std::max_element(probs, probs + kClasses) - probs == kPad) return false;
         const double weight = (plate_px / 45.0) * (plate_px / 45.0);
         for (int i = 0; i < kSlots * kClasses; ++i)
             sum_[i] += weight * std::log(std::clamp(static_cast<double>(probs[i]), 1e-3, 1.0));
@@ -55,6 +56,7 @@ public:
                        static_cast<uint8_t>(std::max_element(p, p + kClasses) - p)};
         }
         seen_.push_back(seen);
+        return true;
     }
 
     int views() const { return views_; }

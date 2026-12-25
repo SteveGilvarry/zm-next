@@ -7,6 +7,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <random>
 #include <stdexcept>
 #include <thread>
@@ -48,6 +49,15 @@ struct FakeModels : PlateModels {
 };
 
 struct Car { int track; Box box; std::string label = "car"; };
+
+int jpeg_width(const std::filesystem::path& file) {
+    std::ifstream in(file, std::ios::binary);
+    const std::string d{std::istreambuf_iterator<char>(in), {}};
+    const auto byte = [&](size_t i) { return static_cast<uint8_t>(d.at(i)); };
+    size_t i = 2;
+    while (byte(i + 1) < 0xC0 || byte(i + 1) > 0xC2) i += 2 + byte(i + 2) * 256 + byte(i + 3);   // up to the frame header
+    return byte(i + 7) * 256 + byte(i + 8);
+}
 
 class LprEngine : public ::testing::Test {
 protected:
@@ -321,6 +331,26 @@ TEST_F(LprEngine, LogsThePassWithPictures) {
     const json pass = of("plate_pass")[0];
     for (const char* key : {"plate_picture", "car_picture"})
         EXPECT_TRUE(std::filesystem::exists(dir / pass[key].get<std::string>())) << key;
+    std::filesystem::remove_all(dir);
+}
+
+// The finder takes a patch of road for a plate, bigger than the real one. The
+// reader knows better: nothing to read there.
+TEST_F(LprEngine, WhatIsNotAPlateIsNotItsPicture) {
+    const auto dir = std::filesystem::temp_directory_path() / ("zm_lpr_engine_road_" + std::to_string(std::random_device{}()));
+    std::filesystem::remove_all(dir);
+    PassLog log(dir.string(), 30);
+    make({}, &log);
+    models.text = "";
+    drive(7, 2, 100, 15, 80);
+    models.text = "ABC123";
+    drive(7, 20, 130);
+    engine->stop();
+    ASSERT_EQ(of("plate_pass").size(), 1u);
+    const json pass = of("plate_pass")[0];
+    EXPECT_EQ(pass["plate"], "ABC123");
+    EXPECT_EQ(pass["plate_px"], 50);
+    EXPECT_LT(jpeg_width(dir / pass["plate_picture"].get<std::string>()), 80);
     std::filesystem::remove_all(dir);
 }
 
