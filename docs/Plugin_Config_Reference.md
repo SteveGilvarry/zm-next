@@ -263,6 +263,9 @@ optional with the defaults shown. Common keys:
   `embed_alpha` (0.1) for ReID; OC-SORT/ByteTrack: `det_high_thresh` (0.5,
   high/low confidence split; 0 = single-stage), `low_iou_threshold` (0.2),
   `ocm_weight` (0.2). Kalman motion + observation-centric recovery are always on.
+  - Something that stood still for 25 frames keeps its `track_id` while passing traffic hides it, for
+    as long as it stood there (up to 15000 frames, 10 minutes at 25 fps), even if that is longer than
+    `max_age`. If a passing object did take its number, it gets it back once it shows again.
 - **analytics_rules** — `rules`: array of
   `{name, type:"intrusion"|"linecross"|"loiter"|"fall", polygon|line, direction, seconds, classes, stream_id}`.
   intrusion/linecross/loiter consume the tracker's `tracked_detection`. **fall**

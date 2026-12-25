@@ -16,7 +16,7 @@
     },
     "max_age": {
       "type": "integer",
-      "description": "Frames a track survives without a matching detection before it is dropped.",
+      "description": "Frames a track survives without a matching detection before it is dropped. One that stood still is kept for as long as it stood, up to 15000 frames.",
       "default": 30,
       "minimum": 0
     },
