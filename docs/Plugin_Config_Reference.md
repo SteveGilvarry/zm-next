@@ -290,6 +290,7 @@ optional with the defaults shown. Common keys:
     Redo it if the camera moves or zooms.
   - `speed_factor` (1): corrects the scale after a drive-past at a known speed (true / reported).
   - `limit_kmh`: adds `limit_kmh` and `over_limit` to each event; slower vehicles are still reported.
+    `over_limit` is true only when the speed is over by more than `margin_kmh`.
   - `zone` (the area the points enclose), `classes` (car, truck, bus, motorcycle), `stream_id` (all).
   - `min_frames` (6), `min_distance_m` (3), `max_margin_pct` (15), `calibration_error_pct` (3, part of
     every margin). A pass that falls short is dropped, not guessed; the counts are logged at stop.

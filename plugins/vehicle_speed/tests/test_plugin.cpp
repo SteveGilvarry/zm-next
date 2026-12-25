@@ -105,9 +105,10 @@ TEST(VehicleSpeedPlugin, PublishesOneReadingOnceTheCarHasGone) {
     EXPECT_EQ(h.published.size(), 1u);
 }
 
-TEST(VehicleSpeedPlugin, MarksReadingsOverTheLimitButReportsAll) {
+// 49 is under the reading of about 50, but by less than its margin.
+TEST(VehicleSpeedPlugin, MarksReadingsClearlyOverTheLimitButReportsAll) {
     const auto c = camera();
-    for (double limit : {40., 60.}) {
+    for (double limit : {40., 49., 60.}) {
         Host h;
         auto cfg = config(c);
         cfg["limit_kmh"] = limit;
@@ -115,7 +116,8 @@ TEST(VehicleSpeedPlugin, MarksReadingsOverTheLimitButReportsAll) {
         drive(h, c);
         h.stop();   // stopping reports a pass still in progress
         ASSERT_EQ(h.published.size(), 1u);
-        EXPECT_EQ(h.published[0]["over_limit"], limit < 50);
+        if (limit == 49) EXPECT_GT(h.published[0]["kmh"].get<double>(), limit);
+        EXPECT_EQ(h.published[0]["over_limit"], limit == 40) << h.published[0];
         EXPECT_EQ(h.published[0]["limit_kmh"], limit);
     }
 }

@@ -28,7 +28,7 @@ as an ordinary event. It should work for any fixed camera that sees a stretch of
 - `tools/speed_calibration.html` makes the calibration from the owner's car driving past (tyre
   positions and wheelbase), or from clicks on a camera still and an aerial photo. It shows a metre grid on the road, and names a point that does not fit.
 - `speed_factor` corrects the scale from one drive-past at a known speed.
-- `limit_kmh` only marks a reading as over the limit.
+- `limit_kmh` only marks a reading as over the limit, and only when it is over by more than its margin.
 
 ## What the test on recordings showed (2026-12-25)
 

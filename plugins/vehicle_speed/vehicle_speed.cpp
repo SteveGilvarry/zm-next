@@ -126,7 +126,7 @@ void publish(State& s, int stream, const std::vector<Reading>& readings) {
                {"distance_m", tenths(r.distance_m)}, {"frames", r.frames}};
         if (s.limit_kmh) {
             e["limit_kmh"] = *s.limit_kmh;
-            e["over_limit"] = r.kmh > *s.limit_kmh;
+            e["over_limit"] = r.kmh - r.margin_kmh > *s.limit_kmh;   // over even if the reading is high
         }
         if (s.host && s.host->publish_evt) s.host->publish_evt(s.host_ctx, e.dump().c_str());
     }

@@ -123,7 +123,7 @@
     "limit_kmh": {
       "type": "number",
       "exclusiveMinimum": 0,
-      "description": "Speed limit. Every vehicle is still reported; readings gain limit_kmh and over_limit."
+      "description": "Speed limit. Every vehicle is still reported; readings gain limit_kmh and over_limit, which is true only when the speed is over by more than its margin."
     },
     "speed_factor": {
       "type": "number",
