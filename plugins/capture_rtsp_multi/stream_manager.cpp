@@ -329,7 +329,8 @@ bool StreamManager::connect_stream(StreamState* state, const StreamConfig& confi
     av_dict_set(&opts, "rtsp_transport", config.transport.c_str(), 0);
     av_dict_set(&opts, "rtsp_flags", "prefer_tcp", 0);
     av_dict_set(&opts, "max_delay", "500000", 0);        // 500ms max delay
-    av_dict_set(&opts, "fflags", "nobuffer", 0);         // Don't buffer frames
+    // Not fflags=nobuffer: it discards what avformat_find_stream_info reads, which is
+    // the camera's opening keyframe and up to 5 s of video.
     av_dict_set(&opts, "reconnect", "1", 0);             // Auto reconnect
     av_dict_set(&opts, "reconnect_streamed", "1", 0);    // Auto reconnect for streamed media
     av_dict_set(&opts, "reconnect_delay_max", "5", 0);   // Max 5 seconds between reconnection attempts
@@ -349,6 +350,8 @@ bool StreamManager::connect_stream(StreamState* state, const StreamConfig& confi
         log_stream(state->stream_id, ZM_LOG_ERROR, "Failed to open RTSP stream: %s", err_buf);
         return false;
     }
+
+    const int64_t playing_since = av_gettime_relative();
 
     // Find stream info
     // On top of the timeout, the 5 s FFmpeg may spend looking at the stream.
@@ -430,7 +433,7 @@ bool StreamManager::connect_stream(StreamState* state, const StreamConfig& confi
         return false;
     }
     
-    state->timeline.on_reconnect();
+    state->timeline.on_reconnect(playing_since);
     allow(state, config.read_timeout_ms);
 
     const std::string shown_url = zm::capture::redact(config.url);

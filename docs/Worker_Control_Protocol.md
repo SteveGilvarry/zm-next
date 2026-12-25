@@ -81,7 +81,7 @@ client, and a worker that listens can be reconnected to after a zm-api restart).
 
 | Type | Direction | Status | Payload |
 |---|---|---|---|
-| `0x10` Subscribe | client → worker | exists | JSON `{video, audio, events}` |
+| `0x10` Subscribe | client → worker | exists | JSON `{video, audio, events}`. Turning video on sends the last keyframe straight away |
 | `0x11` Command | client → worker | exists | JSON `{cmd, request_id, ...}` |
 | `0x12` Response | worker → client | exists | JSON `{request_id, ok, message, data}` |
 | `0x13` Talkback | client → worker | exists | `u32 codec` + audio |

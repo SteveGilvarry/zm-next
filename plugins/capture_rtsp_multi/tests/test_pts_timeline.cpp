@@ -17,7 +17,7 @@ TEST(PtsTimeline, FirstConnectionPassesThrough) {
 TEST(PtsTimeline, ReconnectContinuesByElapsedTime) {
     PtsTimeline t;
     t.map(V, 100 * kSec, 0);
-    t.on_reconnect();
+    t.on_reconnect(30 * kSec);
     EXPECT_EQ(t.map(V, 0, 30 * kSec), 130 * kSec);
     EXPECT_EQ(t.map(V, 40000, 30 * kSec + 1000), 130 * kSec + 40000);
 }
@@ -26,10 +26,23 @@ TEST(PtsTimeline, AudioAndVideoStayInStepAcrossAReconnect) {
     PtsTimeline t;
     t.map(V, 100 * kSec, 0);
     t.map(A, 100 * kSec, 0);
-    t.on_reconnect();
+    t.on_reconnect(5 * kSec);
     const int64_t a = t.map(A, 7 * kSec, 5 * kSec);
     const int64_t v = t.map(V, 7 * kSec + 20000, 5 * kSec + 300000);  // arrived late
     EXPECT_EQ(v - a, 20000);
+}
+
+// FFmpeg reads a few seconds of video to learn the format, then hands it over all
+// at once. That video starts when the camera did, not when it was handed over.
+TEST(PtsTimeline, VideoReadWhileConnectingIsNotPutInTheFuture) {
+    PtsTimeline t;
+    t.map(V, 100 * kSec, 0);
+    t.on_reconnect(30 * kSec);
+    EXPECT_EQ(t.map(V, 0, 33 * kSec), 130 * kSec);
+    EXPECT_EQ(t.map(V, 3 * kSec, 33 * kSec), 133 * kSec);
+    EXPECT_EQ(t.map(V, 3 * kSec + 40000, 33 * kSec + 40000), 133 * kSec + 40000);
+    t.on_reconnect(40 * kSec);
+    EXPECT_EQ(t.map_missing(V, 43 * kSec), 140 * kSec);
 }
 
 TEST(PtsTimeline, ClockSetWhileStreamingDoesNotMoveTime) {

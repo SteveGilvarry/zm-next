@@ -52,6 +52,8 @@ public:
     std::string url() const { return "rtsp://127.0.0.1:" + std::to_string(port_) + "/live"; }
     int connections() const { return connections_; }
     int teardowns() const { return teardowns_; }
+    // The first picture of every connection, a keyframe.
+    const std::vector<uint8_t>& first_frame() const { return frames_[0]; }
 
 private:
     void encode() {

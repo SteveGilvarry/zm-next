@@ -544,6 +544,7 @@ void WorkerLink::onClientReadable(Client& c) {
             case ss::MessageType::Subscribe: {
                 json j = json::parse(body, body + payload_len, nullptr, false);
                 if (j.is_object()) {
+                    const bool had_video = c.want_video;
                     c.want_video = flag_or(j, "video", true);
                     c.want_audio = flag_or(j, "audio", true);
                     c.want_events = flag_or(j, "events", true);
@@ -556,6 +557,8 @@ void WorkerLink::onClientReadable(Client& c) {
                     };
                     if (c.want_video) push(hello_video_);
                     if (c.want_audio) push(hello_audio_);
+                    // A viewer just joined: start on a picture, as a new connection does.
+                    if (c.want_video && !had_video) push(keyframe_);
                     onClientWritable(c);
                 }
                 break;
