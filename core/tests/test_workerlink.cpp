@@ -270,6 +270,35 @@ TEST(WorkerLinkTest, VideoSubscriberReceivesMediaPayload) {
     link.stop();
 }
 
+// zm-api keeps an events-only connection and turns video on for a viewer, who
+// should not have to wait for the camera's next keyframe.
+TEST(WorkerLinkTest, TurningVideoOnReplaysTheLastKeyframe) {
+    const std::string path = temp_socket_path();
+    zm::WorkerLink link(/*monitor_id=*/3, path);
+    ASSERT_TRUE(link.start());
+    const int client = connect_client(path);
+    ASSERT_GE(client, 0);
+    send_subscribe(client, /*video=*/false);
+    ASSERT_TRUE(wait_registered(client));
+
+    const std::vector<uint8_t> key{0, 0, 0, 1, 0x65, 1, 2, 3};
+    link.sendMedia(/*stream=*/1, /*keyframe=*/true, /*pts=*/100, std::make_shared<std::vector<uint8_t>>(key));
+    send_subscribe(client, /*video=*/true);
+    ss::Header h;
+    std::vector<uint8_t> body;
+    ASSERT_TRUE(read_msg(client, h, &body));
+    EXPECT_EQ(h.pts_us, 100u);
+    EXPECT_EQ(body, key);
+
+    // Asking again for what it already gets must not send it twice.
+    send_subscribe(client, /*video=*/true);
+    link.publishEventJson(R"({"type":"capture_failed"})");
+    ASSERT_TRUE(read_msg(client, h, &body));
+    EXPECT_EQ(h.type, static_cast<uint8_t>(ss::MessageType::Event));
+    zm_closefd(client);
+    link.stop();
+}
+
 TEST(WorkerLinkTest, StreamMetadataBecomesHello) {
     const std::string path = temp_socket_path();
     zm::WorkerLink link(/*monitor_id=*/4, path);

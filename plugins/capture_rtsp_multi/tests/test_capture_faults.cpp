@@ -32,12 +32,18 @@ public:
         host_.publish_evt = [](void* c, const char* j) {
             auto* self = static_cast<Capture*>(c);
             std::lock_guard<std::mutex> lk(self->mtx_);
-            self->events_.push_back(json::parse(j).value("type", std::string()));
+            const json e = json::parse(j);
+            self->events_.push_back(e.value("type", std::string()));
+            if (self->events_.back() == "capture_failed") self->longest_wait_before_loss_ = self->longest_wait_;
+            if (e.value("event", std::string()) == "StreamConnected") self->next_is_first_ = true;
         };
-        host_.on_frame = [](void* c, const void* buf, size_t) {
+        host_.on_frame = [](void* c, const void* buf, size_t size) {
             auto* self = static_cast<Capture*>(c);
             std::lock_guard<std::mutex> lk(self->mtx_);
             const auto now = Clock::now();
+            const auto* bytes = static_cast<const uint8_t*>(buf);
+            if (self->next_is_first_) self->first_frames_.emplace_back(bytes + sizeof(zm_frame_hdr_t), bytes + size);
+            self->next_is_first_ = false;
             if (!self->pts_.empty())
                 self->longest_wait_ = std::max(self->longest_wait_, std::chrono::duration<double>(now - self->last_frame_).count());
             self->last_frame_ = now;
@@ -55,8 +61,11 @@ public:
         started_ = false;
     }
     std::vector<int64_t> pts() { std::lock_guard<std::mutex> lk(mtx_); return pts_; }
-    // Between two frames, in seconds.
-    double longest_wait() { std::lock_guard<std::mutex> lk(mtx_); return longest_wait_; }
+    // The first frame that came out of each connection.
+    std::vector<std::vector<uint8_t>> first_frames() { std::lock_guard<std::mutex> lk(mtx_); return first_frames_; }
+    // Between two frames, in seconds, up to when the camera was reported lost. The
+    // reconnect is immediate, so its frames may be here before a test looks.
+    double longest_wait_before_loss() { std::lock_guard<std::mutex> lk(mtx_); return longest_wait_before_loss_; }
     std::string log() { std::lock_guard<std::mutex> lk(mtx_); return log_; }
     bool saw(const std::string& type) {
         std::lock_guard<std::mutex> lk(mtx_);
@@ -71,8 +80,11 @@ private:
     std::mutex mtx_;
     std::vector<std::string> events_;
     std::vector<int64_t> pts_;
+    bool next_is_first_ = false;
+    std::vector<std::vector<uint8_t>> first_frames_;
     Clock::time_point last_frame_;
     double longest_wait_ = 0;
+    double longest_wait_before_loss_ = 0;
     std::string log_;
 };
 
@@ -98,9 +110,18 @@ TEST(CaptureFaults, CameraThatGoesSilentIsReconnected) {
     Capture cap({{"url", cam.url()}, {"read_timeout_ms", 1000}});
     EXPECT_TRUE(wait_for(8, [&] { return cap.saw("capture_failed"); }));
     // Nothing FFmpeg still held may come out after the silence as a live picture.
-    EXPECT_LT(cap.longest_wait(), 0.5);
+    EXPECT_LT(cap.longest_wait_before_loss(), 0.5);
     EXPECT_TRUE(wait_for(8, [&] { return cap.saw("capture_resumed"); }));
     EXPECT_TRUE(wait_for(8, [&] { return cap.pts().size() > 80; }));
+}
+
+// A camera opens with a keyframe, and the next may be 5 s away. Without the first
+// one nothing can be recorded until then.
+TEST(CaptureFaults, EveryConnectionStartsWithTheCamerasFirstFrame) {
+    FakeCamera cam({{true, 60, FakeCamera::Then::Close}, {}});
+    Capture cap({{"url", cam.url()}});
+    ASSERT_TRUE(wait_for(12, [&] { return cap.first_frames().size() == 2; }));
+    for (const auto& first : cap.first_frames()) EXPECT_TRUE(first == cam.first_frame());
 }
 
 TEST(CaptureFaults, TimeRunsOnAcrossAReconnect) {
@@ -115,6 +136,7 @@ TEST(CaptureFaults, TimeRunsOnAcrossAReconnect) {
     }
     EXPECT_GT(largest, 950000) << "the 1 s outage should show";
     EXPECT_LT(largest, 5000000);
+    EXPECT_EQ(cam.connections(), 2) << "the first reconnect should work";
 }
 
 TEST(CaptureFaults, StopDoesNotWaitForASilentCamera) {

@@ -23,18 +23,20 @@ public:
     static constexpr int64_t kMaxStepAhead = 10000000;
     static constexpr int64_t kMaxGuess = 100000;
 
-    // A new connection: the next timestamp, of either track, starts a new base
-    // that both share, which keeps sound and picture in step.
-    void on_reconnect() {
+    // A new connection, playing since `opened`: the next timestamp, of either track,
+    // starts a new base that both share, which keeps sound and picture in step.
+    // Frames may be handed over well after `opened`, several seconds at once.
+    void on_reconnect(int64_t opened) {
         if (!started_) return;
         rebase_ = true;
+        base_ = expected(opened);
         for (auto& t : tracks_) t = {};
     }
 
     int64_t map(Track track, int64_t raw, int64_t now) {
         State& t = tracks_[track];
         if (rebase_) {
-            offset_ = expected(now) - raw;
+            offset_ = base_ - raw;
             rebase_ = false;
         }
         if (t.seen) {
@@ -53,7 +55,9 @@ public:
         State& t = tracks_[track];
         // The camera's next timestamp may follow on from the last one however long
         // it took to arrive, so an estimate goes only a little past that.
-        const int64_t out = t.seen ? t.out + std::min(now - t.out_now, kMaxGuess) : expected(now);
+        const int64_t out = t.seen    ? t.out + std::min(now - t.out_now, kMaxGuess)
+                            : rebase_ ? base_
+                                      : expected(now);
         return emit(t, out, now);
     }
 
@@ -79,6 +83,7 @@ private:
     State tracks_[2];
     bool started_ = false;
     bool rebase_ = false;
+    int64_t base_ = 0;           // where the new connection starts, until rebase_ is done
     int64_t offset_ = 0;
     int64_t last_out_ = 0, last_now_ = 0;
 };
