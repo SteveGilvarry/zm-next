@@ -104,18 +104,20 @@ owner.
 
 | | 12:52 and 19:41 | Target |
 |---|---|---|
-| Certain plates | 51 | 44 |
+| Certain plates | 50 | 44 |
 | Certain and wrong | 3 | 1 in 20, so 2 |
-| Certain and doubtful | 66 | 57 |
-| Records, for 232 vehicles on the list | 272 | one each |
+| Certain and doubtful | 65 | 57 |
+| Records, for 232 vehicles on the list | 271 | one each |
 
 - The wrong-plate target is missed as scored. In two of the three the list is wrong: it gave a
   parked car's plate to vehicles passing it. The third is a real misread, a leading 1 read as I. That
-  would be 1 in 51, once the owner agrees.
-- 9 of the 51 could not be checked by eye.
-- The 06:23 clip, low light: 6 certain, 1 of them wrong (a leading 2 read as Z), 3 doubtful.
-- Both misreads fit the `AAA99A` or `AAA9AA` layouts in `au-vic`. Nothing was tuned on these clips.
-- 5 of about 57 first `plate_read` events named a wrong plate and were corrected by a second one.
+  would be 1 in 50, once the owner agrees.
+- 8 of the 50 could not be checked by eye.
+- The 06:23 clip, low light: 6 certain, none wrong, 3 doubtful.
+- The misread fits the `AAA99A` layout in `au-vic`. No cut-off was tuned on these clips.
+- Asking for five agreeing frames per character stopped every early mistake here: 5 of about 57 first
+  `plate_read` events were wrong before it, none of 56 needed correcting after. It also put right one
+  wrong certain plate, and made one that could not be checked by eye doubtful.
 - More records than vehicles: the tracker loses a car behind a pole or a bush and finds it again under
   a new number. When neither part has a certain plate, both are recorded.
 - One 4K stream alone: no dropped frames, 13 ms per frame. Three at once: 6 of 5007 dropped on one
@@ -257,4 +259,14 @@ Each stage is useful alone and gets its own plan.
 ## To check before release
 
 - The licence on the plate-finder weights. The project is MIT; the weights may not be.
-- Victorian rules on keeping a log of plates from a public road. Not checked.
+
+## Rules on cameras (looked up 2026-12-25, not legal advice)
+
+- Victoria, Surveillance Devices Act 1999, version 048 of 10 December 2025: section 7 bans filming a
+  "private activity". Section 3 leaves out "an activity carried on outside a building", so filming a
+  road is not covered. The Act does not mention number plates.
+- The same Act, section 6, bans recording a private conversation you are not part of without consent.
+  That covers sound from a camera; `lpr` uses none.
+- Commonwealth: the privacy regulator says the Privacy Act does not cover a security camera run by an
+  individual in a private capacity. A business using this plugin should get its own advice.
+- Plates stay out of git all the same: the repository is public and its history is permanent.
