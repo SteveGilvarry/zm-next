@@ -20,7 +20,7 @@ TEST(PlateText, FitsPattern) {
 TEST(PlateText, ExpandsNamedSet) {
     std::string error;
     EXPECT_EQ(expand_formats({"au-vic", "99AAA"}, error),
-              (Strings{"9AA9AA", "AAA999", "AAA99A", "AAA9AA", "99AAA"}));
+              (Strings{"9AA9AA", "AAA999", "99AAA"}));
     EXPECT_EQ(error, "");
 }
 

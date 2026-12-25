@@ -38,7 +38,7 @@ inline bool fits(const std::string& plate, const std::string& pattern) {
 // Expand named sets and check patterns. On a bad entry: empty result and `error` set.
 inline std::vector<std::string> expand_formats(const std::vector<std::string>& in, std::string& error) {
     static const std::vector<std::pair<std::string, std::vector<std::string>>> kSets = {
-        {"au-vic", {"9AA9AA", "AAA999", "AAA99A", "AAA9AA"}},
+        {"au-vic", {"9AA9AA", "AAA999"}},
     };
     error.clear();
     std::vector<std::string> out;

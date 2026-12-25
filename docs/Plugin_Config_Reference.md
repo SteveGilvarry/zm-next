@@ -263,7 +263,8 @@ optional with the defaults shown. Common keys:
     a camera zoomed in so far that it never sees a whole vehicle; it needs no detector or tracker but
     searches about 16 tiles of a 4K frame each time, so run it on a GPU.
   - `formats` lists the plate layouts to expect, 9 for a digit and A for a letter (`"9AA9AA"`), or the
-    set `"au-vic"`. It settles lookalikes such as 0 and O. A plate that fits none, such as a custom
+    set `"au-vic"` (`9AA9AA` and `AAA999`, cars and trucks; add your own for trailers and
+    motorcycles). It settles lookalikes such as 0 and O. A plate that fits none, such as a custom
     one, is reported as doubtful.
   - Events: `plate_read` as soon as a vehicle's plate is certain; `plate_pass` once when the vehicle
     has gone; and `lpr` for each frame with every plate in it, read or not, for `privacy_mask` and

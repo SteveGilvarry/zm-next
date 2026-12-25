@@ -126,6 +126,15 @@ TEST(PlateVote, FormatSettlesLookalike) {
     EXPECT_EQ(v.result({}).verdict, Verdict::Unreadable);   // nothing to settle it
 }
 
+// On Victorian plates 1 and I look alike, and so do 0 and O.
+TEST(PlateVote, VictorianPlateStartsWithADigit) {
+    PlateVote v;
+    auto seen = read("IBC40Z", .5f, 0, '1', .4f);
+    seen[4 * kClasses + cls('O')] = .4f;
+    add(v, seen, 60, 8);
+    EXPECT_EQ(v.result(vic()).text, "1BC4OZ");
+}
+
 TEST(PlateVote, CustomPlateIsDoubtful) {
     PlateVote v;
     add(v, read("QZX00", .95f), 60, 5);
