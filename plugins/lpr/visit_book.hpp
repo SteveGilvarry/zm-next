@@ -175,6 +175,9 @@ private:
         uint64_t counted = 0;     // time at `resting` already added to its spot
         uint64_t given = 0;       // time added in all
         uint64_t left_pts = 0;    // when it left `spot`
+        uint64_t given_pts = 0;   // when it was last seen at its parked spot
+        uint64_t seen_before = 0; // when the spot was seen before that, by another visit
+        bool stood = false;       // stood at its parked spot, rather than passing through
         bool joined = false;      // has its first part already
     };
     // Where a car stood still. Passing cars hide a parked one again and again, so
@@ -182,6 +185,7 @@ private:
     struct Spot {
         Box box;
         uint64_t seen, still;
+        uint64_t stood = 0;       // when a car was last standing there, not just passing through
         bool left = false;        // drove off, it seems
         bool proven = false;      // something stood there, so the size is right
         bool parked() const { return still >= kStillToPark; }
@@ -302,13 +306,25 @@ private:
             if (left && !v.moved) o.left_pts = pts;
             // Or a passing car took over its number: only an empty place is forgotten.
             if (Spot* s = spot_of(o.spot)) {
-                if (left && !v.moved) s->left = true;
+                if (left && !v.moved) {
+                    // One that never stood there was only passing through: a queue may have
+                    // stood here. It says nothing about the place.
+                    if (o.stood) s->left = true;
+                    else if (s->seen == o.given_pts) {
+                        s->seen = o.seen_before;
+                        s->still -= std::min(s->still, o.given);
+                    }
+                }
                 else if (!v.moved && in_place(t.box, s->box)) {
                     if (area(o.spot) > area(s->box)) s->box = o.spot;
-                    s->seen = pts;
+                    if (s->seen != o.given_pts) o.seen_before = s->seen;
+                    s->seen = o.given_pts = pts;
                     s->still += still - o.counted;
+                    o.given += still - o.counted;
                     s->left = false;
                     o.counted = still;
+                    o.stood = o.stood || stands;
+                    if (stands) s->stood = pts;
                 }
             }
             v.moved = v.moved || left;
@@ -339,6 +355,7 @@ private:
             if (stands && (!s->proven || area(t.box) > area(s->box))) s->box = t.box;
             s->proven = s->proven || stands;
             s->seen = pts;
+            if (stands) s->stood = pts;
             s->still += still - o.counted;
             o.given += still - o.counted;
             o.counted = still;
@@ -393,7 +410,7 @@ private:
 
     void close(Open& o) {
         // A car still stands there: what left was one passing in front of it.
-        if (const Spot* s = o.visit.at_parked_spot && o.visit.moved ? spot_of(o.spot) : nullptr; s && s->seen > o.left_pts) o.visit.moved = false;
+        if (const Spot* s = o.visit.at_parked_spot && o.visit.moved ? spot_of(o.spot) : nullptr; s && s->stood > o.left_pts) o.visit.moved = false;
         ended_.push_back(o.visit);
     }
 

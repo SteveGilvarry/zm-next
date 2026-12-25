@@ -266,6 +266,24 @@ TEST(VisitBook, CarShowingItsBackThenItsFrontHasNotMoved) {
     EXPECT_FALSE(ended[0].moved);
 }
 
+// A queue stood here for a while. Later cars come into view at the same place, from
+// behind a tree, and drive on. The next one passing there is not a car still parked.
+TEST(VisitBook, CarsPassingWhereAQueueStoodAreNotParked) {
+    VisitBook b;
+    drive(b, 0, 12, [](double) { return car(1, 1000, 100, 120, 110); });
+    int passed = 0;
+    for (int i = 0; i < 10; ++i) {
+        const double from = 12.5 + i * 2.;
+        drive(b, from, from + 1.6, [&](double t) {
+            const auto in = static_cast<float>(t - from);
+            return car(10 + i, 1000 + (in < .4f ? in * 50 : 20 + (in - .4f) * 900), 100, 120, 110);
+        });
+        for (const auto& v : b.take_ended(s(from + 1.9))) passed += v.track_id >= 10 && v.moved;
+    }
+    for (const auto& v : b.take_ended(s(60))) passed += v.track_id >= 10 && v.moved;
+    EXPECT_EQ(passed, 10);
+}
+
 // Close to the camera a passing car is bigger than the parked one it hides.
 TEST(VisitBook, BigCarPassingDoesNotTakeTheParkedPlaceAlong) {
     VisitBook b;
