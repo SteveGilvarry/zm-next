@@ -48,3 +48,12 @@ target_include_directories(test_frame_size PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(test_frame_size PRIVATE GTest::gtest_main)
 set_target_properties(test_frame_size PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 add_test(NAME PrivacyFrameSizeTest COMMAND $<TARGET_FILE:test_frame_size>)
+
+# A malformed mask refuses to start.
+add_executable(test_mask_start tests/test_mask_start.cpp)
+target_include_directories(test_mask_start PRIVATE ${CMAKE_SOURCE_DIR}/core/include)
+target_compile_definitions(test_mask_start PRIVATE TEST_CMAKE_BINARY_DIR="${CMAKE_BINARY_DIR}")
+target_link_libraries(test_mask_start PRIVATE GTest::gtest_main ${CMAKE_DL_LIBS})
+set_target_properties(test_mask_start PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+add_dependencies(test_mask_start privacy_mask)
+add_test(NAME PrivacyMaskStartTest COMMAND $<TARGET_FILE:test_mask_start>)
