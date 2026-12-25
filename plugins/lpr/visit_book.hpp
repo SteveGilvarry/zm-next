@@ -83,7 +83,8 @@ public:
         }
         history_.push_back(std::move(entry));
         join(pts);
-        while (history_.front().pts + kHistory < pts) history_.pop_front();
+        // Times before zero wrap round, so no sums here: this must stop at the newest entry.
+        while (history_.front().pts < pts && pts - history_.front().pts > kHistory) history_.pop_front();
     }
 
     // The vehicles in the frame at `pts`, and where they are in it.

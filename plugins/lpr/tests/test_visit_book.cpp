@@ -577,6 +577,20 @@ TEST(VisitBook, Directions) {
     EXPECT_EQ(dir({100, 0, 200, 100}, {110, 0, 200, 100}), "still");
 }
 
+// A file cut from a longer one, or a camera, can start a little before zero.
+TEST(VisitBook, TimesBeforeZeroDoNoHarm) {
+    VisitBook b;
+    for (int i = -20; i < 40; ++i) {
+        const auto pts = static_cast<uint64_t>(static_cast<int64_t>(i) * 40000);
+        b.add_boxes(pts, {car(7, static_cast<float>(400 + i * 12))});
+        ASSERT_EQ(b.at(pts).size(), 1u) << i;
+        b.take_ended(pts);
+    }
+    const auto ended = b.take_ended(s(6));
+    ASSERT_EQ(ended.size(), 1u);
+    EXPECT_TRUE(ended[0].moved);
+}
+
 TEST(VisitBook, CloseAll) {
     VisitBook b;
     b.add_boxes(s(1), {car(7, 0), car(8, 500)});
