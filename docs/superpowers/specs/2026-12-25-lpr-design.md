@@ -107,34 +107,60 @@ and uses the same plugin.
 
 ## Stage 1 results (2026-12-25)
 
-The plugin, run in real time on the first 3m20s of the three front gate clips at once, on an RTX
-5070 Ti. "Wrong" is against a list made by eye before seeing any output, not yet checked by the
-owner.
+### Plates, on the test clips
+
+The plugin, run in real time on the first 3m20s of three clips from one camera at once, on an RTX
+5070 Ti. "Wrong" is against a list made by eye before seeing any output. The owner then checked the
+plates in dispute and corrected the list.
 
 | | 12:52 and 19:41 | Target |
 |---|---|---|
-| Certain plates | 50 | 44 |
-| Certain and wrong | 3 | 1 in 20, so 2 |
-| Certain and doubtful | 65 | 57 |
-| Records, for 232 vehicles on the list | 271 | one each |
+| Certain plates | 48 | 44 |
+| Certain and right / wrong / can't be told by eye | 45 / 0 / 3 | wrong at most 1 in 20 |
+| Certain and doubtful | 66 | 57 |
 
-- The wrong-plate target is missed as scored. In two of the three the list is wrong: it gave a
-  parked car's plate to vehicles passing it. The third is a real misread, a leading 1 read as I. That
-  would be 1 in 50, once the owner agrees.
-- 8 of the 50 could not be checked by eye.
-- The 06:23 clip, low light: 6 certain, none wrong, 3 doubtful.
-- The misread fits the `AAA99A` layout in `au-vic`. No cut-off was tuned on these clips.
+- The 06:23 clip, low light: 6 certain, all right, 3 doubtful.
+- No cut-off was tuned on these clips.
 - Asking for five agreeing frames per character stopped every early mistake here: 5 of about 57 first
-  `plate_read` events were wrong before it, none of 56 needed correcting after. It also put right one
-  wrong certain plate, and made one that could not be checked by eye doubtful.
-- More records than vehicles: the tracker loses a car behind a pole or a bush and finds it again under
-  a new number. When neither part has a certain plate, both are recorded.
-- One 4K stream alone: no dropped frames, 13 ms per frame. Three at once: 6 of 5007 dropped on one
-  stream, 23 ms per frame.
-- A laneway camera (2048x1536, 20 fps) with only the clip changed: one car, one record, right plate.
-- A record takes about 26 KB with its two pictures.
+  `plate_read` events were wrong before it, none of 56 needed correcting after.
+- The list has 233 rows for these two clips, but its rows are not cars. It was made from the tracker's
+  pieces: one clip has 142 rows, and 68 cars by eye. Don't use it to count cars.
 
-Still to do: the owner's check of the list, and the hour on a live camera.
+### Plates, on a live camera
+
+One hour on a 4K road camera in daylight: 829 records, 363 with a certain plate, 87 doubtful, 379
+unreadable.
+
+- 40 of the certain ones, picked at random, were read by eye from their pictures without seeing the
+  answer. 37 agree or fit, 1 looks wrong (a 6 read as a 4), 2 are too blurred to tell.
+- In the near lane, where plates are over 50 pixels wide, 329 of 431 were certain. In the far lane
+  most plates are under 50 pixels and few can be read: 26 of 362.
+- Some near plates a person can read are recorded as unreadable, because one character is in dispute
+  (M or W, D or U) or because a custom plate fits no layout.
+
+### One record per car
+
+Cars were counted by eye in the camera's own recording, before looking at the records: one column of
+pixels per frame, so each passing car shows once. A `line` was set at that column.
+
+| 3 minutes | Cars by eye | Recorded |
+|---|---|---|
+| Heavy, with a queue (used to find the fault below) | 69 | 65 |
+| Light | 29 | 28 |
+| Medium, not looked at until after the fix below | 43 | 40 |
+
+- "Recorded" is the final code replayed on the boxes saved in that hour. The version that ran live had
+  60 records for the heavy stretch: a queue left a false parked place behind, and cars passing through
+  it were dropped as parked. That is fixed.
+- The cars still missing are ones that share a record with a neighbour in slow traffic.
+- Without `line`, pieces of cars add about one record in four in heavy traffic, nearly all unreadable.
+
+### Speed
+
+- One 4K stream alone, for an hour: 12 ms per frame, 2 of 89,964 frames lost. Three at once: 23 ms per frame, 8
+  of 5007 dropped on one stream.
+- A laneway camera (2048x1536, 20 fps) with only the clip changed: one car, one record, right plate.
+- A record takes about 50 KB with its two pictures on the live camera, 26 KB on the clips.
 
 ## Security mode
 
