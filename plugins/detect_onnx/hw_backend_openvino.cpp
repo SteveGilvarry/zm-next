@@ -291,6 +291,8 @@ public:
         if (cw <= 0 || ch <= 0) return t;
 
         t.lb = zm::detect::compute_letterbox(cw, ch, net_);
+        t.org_x = cx;
+        t.org_y = cy;
 
         // Thread-local CHW scratch so the pointer stays valid until the next
         // preprocess() on this thread (matches the DeviceTensor contract).

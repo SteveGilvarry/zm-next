@@ -495,6 +495,8 @@ public:
         const int srcW = (crop.w > 0) ? crop.w : s.width;
         const int srcH = (crop.h > 0) ? crop.h : s.height;
         t.lb = zm::detect::compute_letterbox(srcW, srcH, net_);
+        t.org_x = crop.x;
+        t.org_y = crop.y;
 
         ensureChwBuffer();
 
