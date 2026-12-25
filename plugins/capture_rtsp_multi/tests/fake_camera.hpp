@@ -171,7 +171,9 @@ private:
 #endif
         std::string in;
         bool playing = false;
-        for (int waited = 0; waited < script.wait_ms && !stop_; waited += 10)
+        // By the clock: on a busy Mac each short sleep can take many times its length.
+        const auto answer_at = std::chrono::steady_clock::now() + std::chrono::milliseconds(script.wait_ms);
+        while (!stop_ && std::chrono::steady_clock::now() < answer_at)
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         while (!playing)
             if (stop_ || !requests(fd, 20, script.answer, in, playing)) return;

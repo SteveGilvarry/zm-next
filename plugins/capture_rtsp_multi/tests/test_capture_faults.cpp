@@ -136,6 +136,7 @@ TEST(CaptureFaults, TimeRunsOnAcrossAReconnect) {
     }
     EXPECT_GT(largest, 950000) << "the 1 s outage should show";
     EXPECT_LT(largest, 5000000);
+    EXPECT_EQ(cam.connections(), 2) << "the first reconnect should work";
 }
 
 TEST(CaptureFaults, StopDoesNotWaitForASilentCamera) {
