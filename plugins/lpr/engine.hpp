@@ -61,6 +61,7 @@ private:
     struct ReportedPlate { std::string plate; bool sure; uint64_t visit, first, last; };
     using Reported = std::deque<ReportedPlate>;   // least recently seen first
     struct Stream {
+        explicit Stream(bool whole_frame) : book(whole_frame) {}   // plates are followed here
         VisitBook book;
         std::atomic<int> box_w{0}, box_h{0};    // the picture size the boxes are in
         std::atomic<int> unseen{0};             // box events since the last frame
@@ -93,6 +94,7 @@ private:
     void read(Reading& r, const Plate& plate, const FrameView& frame);
     void keep_pictures(Reading& r, Vehicle& v, const Plate* plate, const FrameView& frame);
     static std::optional<ReportedPlate> known(Reported& list, const PlateResult& result, const Visit& v);
+    void join(Stream& s, int id, Pending& out);
     void finish(Stream& s, int id, const Visit& v, Pending& out);
     void warn(const std::string& kind, const std::string& text, Pending& out);
     void send(const Pending& p) const;

@@ -111,7 +111,7 @@ TEST_F(LprEngine, OnePassPerCar) {
     drive(7, 30);
     ASSERT_EQ(of("plate_read").size(), 1u);
     EXPECT_TRUE(of("plate_pass").empty());
-    empty_frames(30);
+    empty_frames(80);
     ASSERT_EQ(of("plate_pass").size(), 1u);
 
     const json read = of("plate_read")[0], pass = of("plate_pass")[0];
@@ -147,7 +147,7 @@ TEST_F(LprEngine, UnreadPlateStillListed) {
     models.text = "";
     make();
     drive(7, 30);
-    empty_frames(30);
+    empty_frames(80);
     EXPECT_EQ(of("lpr").size(), 30u);
     for (const auto& e : of("lpr")) {
         ASSERT_EQ(e["plates"].size(), 1u);
@@ -163,7 +163,7 @@ TEST_F(LprEngine, UnreadPlateStillListed) {
 TEST_F(LprEngine, SmallPlateIsListedButNotRead) {
     make();
     drive(7, 30, 100, 15, 25);
-    empty_frames(30);
+    empty_frames(80);
     EXPECT_EQ(models.reads, 0);
     EXPECT_EQ(of("lpr").size(), 30u);
     EXPECT_EQ(of("plate_pass")[0]["result"], "unreadable");
@@ -176,7 +176,7 @@ TEST_F(LprEngine, NoPlateFoundStillLogged) {
         tracked({{7, {100.f + 15 * i, 200, 300, 200}}, {8, {900, 200, 60, 150}, "person"}});
         frame();
     }
-    empty_frames(30);
+    empty_frames(80);
     EXPECT_TRUE(of("lpr").empty());
     ASSERT_EQ(of("plate_pass").size(), 1u);   // the person is not a vehicle
     EXPECT_EQ(of("plate_pass")[0]["result"], "unreadable");
@@ -195,7 +195,7 @@ TEST_F(LprEngine, PlateGoesToOneOfTwoCars) {
         ASSERT_EQ(e["plates"].size(), 1u);
         EXPECT_EQ(e["plates"][0]["track_id"], 8);
     }
-    empty_frames(30);
+    empty_frames(80);
     ASSERT_EQ(of("plate_pass").size(), 2u);
     for (const auto& e : of("plate_pass")) EXPECT_EQ(e["result"], e["track_id"] == 8 ? "confident" : "unreadable");
 }
@@ -228,16 +228,16 @@ TEST_F(LprEngine, SplitTrackIsOneCar) {
     drive(7, 20);
     empty_frames(50);
     drive(12, 20, 500);
-    empty_frames(50);
+    empty_frames(80);
     EXPECT_EQ(of("plate_pass").size(), 1u);
     // Back within half a minute it is still the same event, later a new one.
     empty_frames(450);
     drive(13, 20);
-    empty_frames(50);
+    empty_frames(80);
     EXPECT_EQ(of("plate_pass").size(), 1u);
     empty_frames(760);
     drive(13, 20);
-    empty_frames(50);
+    empty_frames(80);
     EXPECT_EQ(of("plate_pass").size(), 2u);
 }
 
@@ -275,7 +275,7 @@ TEST_F(LprEngine, WholeFrameFindsPlateWithoutVehicles) {
         models.plates = {{200.f + 58 * i, 500, 60, 24}};   // crosses several tiles
         frame();
     }
-    pts += 2000000;
+    pts += 3500000;
     empty_frames(1);
     ASSERT_EQ(of("lpr").size(), 20u);
     for (const auto& e : of("lpr")) EXPECT_EQ(e["plates"].size(), 1u);
@@ -302,7 +302,7 @@ TEST_F(LprEngine, LogFailureKeepsEventsFlowing) {
     for (int i = 0; i < 5; ++i) {
         models.text = "ABC12" + std::to_string(i);
         drive(20 + i, 20);
-        empty_frames(30);
+        empty_frames(80);
     }
     std::filesystem::remove(file);
     EXPECT_EQ(of("plate_pass").size(), 5u);
@@ -330,7 +330,7 @@ TEST_F(LprEngine, WarnsAboutSmallAndOverexposedPlates) {
     models.text = "";
     for (int i = 0; i < 40; ++i) {
         drive(20 + i, 10, 100, 40, 34);
-        empty_frames(30);
+        empty_frames(80);
     }
     EXPECT_EQ(of("plate_pass").size(), 40u);
     ASSERT_EQ(warnings.size(), 2u);   // one of each, not one per car
@@ -340,7 +340,7 @@ TEST_F(LprEngine, BrokenModelStillEndsVisits) {
     models.broken = true;
     make();
     drive(7, 20);
-    empty_frames(30);
+    empty_frames(80);
     EXPECT_EQ(of("plate_pass").size(), 1u);
     EXPECT_EQ(warnings.size(), 1u);
 }
@@ -381,7 +381,7 @@ TEST_F(LprEngine, EmptyRoadIsNotWaitedForTwice) {
     make({}, nullptr, 200);
     drive(7, 1);
     const auto start = std::chrono::steady_clock::now();
-    empty_frames(50);
+    empty_frames(80);
     EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(1000));
 }
 
@@ -407,7 +407,7 @@ TEST_F(LprEngine, ParkedCarIsReportedAgainOnceItsPlateIsRead) {
             tracked({{track, {100, 200, 300, 200}}});
             frame();
         }
-        empty_frames(30);
+        empty_frames(80);
     };
     stand(7, 1000, false);
     ASSERT_EQ(of("plate_pass").size(), 1u);
@@ -450,11 +450,11 @@ TEST_F(LprEngine, ParkedCarStaysReportedWhileOthersPass) {
 TEST_F(LprEngine, ParkedCarDrivingOffIsRecorded) {
     make();
     drive(7, 200, 400, 0);
-    empty_frames(27);
+    empty_frames(80);
     ASSERT_EQ(of("plate_pass").size(), 1u);
     drive(8, 20, 400, 0);    // still there
     drive(8, 20, 400, 20);   // and off
-    empty_frames(50);
+    empty_frames(80);
     EXPECT_EQ(of("plate_pass").size(), 2u);
     EXPECT_EQ(of("plate_read").size(), 1u);
 }
@@ -463,16 +463,16 @@ TEST_F(LprEngine, ParkedCarDrivingOffIsRecorded) {
 TEST_F(LprEngine, DoubtfulPieceOfAKnownCarIsNotRecorded) {
     make();
     drive(7, 20);
-    empty_frames(50);
+    empty_frames(80);
     models.text = "ABC128";
     drive(8, 4, 400);
-    empty_frames(50);
+    empty_frames(80);
     ASSERT_EQ(of("plate_pass").size(), 1u);
     models.text = "XYZ789";   // but this is another car
     drive(9, 4, 400);
-    empty_frames(50);
+    empty_frames(80);
     drive(10, 4, 400);
-    empty_frames(50);
+    empty_frames(80);
     ASSERT_EQ(of("plate_pass").size(), 2u);
     EXPECT_EQ(of("plate_pass")[1]["result"], "doubtful");
 }
@@ -481,10 +481,10 @@ TEST_F(LprEngine, CertainReadReplacesADoubtfulOne) {
     make();
     models.text = "ABC128";
     drive(7, 4);
-    empty_frames(50);
+    empty_frames(80);
     models.text = "ABC123";
     drive(8, 20, 400);
-    empty_frames(50);
+    empty_frames(80);
     const auto passes = of("plate_pass");
     ASSERT_EQ(passes.size(), 2u);
     EXPECT_FALSE(passes[0].contains("replaces_visit"));
@@ -497,7 +497,7 @@ TEST_F(LprEngine, OnePlateReadForASplitTrack) {
     make();
     drive(7, 20);
     drive(8, 20, 400);
-    empty_frames(50);
+    empty_frames(80);
     EXPECT_EQ(of("plate_read").size(), 1u);
     EXPECT_EQ(of("plate_pass").size(), 1u);
 }
@@ -510,7 +510,7 @@ TEST_F(LprEngine, CloserViewsCorrectAnEarlyRead) {
     ASSERT_EQ(of("plate_read").size(), 1u);
     models.text = "ABC123";
     drive(7, 12, 175, 15, 120);
-    empty_frames(50);
+    empty_frames(80);
     const auto reads = of("plate_read");
     ASSERT_EQ(reads.size(), 2u);
     EXPECT_EQ(reads[1]["plate"], "ABC123");
@@ -518,6 +518,55 @@ TEST_F(LprEngine, CloserViewsCorrectAnEarlyRead) {
     EXPECT_FALSE(reads[0].contains("replaces"));
     ASSERT_EQ(of("plate_pass").size(), 1u);
     EXPECT_EQ(of("plate_pass")[0]["plate"], "ABC123");
+}
+
+// A pole hides it for a second and a half; the plate shows on one side only.
+TEST_F(LprEngine, CarBehindAPoleIsOneRecord) {
+    for (const bool plate_first : {true, false}) {
+        events.clear();
+        make();
+        const auto part = [&](int track, float x, bool plate) {
+            for (int i = 0; i < 15; ++i, x += 15) {
+                models.plates.clear();
+                if (plate) models.plates = {{x + 125, 320, 50, 20}};
+                tracked({{track, {x, 200, 300, 200}}});
+                frame();
+            }
+        };
+        part(7, 50, plate_first);
+        empty_frames(37);
+        part(8, 700, !plate_first);
+        empty_frames(80);
+        const auto passes = of("plate_pass");
+        ASSERT_EQ(passes.size(), 1u);
+        EXPECT_EQ(passes[0]["plate"], "ABC123");
+        EXPECT_EQ(passes[0]["pts_usec"].get<uint64_t>() - passes[0]["first_pts_usec"].get<uint64_t>(), 66 * kFrame);
+        EXPECT_EQ(of("plate_read").size(), 1u);
+        pts += 60000000;
+    }
+}
+
+// Two certain plates can't be one car, however well the halves fit.
+TEST_F(LprEngine, OtherPlateBehindAPoleIsAnotherCar) {
+    make();
+    drive(7, 15, 50);
+    empty_frames(37);
+    models.text = "XYZ789";
+    drive(8, 15, 700);
+    empty_frames(80);
+    const auto passes = of("plate_pass");
+    ASSERT_EQ(passes.size(), 2u);
+    EXPECT_NE(passes[0]["plate"], passes[1]["plate"]);
+}
+
+TEST_F(LprEngine, BoxSeenTwiceIsNotRecorded) {
+    make();
+    for (int i = 0; i < 2; ++i) {
+        tracked({{7, {100.f + 100 * i, 200, 300, 200}}});
+        frame();
+    }
+    empty_frames(80);
+    EXPECT_TRUE(of("plate_pass").empty());
 }
 
 TEST_F(LprEngine, StopClosesOpenVisits) {

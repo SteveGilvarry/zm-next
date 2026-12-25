@@ -5,6 +5,7 @@
 #include <cmath>
 #include <iterator>
 #include <limits>
+#include <tuple>
 #include <utility>
 
 namespace zm::lpr {
@@ -18,6 +19,7 @@ constexpr uint64_t kSecond = 1000000;
 constexpr uint64_t kSameEvent = 30 * kSecond;       // the same plate again within this is the same event
 constexpr size_t kMaxReported = 1000;
 constexpr size_t kRecent = 20;
+constexpr int kFewestBoxes = 3;
 constexpr float kSmallPlatePx = 40;
 constexpr int kMaxUnseen = 750;                     // box events without a frame, 30 s at 25 fps
 constexpr int kMaxLate = 250;                       // box events in a row after their frame
@@ -60,7 +62,7 @@ Engine::Engine(EngineConfig cfg, PlateModels& models, PassLog* log, EngineOut ou
 Engine::Stream& Engine::stream(int id) {
     std::lock_guard<std::mutex> lock(streams_mutex_);
     auto& s = streams_[id];
-    if (!s) s = std::make_unique<Stream>();
+    if (!s) s = std::make_unique<Stream>(cfg_.whole_frame);
     return *s;
 }
 
@@ -124,6 +126,7 @@ void Engine::on_frame(int id, uint64_t pts, const FrameView& frame) {
     Pending out;
     {
         std::lock_guard<std::mutex> lock(work_mutex_);
+        join(s, id, out);
         try {
             look(s, id, pts, frame, out);
         } catch (const std::exception& e) {
@@ -139,8 +142,11 @@ void Engine::stop() {
     {
         std::lock_guard<std::mutex> work(work_mutex_);
         std::lock_guard<std::mutex> lock(streams_mutex_);
-        for (auto& [id, s] : streams_)
-            for (const auto& v : s->book.close_all()) finish(*s, id, v, out);
+        for (auto& [id, s] : streams_) {
+            const auto open = s->book.close_all();
+            join(*s, id, out);
+            for (const auto& v : open) finish(*s, id, v, out);
+        }
     }
     send(out);
 }
@@ -356,6 +362,26 @@ std::optional<Engine::ReportedPlate> Engine::known(Reported& list, const PlateRe
     return std::nullopt;
 }
 
+// Two visits turned out to be one vehicle that was hidden in between: keep the
+// better reading. Two certain plates that differ are two vehicles after all.
+void Engine::join(Stream& s, int id, Pending& out) {
+    for (const auto& [part, whole] : s.book.take_joined()) {
+        const auto rest = s.readings.find(part.id);
+        if (rest == s.readings.end()) continue;
+        Reading& have = s.readings[whole];
+        Reading& more = rest->second;
+        const bool both = have.result.verdict == Verdict::Confident && more.result.verdict == Verdict::Confident;
+        if (both && have.result.text != more.result.text) {
+            finish(s, id, part, out);
+            continue;
+        }
+        const auto worth = [](const Reading& r) { return std::make_tuple(r.result.verdict, r.vote.views(), r.best_plate, r.best_car); };
+        if (worth(more) > worth(have)) std::swap(have, more);
+        if (have.announced.empty()) have.announced = more.announced;
+        s.readings.erase(rest);
+    }
+}
+
 void Engine::finish(Stream& s, int id, const Visit& v, Pending& out) {
     Reading r;
     if (const auto it = s.readings.find(v.id); it != s.readings.end()) {
@@ -363,6 +389,7 @@ void Engine::finish(Stream& s, int id, const Visit& v, Pending& out) {
         s.readings.erase(it);
     }
     const bool sure = r.result.verdict == Verdict::Confident;
+    if (v.boxes < kFewestBoxes && r.result.verdict == Verdict::Unreadable) return;   // a slip of the detector
     if (v.at_parked_spot && !v.moved && !sure) return;   // reported when it first parked
     const bool drove_off = v.at_parked_spot && v.moved;
     std::optional<ReportedPlate> before;
