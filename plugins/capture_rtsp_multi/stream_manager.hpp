@@ -1,6 +1,7 @@
 #pragma once
 
 #include "zm_plugin.h"
+#include "pts_timeline.hpp"
 #include "reconnect_policy.hpp"
 
 #ifdef __cplusplus
@@ -36,10 +37,11 @@ struct StreamConfig {
     bool hw_decode;               // Hardware decoding enabled
     int max_retry_attempts;       // Max reconnection attempts (-1 = infinite)
     int retry_delay_ms;           // Delay between retry attempts
+    int read_timeout_ms;          // No answer, or no video, for this long = connection lost
     bool forward_audio;           // Forward compressed audio packets downstream
 
-    StreamConfig() : stream_id(0), hw_decode(false), max_retry_attempts(5), retry_delay_ms(2000),
-                     forward_audio(true) {}
+    StreamConfig() : stream_id(0), hw_decode(false), max_retry_attempts(-1), retry_delay_ms(2000),
+                     read_timeout_ms(10000), forward_audio(true) {}
 };
 
 // Runtime state for a single stream
@@ -64,6 +66,12 @@ struct StreamState {
     std::chrono::steady_clock::time_point last_retry_time;
     std::chrono::steady_clock::time_point last_attempt_time;
     
+    zm::capture::PtsTimeline timeline;    // camera timestamps -> hdr.pts_usec (capture thread only)
+
+    // Bounds every FFmpeg network call (see interrupted()).
+    std::atomic<int64_t> deadline_us{0};  // av_gettime_relative()
+    std::atomic<bool> closing{false};     // the TEARDOWN may go out although the stream was stopped
+
     // Statistics
     uint64_t frames_captured;
     uint64_t packets_dropped;
@@ -147,6 +155,13 @@ private:
     void handle_stream_disconnect(uint32_t stream_id);
     // Publish a health event from ReconnectPolicy as {"type":..., "stream_id", ...}.
     void publish_health(uint32_t stream_id, const zm::capture::HealthEvent& ev, int av_error = 0);
+    // Give the network calls that follow `ms` from now.
+    static void allow(StreamState* state, int64_t ms);
+    static bool timed_out(const StreamState* state);
+    // AVIOInterruptCB: ends a blocked FFmpeg call at the deadline, or on stop.
+    static int interrupted(void* stream_state);
+    // avformat_close_input with a second to tell the camera, so it frees the session.
+    static void close_input(StreamState* state);
     // Sleep up to `ms`, returning early when the stream is stopped.
     static void sleep_while_running(const StreamState* state, int64_t ms);
     

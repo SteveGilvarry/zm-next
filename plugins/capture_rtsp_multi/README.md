@@ -33,7 +33,7 @@ The plugin accepts JSON configuration in two formats:
             "url": "rtsp://192.168.1.100/stream1",
             "transport": "tcp",
             "hw_decode": true,
-            "max_retry_attempts": 5,
+            "max_retry_attempts": -1,
             "retry_delay_ms": 2000
         },
         {
@@ -54,7 +54,8 @@ The plugin accepts JSON configuration in two formats:
 - **url**: RTSP URL of the IP camera
 - **transport**: Transport protocol - "tcp" (default) or "udp"
 - **hw_decode**: Enable hardware decoding (default: false)
-- **max_retry_attempts**: Maximum reconnection attempts (-1 for infinite, default: 5)
+- **max_retry_attempts**: Maximum reconnection attempts (-1 for infinite, the default)
+- **read_timeout_ms**: Reconnect when the camera hasn't answered, or has sent no video, for this long (default: 10000)
 - **retry_delay_ms**: Delay between retry attempts in milliseconds (default: 2000)
 
 ## Hardware Acceleration

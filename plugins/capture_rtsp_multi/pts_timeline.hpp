@@ -1,0 +1,86 @@
+#pragma once
+// pts_timeline.hpp - one steadily increasing time for a camera stream.
+//
+// A camera's timestamps start again on every connection, and may jump when it
+// sets its clock. Everything downstream (segment lengths, post-roll, tracking,
+// playback) measures time by them, so this maps them onto one timeline: the
+// first connection's own, carried on by the time that really passed.
+//
+// Pure header: no FFmpeg, no clock; the caller passes a monotonic time in
+// microseconds. tests/test_pts_timeline.cpp drives it.
+
+#include <algorithm>
+#include <cstdint>
+
+namespace zm::capture {
+
+class PtsTimeline {
+public:
+    enum Track { Video = 0, Audio = 1 };
+    // Larger steps than these are a changed clock. Forward steps are measured
+    // against the time that passed, so a stalled camera keeps its gap.
+    static constexpr int64_t kMaxStepBack = 2000000;
+    static constexpr int64_t kMaxStepAhead = 10000000;
+    static constexpr int64_t kMaxGuess = 100000;
+
+    // A new connection: the next timestamp, of either track, starts a new base
+    // that both share, which keeps sound and picture in step.
+    void on_reconnect() {
+        if (!started_) return;
+        rebase_ = true;
+        for (auto& t : tracks_) t = {};
+    }
+
+    int64_t map(Track track, int64_t raw, int64_t now) {
+        State& t = tracks_[track];
+        if (rebase_) {
+            offset_ = expected(now) - raw;
+            rebase_ = false;
+        }
+        if (t.seen) {
+            const int64_t step = raw - t.raw;
+            if (step < -kMaxStepBack || step > now - t.now + kMaxStepAhead)
+                t.shift = t.out + (now - t.now) - raw - offset_;
+        }
+        t.seen = true;
+        t.raw = raw;
+        t.now = now;
+        return emit(t, raw + offset_ + t.shift, now);
+    }
+
+    // For a packet that carries no timestamp.
+    int64_t map_missing(Track track, int64_t now) {
+        State& t = tracks_[track];
+        // The camera's next timestamp may follow on from the last one however long
+        // it took to arrive, so an estimate goes only a little past that.
+        const int64_t out = t.seen ? t.out + std::min(now - t.out_now, kMaxGuess) : expected(now);
+        return emit(t, out, now);
+    }
+
+private:
+    struct State {
+        bool seen = false;       // raw/now hold this track's last timestamp
+        int64_t raw = 0, now = 0;
+        int64_t out = 0, out_now = 0;
+        int64_t shift = 0;       // this track's own correction after a clock change
+    };
+
+    int64_t expected(int64_t now) const { return started_ ? last_out_ + (now - last_now_) : 0; }
+
+    int64_t emit(State& t, int64_t out, int64_t now) {
+        t.out = out;
+        t.out_now = now;
+        last_out_ = started_ ? std::max(last_out_, out) : out;
+        last_now_ = now;
+        started_ = true;
+        return out;
+    }
+
+    State tracks_[2];
+    bool started_ = false;
+    bool rebase_ = false;
+    int64_t offset_ = 0;
+    int64_t last_out_ = 0, last_now_ = 0;
+};
+
+}  // namespace zm::capture
