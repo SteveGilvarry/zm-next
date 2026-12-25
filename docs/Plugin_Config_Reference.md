@@ -225,7 +225,8 @@ optional with the defaults shown. Common keys:
 
   Once a pipeline has a `privacy_mask`, `configure` refuses to let unmasked
   video out by accident:
-  - a `store` or `store_snapshot` that is not below the mask is an error, unless
+  - a `store`, a `store_snapshot`, or an `lpr` with `log_dir` set, that is not
+    below the mask is an error, unless
     its `allow_unmasked` is true (an unmasked evidence copy, kept on purpose);
   - `worker_stream` must be the `output_stream_id` of an encoder below the
     mask, unless the input node sets `allow_unmasked_live: true`;
@@ -253,9 +254,53 @@ optional with the defaults shown. Common keys:
 - **recognize_face** — `detector_model_path`, `embedder_model_path`,
   `gallery` (`[{name, embedding[]}]`), `match_threshold` (0.5), `conf_threshold`,
   `embed_size` (112), `embed_mean` (127.5), `embed_scale` (128), dims, `ep`.
-- **lpr** — `detector_model_path`, `ocr_model_path`, `charset`, `watchlist`,
-  `ocr_width` (168), `ocr_height` (48), `ocr_grayscale` (false), `ctc_blank` (-1),
-  `conf_threshold`, dims, `ep`, `stream_filter`.
+- **lpr**: reads licence plates. `detector_model_path` and `ocr_model_path` are required;
+  `ep` ("cpu"), `find_in` ("vehicles" | "frame"), `formats` ([]), `line` ([]), `watchlist` ([]),
+  `conf_threshold` (0.4), `log_dir` (""), `keep_days` (30), `allow_unmasked` (false), dims
+  (0 = from the decoder), `stream_filter`.
+
+  It goes below the tracker and a decoder (`pipelines/lpr.template.json`), and takes yuv420p or rgb24:
+
+  ```
+  capture -> decode_detect -> tracker (class_gated: false) -> decode_ffmpeg -> lpr
+  ```
+
+  - `find_in: "vehicles"` looks inside each tracked car, truck, bus or motorcycle. Use `"frame"` for
+    a camera zoomed in so far that it never sees a whole vehicle; it needs no detector or tracker but
+    searches about 16 tiles of a 4K frame each time, so run it on a GPU.
+  - `formats` lists the plate layouts to expect, 9 for a digit and A for a letter (`"9AA9AA"`), or the
+    set `"au-vic"` (`9AA9AA` and `AAA999`, cars and trucks; add your own for trailers and
+    motorcycles). It settles lookalikes such as 0 and O. A plate that fits none, such as a custom
+    one, is reported as doubtful.
+  - `line`, `[[x, y], [x, y]]` in percent of the picture, is a line across the road. With it a vehicle
+    is recorded when its middle crosses the line, or when its plate is certain. Use it on a busy
+    road, where trees, poles and other cars hide a vehicle and it may otherwise be recorded in
+    pieces. Put it where vehicles are in full view and no one parks.
+  - Events: `plate_read` as soon as a vehicle's plate is certain; `plate_pass` once when the vehicle
+    has gone (3 seconds after a moving one was last seen, in case a pole or tree hides it); and `lpr` for each frame with every plate in it, read or not, for `privacy_mask` and
+    `overlay`. A parked car is reported once, and again when it drives off.
+  - The same plate again within 30 seconds is the same event and is not sent twice. A doubtful plate
+    that differs in one character counts as the same. If the doubtful one came first, the certain
+    `plate_pass` names it in `replaces_visit`.
+  - A plate is `confident` only when each of its characters was seen in at least 5 separate frames,
+    so one frame never decides. A vehicle in view for fewer is `doubtful` at best.
+  - The first `plate_read` may come from a far view. If closer views change the plate, it is sent
+    again with the earlier plate in `replaces`.
+    Where a wrong plate matters, wait for `plate_pass`.
+  - `result` is `confident`, `doubtful` (text given, may be wrong) or `unreadable` (no text). A plate
+    at least 50 pixels wide with one character in dispute, such as M or W, is `doubtful`. A
+    `watchlist` plate is marked in both. Don't open a gate on a plate alone: plates can be copied.
+  - `log_dir` keeps one JSON line per vehicle in a file per day, with a picture of the plate and the
+    vehicle, for `keep_days` days. These are other people's plates, so check what your local rules
+    allow. In a pipeline with a `privacy_mask` it is rejected unless the node is below the mask or
+    `allow_unmasked` is true.
+  - The camera decides how well this works. Plates need to be about 50 pixels wide or more in the
+    picture, 150 where you can get it. At night use infrared and a fast shutter, or plates burn out
+    white. The plugin warns in the log when most plates are too small or overexposed.
+  - Models tested: `yolo-v9-t-384-license-plates-end2end.onnx` from
+    [open-image-models](https://github.com/ankandrew/open-image-models) to find plates, and
+    `cct_s_v2_global.onnx` from [fast-plate-ocr](https://github.com/ankandrew/fast-plate-ocr) to read
+    them. zm-next ships neither.
 - **audio_detect** — `model_path`, `codec` ("aac"), `audio_stream_id` (-1=any),
   `sample_rate` (16000), `window_sec` (1.0), `hop_sec` (0.5),
   `conf_threshold` (0.4), `top_k` (3), `labels`. `input_type` ("waveform"
@@ -283,6 +328,30 @@ optional with the defaults shown. Common keys:
   `upright_window_sec`, 5.0, so someone already lying down doesn't fire).
   Emits `rule_type:"fall"` with `down_sec`, `drift`, `tilt_deg`, `bbox`;
   `track_id` is the rule's own person id. Re-arms when the person is upright again.
+- **vehicle_speed**: how fast each vehicle passes a fixed camera. Consumes `tracked_detection` and
+  publishes one `vehicle_speed` event per vehicle per pass, after it has left the measuring zone:
+  `kmh`, `margin_kmh`, `direction` ("forward" is towards increasing road x, else "reverse"), `label`,
+  `length_m`, `distance_m`, `frames`, `track_id`, `pts_usec`. The speed is the average over the zone.
+  - `calibration` (required): `frame` `[w, h]`, `points` `[{image:[x,y], road:[x,y]}]` (road in metres,
+    x along the road, at least 4, better 6 or more) and optional `straight_lines` (kerbs or lane lines
+    traced in the picture, to correct a wide lens). Open `tools/speed_calibration.html` in a browser to
+    make it. The easiest way is your own car: open a clip of it driving past once each way, click where
+    its tyres touch the road in about six moments of each pass, and give its wheelbase and the road's
+    width. Or click matching points on a camera still and an aerial photo, or type tape measurements.
+    Redo it if the camera moves or zooms.
+  - `speed_factor` (1): corrects the scale after a drive-past at a known speed (true / reported).
+  - `limit_kmh`: adds `limit_kmh` and `over_limit` to each event; slower vehicles are still reported.
+    `over_limit` is true only when the speed is over by more than `margin_kmh`.
+  - `zone` (the area the points enclose), `classes` (car, truck, bus, motorcycle), `stream_id` (all).
+  - `min_frames` (6), `min_distance_m` (3), `max_margin_pct` (15), `calibration_error_pct` (3, part of
+    every margin). A pass that falls short is dropped, not guessed; the counts are logged at stop.
+    Margins also allow for the detector's box bottom missing the tyres, which matters most for a low camera.
+
+  Any camera angle works as long as the road is flat and a good stretch of it is visible. Needs about
+  12 detections a second or more (at 5 a second most cars are missed), and `class_gated: false` on the
+  tracker, because a car that is briefly labelled a truck would otherwise be split in two. Without a
+  usable calibration it logs an error and passes frames through. Not suitable as legal evidence.
+  Example: `pipelines/vehicle_speed.template.json`.
 - **describe_vlm** — `server_url` (OpenAI-compatible VLM), `model`,
   `prompt`, `interval_sec` (10), `frame_width`/`frame_height`, `stream_filter`,
   `trigger_types` (e.g. `["detection"]`): when set, the VLM describes a frame
@@ -354,7 +423,8 @@ Try it with `./wl_dump /tmp/zm.sock 5 '{"cmd":"snapshot_now","request_id":1}'`.
 
 Detectors publish events (`detection`, `pose`, `segmentation`, `face`, `lpr`,
 `audio_event`); **tracker** consumes `detection` → emits `tracked_detection`
-(adds `track_id`); **analytics_rules** consumes `tracked_detection` → emits
-`analytics`; **store** (mode=event/both) / **store_snapshot** / **output_mqtt** /
+(adds `track_id`); **lpr** consumes `tracked_detection` → emits `lpr`,
+`plate_read` and `plate_pass`; **analytics_rules** consumes `tracked_detection` → emits
+`analytics`; **vehicle_speed** consumes it too → emits `vehicle_speed`; **store** (mode=event/both) / **store_snapshot** / **output_mqtt** /
 **output_webhook** consume any of these as triggers. All cross-plugin events flow
 through the host event API (`subscribe_evt`/`publish_evt`).

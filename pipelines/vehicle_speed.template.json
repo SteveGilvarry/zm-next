@@ -1,0 +1,83 @@
+{
+  "name": "vehicle_speed",
+  "root": true,
+  "comment": "Speed of each vehicle passing a fixed camera, posted to a webhook. Fill in the camera URL, model_path and webhook url, and replace calibration with the settings from tools/speed_calibration.html (the points here are made up). Detection has to run at about 12 fps or more on the chosen stream. class_filter: 2 car, 3 motorcycle, 5 bus, 7 truck.",
+  "plugins": [
+    {
+      "id": "capture",
+      "kind": "capture_rtsp_multi",
+      "cfg": {
+        "streams": [
+          {
+            "stream_id": 0,
+            "url": "rtsp://USER:PASS@CAMERA:554/Streaming/Channels/102",
+            "transport": "tcp"
+          }
+        ]
+      },
+      "children": [
+        {
+          "id": "detect",
+          "kind": "decode_detect",
+          "cfg": {
+            "model_path": "/path/to/yolo26n.onnx",
+            "hw": "auto",
+            "input_size": 640,
+            "conf_threshold": 0.25,
+            "class_filter": [2, 3, 5, 7]
+          },
+          "queue_depth": 8,
+          "children": [
+            {
+              "id": "tracker",
+              "kind": "tracker",
+              "cfg": {
+                "class_gated": false
+              },
+              "children": [
+                {
+                  "id": "speed",
+                  "kind": "vehicle_speed",
+                  "cfg": {
+                    "limit_kmh": 50,
+                    "calibration": {
+                      "frame": [1280, 720],
+                      "points": [
+                        {
+                          "image": [240, 420],
+                          "road": [0, 9]
+                        },
+                        {
+                          "image": [1040, 420],
+                          "road": [15, 9]
+                        },
+                        {
+                          "image": [1240, 640],
+                          "road": [12, 3]
+                        },
+                        {
+                          "image": [40, 640],
+                          "road": [3, 3]
+                        }
+                      ]
+                    }
+                  }
+                },
+                {
+                  "id": "notify",
+                  "kind": "output_webhook",
+                  "cfg": {
+                    "url": "http://localhost:8080/vehicle-speed",
+                    "event_types": [
+                      "vehicle_speed"
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
