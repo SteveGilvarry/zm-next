@@ -58,7 +58,7 @@ private:
         bool overexposed = false;
     };
     struct PlateTrack { int id; Box box; uint64_t pts; };
-    struct ReportedPlate { std::string plate; uint64_t first, last; };
+    struct ReportedPlate { std::string plate; bool sure; uint64_t visit, first, last; };
     using Reported = std::deque<ReportedPlate>;   // least recently seen first
     struct Stream {
         VisitBook book;
@@ -92,7 +92,7 @@ private:
     void look(Stream& s, int id, uint64_t pts, const FrameView& frame, Pending& out);
     void read(Reading& r, const Plate& plate, const FrameView& frame);
     void keep_pictures(Reading& r, Vehicle& v, const Plate* plate, const FrameView& frame);
-    static bool known(Reported& list, const std::string& plate, const Visit& v);
+    static std::optional<ReportedPlate> known(Reported& list, const PlateResult& result, const Visit& v);
     void finish(Stream& s, int id, const Visit& v, Pending& out);
     void warn(const std::string& kind, const std::string& text, Pending& out);
     void send(const Pending& p) const;

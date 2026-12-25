@@ -268,8 +268,13 @@ optional with the defaults shown. Common keys:
   - Events: `plate_read` as soon as a vehicle's plate is certain; `plate_pass` once when the vehicle
     has gone; and `lpr` for each frame with every plate in it, read or not, for `privacy_mask` and
     `overlay`. A parked car is reported once, and again when it drives off.
+  - The same plate again within 30 seconds is the same event and is not sent twice. A doubtful plate
+    that differs in one character counts as the same. If the doubtful one came first, the certain
+    `plate_pass` names it in `replaces_visit`.
+  - A plate is `confident` only when each of its characters was seen in at least 5 separate frames,
+    so one frame never decides. A vehicle in view for fewer is `doubtful` at best.
   - The first `plate_read` may come from a far view. If closer views change the plate, it is sent
-    again with the earlier plate in `replaces`; that was about 1 vehicle in 11 on test footage.
+    again with the earlier plate in `replaces`.
     Where a wrong plate matters, wait for `plate_pass`.
   - `result` is `confident`, `doubtful` (text given, may be wrong) or `unreadable` (no text). A
     `watchlist` plate is marked in both. Don't open a gate on a plate alone: plates can be copied.

@@ -38,16 +38,49 @@ std::vector<std::string> vic() {
 }
 }  // namespace
 
-TEST(PlateVote, ThreeClearReadsAreConfident) {
+TEST(PlateVote, FiveClearReadsAreConfident) {
     PlateVote v;
-    add(v, read("ABC123", .95f), 60, 3);
+    add(v, read("ABC123", .95f), 60, 5);
     for (const auto& patterns : {std::vector<std::string>{}, vic()}) {
         const auto r = v.result(patterns);
         EXPECT_EQ(r.verdict, Verdict::Confident);
         EXPECT_EQ(r.text, "ABC123");
-        EXPECT_EQ(r.views, 3);
+        EXPECT_EQ(r.views, 5);
         EXPECT_GT(r.confidence, .8f);
     }
+}
+
+TEST(PlateVote, FewClearReadsAreDoubtful) {
+    PlateVote v;
+    add(v, read("ABC123", .95f), 60, 4);
+    for (const auto& patterns : {std::vector<std::string>{}, vic()}) {
+        EXPECT_EQ(v.result(patterns).verdict, Verdict::Doubtful);
+        EXPECT_EQ(v.result(patterns).text, "ABC123");
+    }
+}
+
+// However big and clear, one view never decides against the others.
+TEST(PlateVote, OneBigViewIsNotCertain) {
+    PlateVote v;
+    add(v, read("ABC123", .95f), 250);
+    add(v, read("ABC128", .95f), 40, 8);
+    EXPECT_EQ(v.result({}).text, "ABC123");
+    EXPECT_EQ(v.result({}).verdict, Verdict::Doubtful);
+    EXPECT_EQ(v.result(vic()).verdict, Verdict::Doubtful);
+}
+
+// Every view gets one character wrong, each time another one.
+TEST(PlateVote, CharactersMayComeFromDifferentViews) {
+    PlateVote v;
+    for (int i = 0; i < 12; ++i) add(v, read("ABC123", .7f, i % 6, i % 6 < 3 ? 'X' : '7', .2f), 60);
+    std::string text = "ABC123";
+    for (int i = 0; i < 6; ++i) {
+        std::string wrong = text;
+        wrong[i] = i < 3 ? 'X' : '7';
+        add(v, read(wrong, .6f), 60);
+    }
+    EXPECT_EQ(v.result({}).verdict, Verdict::Confident);
+    EXPECT_EQ(v.result({}).text, "ABC123");
 }
 
 TEST(PlateVote, TwoReadsAreNotEnough) {

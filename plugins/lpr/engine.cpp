@@ -15,7 +15,7 @@ constexpr float kMinReadPx = 30;                    // narrower plates are never
 constexpr int kSureViews = 10, kMaxReads = 60;
 constexpr int kTile = 960, kTileOverlap = 160;
 constexpr uint64_t kSecond = 1000000;
-constexpr uint64_t kSamePlate = 10 * kSecond;
+constexpr uint64_t kSameEvent = 30 * kSecond;       // the same plate again within this is the same event
 constexpr size_t kMaxReported = 1000;
 constexpr size_t kRecent = 20;
 constexpr float kSmallPlatePx = 40;
@@ -168,7 +168,7 @@ void Engine::look(Stream& s, int id, uint64_t pts, const FrameView& frame, Pendi
         keep_pictures(r, v, own[i], frame);
         if (r.result.verdict == Verdict::Confident && r.announced != r.result.text) {
             const std::string before = std::exchange(r.announced, r.result.text);
-            if (known(s.announced, r.result.text, v.visit)) continue;
+            if (known(s.announced, r.result, v.visit)) continue;
             nlohmann::json e = {{"type", "plate_read"}, {"stream_id", id}, {"pts_usec", pts},
                                 {"visit", v.visit.id}, {"track_id", v.visit.track_id}, {"label", v.visit.label},
                                 {"result", name(r.result.verdict)}, {"plate", r.result.text},
@@ -326,21 +326,34 @@ void Engine::keep_pictures(Reading& r, Vehicle& v, const Plate* plate, const Fra
     if (log_) r.car = cfg_.whole_frame ? crop_rgb(frame, v.box, 3) : std::move(v.crop);
 }
 
-// Whether this plate was already reported for this vehicle: a parked one, or one
-// the tracker lost for a moment. If not, it counts as reported from here on.
-bool Engine::known(Reported& list, const std::string& plate, const Visit& v) {
+// The earlier report of this vehicle, if there is one: a parked one, or one with
+// the same plate less than half a minute ago. A doubtful plate may be off by one
+// character. From here on this report is the latest.
+std::optional<Engine::ReportedPlate> Engine::known(Reported& list, const PlateResult& result, const Visit& v) {
+    const bool sure = result.verdict == Verdict::Confident;
     const bool parked = v.at_parked_spot && !v.moved;
+    const auto off_by_one = [](const std::string& a, const std::string& b) {
+        if (a.size() != b.size()) return false;
+        int differ = 0;
+        for (size_t i = 0; i < a.size(); ++i) differ += a[i] != b[i];
+        return differ == 1;
+    };
     for (auto it = list.rbegin(); it != list.rend(); ++it) {
-        if (it->plate != plate) continue;
-        if (!parked && (v.first_pts > it->last + kSamePlate || it->first > v.last_pts + kSamePlate)) continue;
-        ReportedPlate seen{plate, std::min(it->first, v.first_pts), std::max(it->last, v.last_pts)};
+        const bool near = v.first_pts <= it->last + kSameEvent && it->first <= v.last_pts + kSameEvent;
+        if (it->plate == result.text ? !near && !parked : !near || (sure && it->sure) || !off_by_one(it->plate, result.text))
+            continue;
+        const ReportedPlate before = *it;
+        ReportedPlate now = before;
+        if (sure && !before.sure) now = {result.text, true, v.id, before.first, before.last};
+        now.first = std::min(now.first, v.first_pts);
+        now.last = std::max(now.last, v.last_pts);
         list.erase(std::next(it).base());
-        list.push_back(std::move(seen));
-        return true;
+        list.push_back(std::move(now));
+        return before;
     }
-    list.push_back({plate, v.first_pts, v.last_pts});
+    list.push_back({result.text, sure, v.id, v.first_pts, v.last_pts});
     if (list.size() > kMaxReported) list.pop_front();
-    return false;
+    return std::nullopt;
 }
 
 void Engine::finish(Stream& s, int id, const Visit& v, Pending& out) {
@@ -352,7 +365,9 @@ void Engine::finish(Stream& s, int id, const Visit& v, Pending& out) {
     const bool sure = r.result.verdict == Verdict::Confident;
     if (v.at_parked_spot && !v.moved && !sure) return;   // reported when it first parked
     const bool drove_off = v.at_parked_spot && v.moved;
-    if (sure && known(s.reported, r.result.text, v) && !drove_off) return;
+    std::optional<ReportedPlate> before;
+    if (!r.result.text.empty()) before = known(s.reported, r.result, v);
+    if (before && !drove_off && (before->sure || !sure)) return;
 
     nlohmann::json pass = {{"type", "plate_pass"}, {"stream_id", id}, {"pts_usec", v.last_pts}, {"first_pts_usec", v.first_pts},
                            {"visit", v.id}, {"track_id", v.track_id}, {"label", v.label}, {"direction", direction(v)},
@@ -360,6 +375,7 @@ void Engine::finish(Stream& s, int id, const Visit& v, Pending& out) {
                            {"views", r.result.views}, {"plate_px", std::lround(r.plate_px)},
                            {"watchlisted", watchlisted(cfg_.watchlist, r.result.text)}};
     if (r.result.verdict != Verdict::Unreadable) pass["plate"] = r.result.text;
+    if (before && sure && !before->sure) pass["replaces_visit"] = before->visit;   // that one was doubtful
     if (log_) {
         std::string error;
         if (!log_->write(pass, r.plate, r.car, error)) warn("log", "can't keep the log: " + error, out);

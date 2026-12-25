@@ -230,8 +230,12 @@ TEST_F(LprEngine, SplitTrackIsOneCar) {
     drive(12, 20, 500);
     empty_frames(50);
     EXPECT_EQ(of("plate_pass").size(), 1u);
-    // The same car coming back later is a new pass.
-    empty_frames(260);
+    // Back within half a minute it is still the same event, later a new one.
+    empty_frames(450);
+    drive(13, 20);
+    empty_frames(50);
+    EXPECT_EQ(of("plate_pass").size(), 1u);
+    empty_frames(760);
     drive(13, 20);
     empty_frames(50);
     EXPECT_EQ(of("plate_pass").size(), 2u);
@@ -405,12 +409,12 @@ TEST_F(LprEngine, ParkedCarIsReportedAgainOnceItsPlateIsRead) {
         }
         empty_frames(30);
     };
-    stand(7, 650, false);
+    stand(7, 1000, false);
     ASSERT_EQ(of("plate_pass").size(), 1u);
     stand(8, 30, true);
     ASSERT_EQ(of("plate_pass").size(), 2u);
     EXPECT_EQ(of("plate_pass")[1]["plate"], "ABC123");
-    empty_frames(500);   // well past the 10 s in which the same plate is one pass
+    empty_frames(800);   // well past the 30 s in which the same plate is one pass
     stand(9, 30, true);
     stand(10, 30, false);
     EXPECT_EQ(of("plate_pass").size(), 2u);
@@ -453,6 +457,39 @@ TEST_F(LprEngine, ParkedCarDrivingOffIsRecorded) {
     empty_frames(50);
     EXPECT_EQ(of("plate_pass").size(), 2u);
     EXPECT_EQ(of("plate_read").size(), 1u);
+}
+
+// A few reads are too few to be certain, but enough to know the car again.
+TEST_F(LprEngine, DoubtfulPieceOfAKnownCarIsNotRecorded) {
+    make();
+    drive(7, 20);
+    empty_frames(50);
+    models.text = "ABC128";
+    drive(8, 4, 400);
+    empty_frames(50);
+    ASSERT_EQ(of("plate_pass").size(), 1u);
+    models.text = "XYZ789";   // but this is another car
+    drive(9, 4, 400);
+    empty_frames(50);
+    drive(10, 4, 400);
+    empty_frames(50);
+    ASSERT_EQ(of("plate_pass").size(), 2u);
+    EXPECT_EQ(of("plate_pass")[1]["result"], "doubtful");
+}
+
+TEST_F(LprEngine, CertainReadReplacesADoubtfulOne) {
+    make();
+    models.text = "ABC128";
+    drive(7, 4);
+    empty_frames(50);
+    models.text = "ABC123";
+    drive(8, 20, 400);
+    empty_frames(50);
+    const auto passes = of("plate_pass");
+    ASSERT_EQ(passes.size(), 2u);
+    EXPECT_FALSE(passes[0].contains("replaces_visit"));
+    EXPECT_EQ(passes[1]["plate"], "ABC123");
+    EXPECT_EQ(passes[1]["replaces_visit"], passes[0]["visit"]);
 }
 
 // Found again at once, under another number, before the first visit is over.

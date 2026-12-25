@@ -61,6 +61,9 @@ and uses the same plugin.
   sequence decoder goes. No models are shipped; paths are config, as for every plugin.
 - Voting: add up the reader's probabilities per character over all views of the car, larger plates
   counting more, and pick the best plate that fits an allowed format.
+- Certain needs agreement (owner, 2026-12-25): every character seen in at least 5 separate frames. One
+  frame never decides, however large.
+- The same car within 30 seconds is one event (owner, 2026-12-25), told by its plate.
 - `formats`: the allowed plate layouts, as patterns (`9AA9AA`) or a named set (`au-vic`). Empty by
   default, which allows any. A read that fits none is reported as doubtful, so custom plates show up
   but never as certain.
