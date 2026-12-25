@@ -25,6 +25,12 @@
 // All association passes apply the same gates (class gate + appearance/ReID gate
 // + IoU threshold); only the candidate set and the box used for IoU differ.
 //
+// Parked vehicles: a track that has stood still for kStands batches has a place. A
+// box at that place is that vehicle, whatever else passes, so it is matched first
+// and kept while traffic hides it, for as long as it stood there (up to kLongest).
+// If a passing vehicle did take over its number, the parked one gets it back as
+// soon as it shows again, and the passing one gets a new number.
+//
 // update() returns a vector parallel to the input dets: the emitted track_id for
 // each detection (0 == no confirmed track). A track is "confirmed" once hits >=
 // min_hits; id 0 is reserved as "no track".
@@ -106,6 +112,13 @@ struct Track {
     float lcx = 0.f, lcy = 0.f;  // centre of the last OBSERVED (matched) box
     float lw = 0.f, lh = 0.f;    // size of the last observed box
     bool has_obs = false;
+
+    // Where it stands: `rest` is the box it last came to rest in, for `rested`
+    // matches. Once that is long enough it has a `place`.
+    Det rest, place;
+    int rested = 0;
+    int stood = 0;               // matches at `place`; 0 = it has none
+    bool stands() const { return stood > 0; }
 };
 
 // Cosine similarity of two equal-length vectors in [-1, 1]; 0 if either is empty
@@ -154,6 +167,17 @@ inline float iou(const Det& d, const Track& t) {
     return iou(d.x, d.y, d.w, d.h, t.x, t.y, t.w, t.h);
 }
 
+inline float iou(const Det& a, const Det& b) {
+    return iou(a.x, a.y, a.w, a.h, b.x, b.y, b.w, b.h);
+}
+
+// How much of `d` is inside `outer`, 0 to 1.
+inline float share_inside(const Det& d, const Det& outer) {
+    const float w = std::min(d.x + d.w, outer.x + outer.w) - std::max(d.x, outer.x);
+    const float h = std::min(d.y + d.h, outer.y + outer.h) - std::max(d.y, outer.y);
+    return w > 0.f && h > 0.f ? w * h / (d.w * d.h) : 0.f;
+}
+
 class Tracker {
 public:
     Tracker() = default;
@@ -196,6 +220,13 @@ public:
         // predicted centre + last observed size becomes the track's box for IoU.
         for (auto& t : tracks_) {
             t.time_since_update++;
+            if (t.stands()) {   // it is where it was
+                t.x = t.lcx - t.lw * 0.5f;
+                t.y = t.lcy - t.lh * 0.5f;
+                t.w = t.lw;
+                t.h = t.lh;
+                continue;
+            }
             t.kx.predict(q_pos_, q_vel_);
             t.ky.predict(q_pos_, q_vel_);
             t.x = t.kx.x - t.lw * 0.5f;
@@ -220,6 +251,9 @@ public:
                 high.push_back(di);
         }
 
+        // Stage 0: parked vehicles seen whole. They are there whatever passes.
+        match_places(dets, det_matched, track_matched, det_to_track);
+
         // Stage 1: high-confidence dets vs predicted track boxes.
         associate(dets, high, det_matched, track_matched, det_to_track,
                   /*use_last_obs=*/false, iou_threshold_, /*use_ocm=*/true);
@@ -238,9 +272,34 @@ public:
             associate(dets, high_left, det_matched, track_matched, det_to_track,
                       /*use_last_obs=*/true, iou_threshold_, /*use_ocm=*/false);
 
+        // Stage 4: what traffic leaves to be seen of a parked vehicle, or one that starts
+        // to move. Never a second box on something else.
+        const auto claimed = [&](std::size_t di) {
+            for (std::size_t k = 0; k < nD; ++k)
+                if (det_matched[k] && iou(dets[k], dets[di]) >= kSame) return true;
+            return false;
+        };
+        for (const bool part : {true, false}) {
+            for (std::size_t ti = 0; ti < nT; ++ti) {
+                const Track& t = tracks_[ti];
+                if (track_matched[ti] || !t.stands() || (!part && t.time_since_update > kMissed)) continue;
+                std::size_t best = nD;
+                float overlap = 0.f;
+                for (std::size_t di = 0; di < nD; ++di) {
+                    if (det_matched[di] || !gate_ok(dets[di], t)) continue;
+                    if (part && (dets[di].class_id != t.class_id || share_inside(dets[di], t.place) < kInside)) continue;
+                    const float o = iou(dets[di], t);
+                    if ((!part && o < iou_threshold_) || (best < nD && o <= overlap) || claimed(di)) continue;
+                    overlap = o;
+                    best = di;
+                }
+                if (best < nD) take(ti, best, dets, det_matched, track_matched, det_to_track, false);
+            }
+        }
+
         // Unmatched HIGH-confidence detections spawn new tentative tracks.
         for (std::size_t di : high) {
-            if (det_matched[di]) continue;
+            if (det_matched[di] || second_box(dets[di])) continue;
             Track t;
             t.id = next_id_++;
             const auto& d = dets[di];
@@ -252,6 +311,7 @@ public:
             t.lcx = cx; t.lcy = cy; t.lw = d.w; t.lh = d.h; t.has_obs = true;
             t.x = d.x; t.y = d.y; t.w = d.w; t.h = d.h;
             t.embedding = d.embedding;
+            t.rest = d;
             tracks_.push_back(t);
             det_to_track[di] = static_cast<int>(tracks_.size() - 1);
         }
@@ -267,8 +327,11 @@ public:
         // Prune stale tracks.
         tracks_.erase(
             std::remove_if(tracks_.begin(), tracks_.end(),
-                           [this](const Track& t) { return t.time_since_update > max_age_; }),
+                           [this](const Track& t) {
+                               return t.time_since_update > std::max(max_age_, std::min(t.stood, kLongest));
+                           }),
             tracks_.end());
+        left_.erase(std::remove_if(left_.begin(), left_.end(), [](Left& l) { return ++l.age > kReturns; }), left_.end());
 
         return assigned;
     }
@@ -282,6 +345,101 @@ public:
     float appearance_threshold() const { return appearance_threshold_; }
 
 private:
+    static constexpr int kStands = 25;          // matches at rest before a track has a place
+    static constexpr int kLongest = 15000;      // batches a hidden parked vehicle is kept, at most
+    static constexpr int kMissed = 5;           // batches a parked vehicle may be missed as it starts to move
+    static constexpr int kReturns = 100;        // batches in which a parked vehicle may get its number back
+    static constexpr float kAtRest = 0.8f, kWhole = 0.85f, kInside = 0.8f, kGone = 0.5f, kSame = 0.6f;
+
+    // A place whose vehicle seems to have driven off.
+    struct Left { Det place; int id; int stood; int age; };
+
+    void match_places(const std::vector<Det>& dets, std::vector<bool>& det_matched, std::vector<bool>& track_matched,
+                      std::vector<int>& det_to_track) {
+        for (std::size_t di = 0; di < dets.size(); ++di) {
+            std::size_t best = tracks_.size();
+            float overlap = kWhole;
+            for (std::size_t ti = 0; ti < track_matched.size(); ++ti) {
+                const Track& t = tracks_[ti];
+                if (track_matched[ti] || !t.stands() || !gate_ok(dets[di], t)) continue;
+                const float o = iou(dets[di], t.place);
+                if (o >= overlap) {
+                    overlap = o;
+                    best = ti;
+                }
+            }
+            if (best < tracks_.size()) take(best, di, dets, det_matched, track_matched, det_to_track, false);
+        }
+        // Still there after its number drove off: a passing vehicle had taken it.
+        for (auto l = left_.begin(); l != left_.end();) {
+            std::size_t di = 0;
+            while (di < dets.size() && (det_matched[di] || iou(dets[di], l->place) < kWhole)) ++di;
+            const auto thief = std::find_if(tracks_.begin(), tracks_.end(), [&](const Track& t) { return t.id == l->id; });
+            if (di == dets.size()) {
+                ++l;
+                continue;
+            }
+            Track t;
+            t.id = l->id;
+            t.class_id = dets[di].class_id;
+            t.hits = std::max(min_hits_, 1);
+            t.place = l->place;
+            t.stood = l->stood;
+            t.embedding = dets[di].embedding;
+            if (thief != tracks_.end()) thief->id = next_id_++;
+            tracks_.push_back(t);
+            track_matched.push_back(false);
+            const Det& d = dets[di];
+            tracks_.back().kx.init(d.x + d.w * 0.5f);
+            tracks_.back().ky.init(d.y + d.h * 0.5f);
+            take(tracks_.size() - 1, di, dets, det_matched, track_matched, det_to_track, false);
+            l = left_.erase(l);
+        }
+    }
+
+    static bool has_twin(const std::vector<Det>& dets, std::size_t di) {
+        for (std::size_t k = 0; k < dets.size(); ++k)
+            if (k != di && iou(dets[k], dets[di]) >= kSame) return true;
+        return false;
+    }
+
+    // Another box on a parked vehicle that has been matched already.
+    bool second_box(const Det& d) const {
+        return std::any_of(tracks_.begin(), tracks_.end(), [&](const Track& t) {
+            return t.stands() && t.time_since_update == 0 && t.class_id == d.class_id && iou(t.place, d) >= kSame;
+        });
+    }
+
+    // Keeps up where the track stands. Called with each box it is matched to.
+    void rest(Track& t, const Det& d) {
+        if (iou(t.rest, d) >= kAtRest) {
+            ++t.rested;
+        } else {
+            t.rest = d;
+            t.rested = 0;
+        }
+        if (t.stands()) {
+            const bool part = share_inside(d, t.place) >= kInside;
+            if (!part && share_inside(d, t.place) < kGone) {
+                left_.push_back({t.place, t.id, t.stood, 0});
+                t.stood = 0;
+                t.kx.init(d.x + d.w * 0.5f);
+                t.ky.init(d.y + d.h * 0.5f);
+            } else {
+                ++t.stood;
+            }
+        }
+        // It came to rest, somewhere else, or more of it shows than before.
+        const bool taken = std::any_of(tracks_.begin(), tracks_.end(), [&](const Track& o) {
+            return &o != &t && o.stands() && iou(o.place, t.rest) >= kSame;
+        });
+        if (!taken && t.rested >= kStands && (!t.stands() || (iou(t.rest, t.place) < kWhole && d.w * d.h > t.place.w * t.place.h))) {
+            t.place = t.rest;
+            t.stood = std::max(t.stood, t.rested);
+            left_.erase(std::remove_if(left_.begin(), left_.end(), [&](const Left& l) { return iou(l.place, t.place) >= kSame; }), left_.end());
+        }
+    }
+
     // Whether a (det, track) pair is allowed to associate, under the class gate
     // and the appearance/ReID gate. Shared by every association pass.
     bool gate_ok(const Det& d, const Track& t) const {
@@ -322,6 +480,9 @@ private:
                 else
                     spatial = iou(d, t);
                 if (spatial < iou_thr) continue;
+                // A parked vehicle starts slowly, and two boxes on one thing are most
+                // likely on the one passing: what is left of those comes in stage 4.
+                if (t.stands() && (spatial < kSame || has_twin(dets, di))) continue;
                 float score = spatial;
                 if (appearance_threshold_ > 0.f && !d.embedding.empty() &&
                     d.embedding.size() == t.embedding.size()) {
@@ -345,40 +506,48 @@ private:
                   [](const Pair& a, const Pair& b) { return a.score > b.score; });
         for (const auto& p : pairs) {
             if (track_matched[p.ti] || det_matched[p.di]) continue;
-            track_matched[p.ti] = true;
-            det_matched[p.di] = true;
-            det_to_track[p.di] = static_cast<int>(p.ti);
-            Track& t = tracks_[p.ti];
-            const Det& d = dets[p.di];
-            const float cx = d.x + d.w * 0.5f, cy = d.y + d.h * 0.5f;
-            // ORU: on a recovery match after a gap, re-seed velocity from the
-            // observation delta so the KF doesn't keep its stale coasting velocity.
-            if (use_last_obs && t.time_since_update > 1 && t.has_obs) {
-                const float g = static_cast<float>(t.time_since_update);
-                t.kx.v = (cx - t.lcx) / g;
-                t.ky.v = (cy - t.lcy) / g;
-            }
-            t.kx.update(cx, r_meas_);
-            t.ky.update(cy, r_meas_);
-            t.class_id = d.class_id;
-            t.hits++;
-            t.time_since_update = 0;
-            t.lcx = cx; t.lcy = cy; t.lw = d.w; t.lh = d.h; t.has_obs = true;
-            t.x = t.kx.x - d.w * 0.5f; t.y = t.ky.x - d.h * 0.5f; t.w = d.w; t.h = d.h;
-            if (!d.embedding.empty()) {
-                if (t.embedding.size() != d.embedding.size()) {
-                    t.embedding = d.embedding;
-                } else {
-                    for (std::size_t k = 0; k < t.embedding.size(); ++k)
-                        t.embedding[k] = (1.f - embed_alpha_) * t.embedding[k] +
-                                         embed_alpha_ * d.embedding[k];
-                }
-                l2_normalize(t.embedding);
-            }
+            take(p.ti, p.di, dets, det_matched, track_matched, det_to_track, use_last_obs);
         }
     }
 
+    // Gives detection `di` to track `ti`.
+    void take(std::size_t ti, std::size_t di, const std::vector<Det>& dets, std::vector<bool>& det_matched,
+              std::vector<bool>& track_matched, std::vector<int>& det_to_track, bool recovered) {
+        track_matched[ti] = true;
+        det_matched[di] = true;
+        det_to_track[di] = static_cast<int>(ti);
+        Track& t = tracks_[ti];
+        const Det& d = dets[di];
+        const float cx = d.x + d.w * 0.5f, cy = d.y + d.h * 0.5f;
+        // ORU: on a recovery match after a gap, re-seed velocity from the
+        // observation delta so the KF doesn't keep its stale coasting velocity.
+        if (recovered && !t.stands() && t.time_since_update > 1 && t.has_obs) {
+            const float g = static_cast<float>(t.time_since_update);
+            t.kx.v = (cx - t.lcx) / g;
+            t.ky.v = (cy - t.lcy) / g;
+        }
+        t.kx.update(cx, r_meas_);
+        t.ky.update(cy, r_meas_);
+        t.class_id = d.class_id;
+        t.hits++;
+        t.time_since_update = 0;
+        t.lcx = cx; t.lcy = cy; t.lw = d.w; t.lh = d.h; t.has_obs = true;
+        t.x = t.kx.x - d.w * 0.5f; t.y = t.ky.x - d.h * 0.5f; t.w = d.w; t.h = d.h;
+        if (!d.embedding.empty()) {
+            if (t.embedding.size() != d.embedding.size()) {
+                t.embedding = d.embedding;
+            } else {
+                for (std::size_t k = 0; k < t.embedding.size(); ++k)
+                    t.embedding[k] = (1.f - embed_alpha_) * t.embedding[k] +
+                                     embed_alpha_ * d.embedding[k];
+            }
+            l2_normalize(t.embedding);
+        }
+        rest(t, d);
+    }
+
     std::vector<Track> tracks_;
+    std::vector<Left> left_;
     int next_id_ = 1;            // 0 is reserved for "no track"
     float iou_threshold_ = 0.3f;
     int max_age_ = 30;

@@ -1,6 +1,7 @@
 #include "../tracker_core.hpp"
 
 #include <gtest/gtest.h>
+#include <set>
 #include <vector>
 
 using namespace zm::tracker;
@@ -204,3 +205,141 @@ TEST(TrackerTest, OneToOneAssociation) {
     tr.update(b);
     EXPECT_EQ(tr.track_count(), 2u);  // no spurious extra tracks
 }
+
+// ---- Parked and passing vehicles. 25 batches a second.
+namespace {
+Det box(float x, float y, float w, float h) { return Det{x, y, w, h, 2, .8f, {}}; }
+const Det kParked = box(1000, 100, 400, 200);
+
+// One batch; returns the ids, 0 for a box without one.
+std::vector<int> step(Tracker& t, std::vector<Det> d) { return t.update(d); }
+
+int stand(Tracker& t, int batches) {
+    int id = 0;
+    for (int i = 0; i < batches; ++i) id = step(t, {kParked})[0];
+    return id;
+}
+}  // namespace
+
+// Passing traffic hides a parked car for seconds at a time.
+TEST(ParkedCar, KeepsItsNumberWhileHidden) {
+    Tracker t(0.3f, 30, 3);
+    const int id = stand(t, 250);
+    for (int i = 0; i < 100; ++i) step(t, {});
+    EXPECT_EQ(step(t, {box(1003, 101, 398, 199)})[0], id);
+}
+
+TEST(ParkedCar, IsForgottenAfterAsLongAsItStood) {
+    Tracker t(0.3f, 30, 3);
+    const int id = stand(t, 100);
+    for (int i = 0; i < 110; ++i) step(t, {});
+    stand(t, 5);
+    EXPECT_NE(stand(t, 1), id);
+}
+
+// The passing car hides it, then the parked car shows again.
+TEST(ParkedCar, PassingCarDoesNotTakeItsNumber) {
+    Tracker t(0.3f, 30, 3);
+    const int id = stand(t, 250);
+    std::set<int> passing;
+    for (int i = 0; i <= 60; ++i) {
+        const float x = static_cast<float>(i * 40);
+        std::vector<Det> d{box(x, 120, 420, 210)};
+        const bool hidden = x + 420 > 1050 && x < 1350;
+        if (!hidden) d.push_back(kParked);
+        const auto ids = step(t, d);
+        if (ids[0]) passing.insert(ids[0]);
+        if (!hidden) EXPECT_EQ(ids[1], id) << i;
+    }
+    EXPECT_EQ(passing.size(), 1u);
+    EXPECT_FALSE(passing.count(id));
+}
+
+// The passing car is first seen when it is right in front of it.
+TEST(ParkedCar, GetsItsNumberBackFromAPassingCar) {
+    Tracker t(0.3f, 30, 3);
+    const int id = stand(t, 250);
+    int passing = 0;
+    for (int i = 0; i <= 40; ++i) {
+        const float x = static_cast<float>(1050 + i * 40);
+        std::vector<Det> d{box(x, 120, 420, 210)};
+        if (x > 1400) d.push_back(kParked);
+        const auto ids = step(t, d);
+        if (d.size() == 2) {
+            EXPECT_EQ(ids[1], id) << i;
+            if (i > 20) passing = ids[0];
+        }
+    }
+    EXPECT_NE(passing, 0);
+    EXPECT_NE(passing, id);
+}
+
+TEST(ParkedCar, HalfHiddenIsStillTheSameCar) {
+    Tracker t(0.3f, 30, 3);
+    const int id = stand(t, 250);
+    for (int i = 0; i < 40; ++i) step(t, {});
+    for (int i = 0; i < 10; ++i) EXPECT_EQ(step(t, {box(1260, 105, 140, 190)})[0], id);
+    EXPECT_EQ(step(t, {kParked})[0], id);
+}
+
+TEST(ParkedCar, KeepsItsNumberWhenItDrivesOff) {
+    Tracker t(0.3f, 30, 3);
+    const int id = stand(t, 250);
+    float x = 1000, v = 0;
+    for (int i = 0; i < 80; ++i) {
+        v = std::min(30.f, v + 1);
+        x += v;
+        EXPECT_EQ(step(t, {box(x, 100, 400, 200)})[0], id) << i;
+    }
+    // The next car to park there is another one.
+    for (int i = 0; i < 60; ++i) step(t, {});
+    EXPECT_NE(stand(t, 5), id);
+}
+
+// Few detections a second: someone who stood still walks off in big steps.
+TEST(ParkedCar, SlowDetectionStillFollowsAStart) {
+    Tracker t(0.3f, 30, 3);
+    int id = 0;
+    for (int i = 0; i < 60; ++i) id = step(t, {box(500, 100, 100, 300)})[0];
+    for (int i = 1; i < 10; ++i) EXPECT_EQ(step(t, {box(500 + i * 45.f, 100, 100, 300)})[0], id) << i;
+}
+
+// The detector sometimes draws two boxes on one car.
+TEST(ParkedCar, SecondBoxIsNotAnotherCar) {
+    Tracker t(0.3f, 30, 3);
+    const int id = stand(t, 250);
+    for (int i = 0; i < 60; ++i) EXPECT_EQ(step(t, {kParked, box(1040, 104, 340, 190)})[1], 0) << i;
+    for (int i = 0; i < 10; ++i) EXPECT_EQ(step(t, {kParked})[0], id);
+}
+
+// A person in front of it is not a part of it, even when classes are not kept apart.
+TEST(ParkedCar, PersonInFrontIsNotTheCar) {
+    Tracker t(0.3f, 30, 3, /*class_gated=*/false);
+    const int id = stand(t, 250);
+    int person = 0;
+    for (int i = 0; i < 10; ++i) person = step(t, {Det{1150.f + i, 110, 80, 185, 0, .8f, {}}})[0];
+    EXPECT_NE(person, 0);
+    EXPECT_NE(person, id);
+    EXPECT_EQ(step(t, {kParked})[0], id);
+}
+
+// A faint second box on the car that hides it.
+TEST(ParkedCar, DoesNotJumpOntoAPassingCar) {
+    Tracker t(0.3f, 30, 3, true, 0.f, 0.f, 0.1f, /*det_high_thresh=*/0.5f, 0.2f, 0.2f);
+    const int id = stand(t, 250);
+    for (int i = 0; i <= 60; ++i) {
+        const float x = static_cast<float>(i * 40);
+        std::vector<Det> d{box(x, 90, 500, 240)};
+        const bool hidden = x + 500 > 1100 && x < 1300;
+        d.push_back(hidden ? box(x + 4, 92, 495, 236) : kParked);
+        if (hidden) d[1].confidence = .3f;
+        const auto ids = step(t, d);
+        if (hidden) {
+            EXPECT_NE(ids[0], id) << i;
+            EXPECT_NE(ids[1], id) << i;
+        } else {
+            EXPECT_EQ(ids[1], id) << i;
+        }
+    }
+}
+
