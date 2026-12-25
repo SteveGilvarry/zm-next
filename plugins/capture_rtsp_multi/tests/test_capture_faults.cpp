@@ -34,6 +34,7 @@ public:
             std::lock_guard<std::mutex> lk(self->mtx_);
             const json e = json::parse(j);
             self->events_.push_back(e.value("type", std::string()));
+            if (self->events_.back() == "capture_failed") self->longest_wait_before_loss_ = self->longest_wait_;
             if (e.value("event", std::string()) == "StreamConnected") self->next_is_first_ = true;
         };
         host_.on_frame = [](void* c, const void* buf, size_t size) {
@@ -62,8 +63,9 @@ public:
     std::vector<int64_t> pts() { std::lock_guard<std::mutex> lk(mtx_); return pts_; }
     // The first frame that came out of each connection.
     std::vector<std::vector<uint8_t>> first_frames() { std::lock_guard<std::mutex> lk(mtx_); return first_frames_; }
-    // Between two frames, in seconds.
-    double longest_wait() { std::lock_guard<std::mutex> lk(mtx_); return longest_wait_; }
+    // Between two frames, in seconds, up to when the camera was reported lost. The
+    // reconnect is immediate, so its frames may be here before a test looks.
+    double longest_wait_before_loss() { std::lock_guard<std::mutex> lk(mtx_); return longest_wait_before_loss_; }
     std::string log() { std::lock_guard<std::mutex> lk(mtx_); return log_; }
     bool saw(const std::string& type) {
         std::lock_guard<std::mutex> lk(mtx_);
@@ -82,6 +84,7 @@ private:
     std::vector<std::vector<uint8_t>> first_frames_;
     Clock::time_point last_frame_;
     double longest_wait_ = 0;
+    double longest_wait_before_loss_ = 0;
     std::string log_;
 };
 
@@ -107,7 +110,7 @@ TEST(CaptureFaults, CameraThatGoesSilentIsReconnected) {
     Capture cap({{"url", cam.url()}, {"read_timeout_ms", 1000}});
     EXPECT_TRUE(wait_for(8, [&] { return cap.saw("capture_failed"); }));
     // Nothing FFmpeg still held may come out after the silence as a live picture.
-    EXPECT_LT(cap.longest_wait(), 0.5);
+    EXPECT_LT(cap.longest_wait_before_loss(), 0.5);
     EXPECT_TRUE(wait_for(8, [&] { return cap.saw("capture_resumed"); }));
     EXPECT_TRUE(wait_for(8, [&] { return cap.pts().size() > 80; }));
 }
