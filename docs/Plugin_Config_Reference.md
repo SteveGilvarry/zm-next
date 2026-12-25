@@ -277,6 +277,30 @@ optional with the defaults shown. Common keys:
   `upright_window_sec`, 5.0, so someone already lying down doesn't fire).
   Emits `rule_type:"fall"` with `down_sec`, `drift`, `tilt_deg`, `bbox`;
   `track_id` is the rule's own person id. Re-arms when the person is upright again.
+- **vehicle_speed**: how fast each vehicle passes a fixed camera. Consumes `tracked_detection` and
+  publishes one `vehicle_speed` event per vehicle per pass, after it has left the measuring zone:
+  `kmh`, `margin_kmh`, `direction` ("forward" is towards increasing road x, else "reverse"), `label`,
+  `length_m`, `distance_m`, `frames`, `track_id`, `pts_usec`. The speed is the average over the zone.
+  - `calibration` (required): `frame` `[w, h]`, `points` `[{image:[x,y], road:[x,y]}]` (road in metres,
+    x along the road, at least 4, better 6 or more) and optional `straight_lines` (kerbs or lane lines
+    traced in the picture, to correct a wide lens). Open `tools/speed_calibration.html` in a browser to
+    make it. The easiest way is your own car: open a clip of it driving past once each way, click where
+    its tyres touch the road in about six moments of each pass, and give its wheelbase and the road's
+    width. Or click matching points on a camera still and an aerial photo, or type tape measurements.
+    Redo it if the camera moves or zooms.
+  - `speed_factor` (1): corrects the scale after a drive-past at a known speed (true / reported).
+  - `limit_kmh`: adds `limit_kmh` and `over_limit` to each event; slower vehicles are still reported.
+    `over_limit` is true only when the speed is over by more than `margin_kmh`.
+  - `zone` (the area the points enclose), `classes` (car, truck, bus, motorcycle), `stream_id` (all).
+  - `min_frames` (6), `min_distance_m` (3), `max_margin_pct` (15), `calibration_error_pct` (3, part of
+    every margin). A pass that falls short is dropped, not guessed; the counts are logged at stop.
+    Margins also allow for the detector's box bottom missing the tyres, which matters most for a low camera.
+
+  Any camera angle works as long as the road is flat and a good stretch of it is visible. Needs about
+  12 detections a second or more (at 5 a second most cars are missed), and `class_gated: false` on the
+  tracker, because a car that is briefly labelled a truck would otherwise be split in two. Without a
+  usable calibration it logs an error and passes frames through. Not suitable as legal evidence.
+  Example: `pipelines/vehicle_speed.template.json`.
 - **describe_vlm** — `server_url` (OpenAI-compatible VLM), `model`,
   `prompt`, `interval_sec` (10), `frame_width`/`frame_height`, `stream_filter`,
   `trigger_types` (e.g. `["detection"]`): when set, the VLM describes a frame
@@ -344,6 +368,6 @@ Try it with `./wl_dump /tmp/zm.sock 5 '{"cmd":"snapshot_now","request_id":1}'`.
 Detectors publish events (`detection`, `pose`, `segmentation`, `face`, `lpr`,
 `audio_event`); **tracker** consumes `detection` → emits `tracked_detection`
 (adds `track_id`); **analytics_rules** consumes `tracked_detection` → emits
-`analytics`; **store** (mode=event/both) / **store_snapshot** / **output_mqtt** /
+`analytics`; **vehicle_speed** consumes it too → emits `vehicle_speed`; **store** (mode=event/both) / **store_snapshot** / **output_mqtt** /
 **output_webhook** consume any of these as triggers. All cross-plugin events flow
 through the host event API (`subscribe_evt`/`publish_evt`).

@@ -112,7 +112,7 @@ flowchart TB
 | **Detect** | `detect_onnx` (YOLO + optional OSNet **ReID** embeddings, shared cross-camera batched engine; zero-copy GPU detection is `decode_detect`), `detect_openvocab`, `detect_pose`, `detect_seg` |
 | **Recognize** | `recognize_face` (detector + embedder gallery), `lpr` (plate detect + OCR) |
 | **Audio** | `audio_detect` (windowed audio-event classification; raw-waveform *or* log-mel front-end — YAMNet / PANNs / CED / EfficientAT) |
-| **Track / Analyze / Understand** | `tracker` (**OC-SORT**: Kalman + ByteTrack two-stage, appearance-gated ReID), `analytics_rules` (intrusion / line-cross / loiter / pose-based fall), `alert_policy` (collapse per-frame detections into per-object alerts), `describe_vlm` (scene description via a VLM server), `llm_event_review` (LLM montage review + track-close narrator) |
+| **Track / Analyze / Understand** | `tracker` (**OC-SORT**: Kalman + ByteTrack two-stage, appearance-gated ReID), `analytics_rules` (intrusion / line-cross / loiter / pose-based fall), `vehicle_speed` (speed of each passing vehicle, from a calibrated road), `alert_policy` (collapse per-frame detections into per-object alerts), `describe_vlm` (scene description via a VLM server), `llm_event_review` (LLM montage review + track-close narrator) |
 | **Output** | `output_mqtt`, `output_webhook` (live video goes over the worker socket to zm-api, which serves WebRTC / HLS / MSE) |
 | **Store / Export** | `store` (`mode` = continuous keyframe-aligned rotation / event pre-roll+post-roll / both), `store_snapshot`, `review_export` (motion-synopsis tubes + plate refs for the renderer) |
 | **Utility** | `overlay`, `privacy_mask` (static polygons + dynamic person/face/plate masking), `hello` (reference plugin) |
@@ -233,7 +233,7 @@ core/        the engine library (libzmcore) + WorkerLink + tests
   include/zm/stream_socket_protocol.hpp  the worker-socket wire protocol (the worker contract)
 plugins/     one directory per plugin (builds name.dylib, PREFIX "")
 pipelines/   declarative pipeline graphs (*.template.json are tracked)
-tools/       wl_dump — a ~100-line reference worker-socket consumer
+tools/       wl_dump (a ~100-line reference worker-socket consumer), speed_calibration.html (road calibration for vehicle_speed)
 tests/       integration smoke test
 docs/        architecture & reference docs
 src/         zm-core.cpp — the per-monitor worker entry point
