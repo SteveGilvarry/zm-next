@@ -1,0 +1,97 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "lpr",
+  "description": "Reads the licence plate of every vehicle that passes, from the tracker's boxes and full-size frames, and passes frames through unchanged.",
+  "x-plugin-kind": "lpr",
+  "x-plugin-version": "2.0.0",
+  "x-frames": {"in": "decoded"},
+  "x-privacy": "sink",
+  "x-privacy-when": "log_dir",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["detector_model_path", "ocr_model_path"],
+  "properties": {
+    "detector_model_path": {
+      "type": "string",
+      "description": "ONNX model that finds plates: float RGB [1,3,N,N] in, [n,7] out."
+    },
+    "ocr_model_path": {
+      "type": "string",
+      "description": "ONNX model that reads a plate: uint8 RGB [n,H,W,3] in, an output named plate of [n,10,37] out."
+    },
+    "ep": {
+      "type": "string",
+      "enum": ["cpu", "coreml", "cuda"],
+      "default": "cpu",
+      "description": "Where the models run; falls back to the CPU when the provider is not available."
+    },
+    "find_in": {
+      "type": "string",
+      "enum": ["vehicles", "frame"],
+      "default": "vehicles",
+      "description": "vehicles looks inside each tracked vehicle; frame searches the whole picture, for a camera zoomed in so far that it never sees a whole vehicle."
+    },
+    "line": {
+      "type": "array",
+      "items": { "type": "array", "items": { "type": "number", "minimum": 0, "maximum": 100 }, "minItems": 2, "maxItems": 2 },
+      "maxItems": 2,
+      "default": [],
+      "description": "A line across the road, [[x, y], [x, y]] in percent of the picture. A vehicle is recorded when its middle crosses it, or when its plate is certain. Empty records every vehicle seen."
+    },
+    "formats": {
+      "type": "array",
+      "items": { "type": "string" },
+      "default": [],
+      "description": "Plate layouts to expect, 9 for a digit and A for a letter (9AA9AA), or a named set (au-vic). A plate that fits none is reported as doubtful. Empty allows any."
+    },
+    "watchlist": {
+      "type": "array",
+      "items": { "type": "string" },
+      "default": [],
+      "description": "Plates to mark as watchlisted in plate_read and plate_pass; case, spaces and dashes don't matter."
+    },
+    "conf_threshold": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1,
+      "default": 0.4,
+      "description": "Lowest score for something to count as a plate."
+    },
+    "log_dir": {
+      "type": "string",
+      "default": "",
+      "description": "Folder for a daily log of passes with a picture of the plate and the vehicle; empty keeps no log."
+    },
+    "keep_days": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 30,
+      "description": "Days of log to keep."
+    },
+    "allow_unmasked": {
+      "type": "boolean",
+      "default": false,
+      "description": "Only matters with log_dir in a pipeline that has a privacy_mask: configure rejects this node unless it sits below the mask or this is true."
+    },
+    "frame_width": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 0,
+      "description": "Width of incoming frames; 0 takes it from the decoder."
+    },
+    "frame_height": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 0,
+      "description": "Height of incoming frames; 0 takes it from the decoder."
+    },
+    "stream_filter": {
+      "type": "array",
+      "items": { "type": "integer", "minimum": 0 },
+      "default": [],
+      "description": "Stream ids to read plates on; empty accepts all."
+    }
+  },
+  "x-not-config": ["bbox", "detections", "event", "frame_h", "frame_w", "height", "label", "plate", "pts_usec", "replaces", "replaces_visit", "stream_id",
+                   "text", "time", "track_id", "type", "visit", "width"]
+}

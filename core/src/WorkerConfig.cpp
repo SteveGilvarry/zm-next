@@ -158,7 +158,8 @@ void validate_node(const json& node, const std::string& path, const Catalog& cat
 // Privacy: a pipeline with a mask must not record or show unmasked video by
 // accident. Schemas mark the plugins involved: "x-privacy": "mask" for one that
 // hides parts of the picture, "sink" for one that writes video or stills to
-// disk. An encoder is a plugin whose x-frames is decoded in, compressed out.
+// disk. "x-privacy-when" names the config key that makes it write; without that
+// key set it is no sink. An encoder is a plugin whose x-frames is decoded in, compressed out.
 // ---------------------------------------------------------------------------
 struct PrivacyScan {
     bool hasMask = false;
@@ -179,8 +180,14 @@ void scan_privacy(const json& node, const std::string& path, const Catalog& cata
     const std::string kind = node["kind"].get<std::string>();
     const PluginInfo* info = catalog.find(kind);
     const json* cfg = cfg_of(node);
-    const std::string role = info && info->schema.is_object() ? info->schema.value("x-privacy", std::string())
-                                                              : std::string();
+    const auto keyword = [&](const char* name) {
+        return info && info->schema.is_object() ? info->schema.value(name, std::string()) : std::string();
+    };
+    std::string role = keyword("x-privacy");
+    if (const std::string when = keyword("x-privacy-when"); !when.empty()) {
+        const bool on = cfg && cfg->contains(when) && !(*cfg)[when].is_null() && (*cfg)[when] != "";
+        if (!on) role.clear();
+    }
     if (role == "mask") {
         scan.hasMask = true;
         masked = true;
