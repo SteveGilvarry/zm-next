@@ -583,6 +583,57 @@ TEST_F(LprEngine, GlimpseOfACarIsNotRecorded) {
     EXPECT_EQ(of("plate_pass").size(), 1u);
 }
 
+TEST_F(LprEngine, WithALineOnlyWhatCrossesItIsRecorded) {
+    EngineConfig cfg;
+    cfg.line = std::array<float, 4>{50, 0, 50, 100};   // x = 640
+    make(cfg);
+    const auto unread = [&](int track, float x, float step, int frames) {
+        for (int i = 0; i < frames; ++i, x += step) {
+            tracked({{track, {x, 200, 300, 200}}});
+            frame();
+        }
+    };
+    models.plates.clear();
+    unread(7, 100, 15, 15);    // ends at 460 in the middle
+    empty_frames(80);
+    EXPECT_TRUE(of("plate_pass").empty());
+    unread(8, 100, 15, 40);
+    empty_frames(80);
+    EXPECT_EQ(of("plate_pass").size(), 1u);
+    unread(9, 900, -15, 40);   // either way
+    empty_frames(80);
+    EXPECT_EQ(of("plate_pass").size(), 2u);
+    unread(10, 200, 15, 15);   // behind a pole while it crosses
+    empty_frames(37);
+    unread(11, 700, 15, 15);
+    empty_frames(80);
+    EXPECT_EQ(of("plate_pass").size(), 3u);
+}
+
+// Never lose a plate that was read for certain.
+TEST_F(LprEngine, CertainPlateIsRecordedWithoutCrossingTheLine) {
+    EngineConfig cfg;
+    cfg.line = std::array<float, 4>{50, 0, 50, 100};
+    make(cfg);
+    drive(7, 15);
+    empty_frames(80);
+    ASSERT_EQ(of("plate_pass").size(), 1u);
+    EXPECT_EQ(of("plate_pass")[0]["result"], "confident");
+}
+
+TEST_F(LprEngine, LineHasTwoEnds) {
+    EngineConfig cfg;
+    cfg.line = std::array<float, 4>{50, 60, 50, 100};   // the car passes above it
+    make(cfg);
+    models.plates.clear();
+    for (int i = 0; i < 40; ++i) {
+        tracked({{7, {100.f + 15 * i, 200, 300, 200}}});
+        frame();
+    }
+    empty_frames(80);
+    EXPECT_TRUE(of("plate_pass").empty());
+}
+
 TEST_F(LprEngine, StopClosesOpenVisits) {
     make();
     drive(7, 20);

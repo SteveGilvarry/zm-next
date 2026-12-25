@@ -99,6 +99,11 @@ void configure(Ctx& ctx, const char* text) {
     const auto find_in = cfg.value("find_in", std::string("vehicles"));
     if (find_in != "vehicles" && find_in != "frame") throw std::runtime_error("find_in must be vehicles or frame");
     engine.whole_frame = find_in == "frame";
+    if (const auto line = cfg.value("line", std::vector<std::vector<float>>()); !line.empty()) {
+        if (line.size() != 2 || line[0].size() != 2 || line[1].size() != 2 || line[0] == line[1])
+            throw std::runtime_error("line must be two different points, [[x, y], [x, y]], in percent of the picture");
+        engine.line = {line[0][0], line[0][1], line[1][0], line[1][1]};
+    }
     const auto streams = cfg.value("stream_filter", std::vector<int>());
 
     auto reader = std::make_unique<Reader>();

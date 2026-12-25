@@ -9,6 +9,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -28,6 +29,7 @@ struct EngineConfig {
     std::vector<std::string> patterns;    // from expand_formats; empty allows any
     std::vector<std::string> watchlist;
     float min_score = .4f;                // of the plate finder
+    std::optional<std::array<float, 4>> line{};   // x1 y1 x2 y2, percent of the picture: record what crosses it
     std::chrono::milliseconds box_wait{200};   // longest to wait for a frame's boxes
 };
 
@@ -56,6 +58,9 @@ private:
         float best_plate = 0, best_car = 0;   // how good the pictures kept so far are
         RgbImage plate, car;
         bool overexposed = false;
+        // Where its middle was, in percent of the picture; only kept with a line.
+        std::optional<Point> from, at;
+        bool crossed = false;
     };
     struct PlateTrack { int id; Box box; uint64_t pts; };
     struct ReportedPlate { std::string plate; bool sure; uint64_t visit, first, last; };
@@ -92,6 +97,8 @@ private:
     std::vector<Vehicle> follow_plates(Stream& s, uint64_t pts, std::vector<Plate>& plates);
     void look(Stream& s, int id, uint64_t pts, const FrameView& frame, Pending& out);
     void read(Reading& r, const Plate& plate, const FrameView& frame);
+    void follow(Reading& r, const Box& box, const FrameView& frame) const;
+    bool crosses(const std::optional<Point>& a, const std::optional<Point>& b) const;
     void keep_pictures(Reading& r, Vehicle& v, const Plate* plate, const FrameView& frame);
     static std::optional<ReportedPlate> known(Reported& list, const PlateResult& result, const Visit& v);
     void join(Stream& s, int id, Pending& out);

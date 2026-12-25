@@ -31,6 +31,13 @@
       "default": "vehicles",
       "description": "vehicles looks inside each tracked vehicle; frame searches the whole picture, for a camera zoomed in so far that it never sees a whole vehicle."
     },
+    "line": {
+      "type": "array",
+      "items": { "type": "array", "items": { "type": "number", "minimum": 0, "maximum": 100 }, "minItems": 2, "maxItems": 2 },
+      "maxItems": 2,
+      "default": [],
+      "description": "A line across the road, [[x, y], [x, y]] in percent of the picture. A vehicle is recorded when its middle crosses it, or when its plate is certain. Empty records every vehicle seen."
+    },
     "formats": {
       "type": "array",
       "items": { "type": "string" },

@@ -82,6 +82,8 @@ and uses the same plugin.
 - A car hidden for up to 2.5 seconds by a pole or a tree is one visit: one that begins ahead of where
   another vanished, going the same way, continues it, in the order they went in. So a `plate_pass` for
   a moving car comes 3 seconds after it was last seen. Two different certain plates stay two cars.
+- `line` (optional, added after the live hour): record what crosses a line on the road, and any car
+  whose plate is certain. Joining the pieces of a hidden car can't be made perfect in dense traffic.
 - A car that never moved, showed for under a second and has no readable plate is not recorded.
 - `watchlist` stays, matched against confident and doubtful plates and marked with which.
 - Log: with `log_dir` set, one JSON line per pass in a file per day, plus a picture of

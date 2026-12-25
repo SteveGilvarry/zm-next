@@ -20,4 +20,17 @@ inline float share_inside(const Box& b, const Box& outer) {
     return w > 0 && h > 0 ? w * h / (b.w * b.h) : 0;
 }
 
+struct Point { float x = 0, y = 0; };
+
+// Which side of the line from a to b is p on: above 0, below 0, or 0 on it.
+inline float side(const Point& a, const Point& b, const Point& p) {
+    return (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+}
+
+// Whether going from p to q crosses the line between a and b. Ending on it does
+// not count yet, starting on it does, so a pause on the line counts once.
+inline bool crosses(const Point& p, const Point& q, const Point& a, const Point& b) {
+    return (side(a, b, p) > 0) != (side(a, b, q) > 0) && (side(p, q, a) > 0) != (side(p, q, b) > 0);
+}
+
 }  // namespace zm::lpr

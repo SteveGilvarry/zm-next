@@ -172,6 +172,7 @@ void Engine::look(Stream& s, int id, uint64_t pts, const FrameView& frame, Pendi
         Reading& r = s.readings[v.visit.id];
         if (own[i]) read(r, *own[i], frame);
         keep_pictures(r, v, own[i], frame);
+        follow(r, v.box, frame);
         if (r.result.verdict == Verdict::Confident && r.announced != r.result.text) {
             const std::string before = std::exchange(r.announced, r.result.text);
             if (known(s.announced, r.result, v.visit)) continue;
@@ -316,6 +317,20 @@ void Engine::read(Reading& r, const Plate& plate, const FrameView& frame) {
     r.result = r.vote.result(cfg_.patterns);
 }
 
+// Which way it went, for the line it has to cross to be recorded.
+void Engine::follow(Reading& r, const Box& box, const FrameView& frame) const {
+    if (!cfg_.line) return;
+    const Point now{100 * centre_x(box) / frame.w, 100 * centre_y(box) / frame.h};
+    r.crossed = r.crossed || crosses(r.at, now);
+    if (!r.from) r.from = now;
+    r.at = now;
+}
+
+bool Engine::crosses(const std::optional<Point>& a, const std::optional<Point>& b) const {
+    const auto& l = cfg_.line;
+    return l && a && b && zm::lpr::crosses(*a, *b, {(*l)[0], (*l)[1]}, {(*l)[2], (*l)[3]});
+}
+
 // The best view of the plate, or the biggest view of a vehicle with none found.
 void Engine::keep_pictures(Reading& r, Vehicle& v, const Plate* plate, const FrameView& frame) {
     if (plate) {
@@ -375,9 +390,14 @@ void Engine::join(Stream& s, int id, Pending& out) {
             finish(s, id, part, out);
             continue;
         }
+        const bool crossed = have.crossed || more.crossed || crosses(have.at, more.from);   // or while hidden
+        const auto from = have.from ? have.from : more.from, at = more.at ? more.at : have.at;
         const auto worth = [](const Reading& r) { return std::make_tuple(r.result.verdict, r.vote.views(), r.best_plate, r.best_car); };
         if (worth(more) > worth(have)) std::swap(have, more);
         if (have.announced.empty()) have.announced = more.announced;
+        have.crossed = crossed;
+        have.from = from;
+        have.at = at;
         s.readings.erase(rest);
     }
 }
@@ -393,6 +413,7 @@ void Engine::finish(Stream& s, int id, const Visit& v, Pending& out) {
     const bool glimpse = v.boxes < kFewestBoxes || (!v.moved && v.last_pts < v.first_pts + kSecond);
     if (glimpse && r.result.verdict == Verdict::Unreadable) return;
     if (v.at_parked_spot && !v.moved && !sure) return;   // reported when it first parked
+    if (cfg_.line && !r.crossed && !sure) return;
     const bool drove_off = v.at_parked_spot && v.moved;
     std::optional<ReportedPlate> before;
     if (!r.result.text.empty()) before = known(s.reported, r.result, v);

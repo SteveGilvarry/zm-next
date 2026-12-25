@@ -249,7 +249,7 @@ optional with the defaults shown. Common keys:
   `gallery` (`[{name, embedding[]}]`), `match_threshold` (0.5), `conf_threshold`,
   `embed_size` (112), `embed_mean` (127.5), `embed_scale` (128), dims, `ep`.
 - **lpr**: reads licence plates. `detector_model_path` and `ocr_model_path` are required;
-  `ep` ("cpu"), `find_in` ("vehicles" | "frame"), `formats` ([]), `watchlist` ([]),
+  `ep` ("cpu"), `find_in` ("vehicles" | "frame"), `formats` ([]), `line` ([]), `watchlist` ([]),
   `conf_threshold` (0.4), `log_dir` (""), `keep_days` (30), `allow_unmasked` (false), dims
   (0 = from the decoder), `stream_filter`.
 
@@ -266,6 +266,10 @@ optional with the defaults shown. Common keys:
     set `"au-vic"` (`9AA9AA` and `AAA999`, cars and trucks; add your own for trailers and
     motorcycles). It settles lookalikes such as 0 and O. A plate that fits none, such as a custom
     one, is reported as doubtful.
+  - `line`, `[[x, y], [x, y]]` in percent of the picture, is a line across the road. With it a vehicle
+    is recorded when its middle crosses the line, or when its plate is certain. Use it on a busy
+    road, where trees, poles and other cars hide a vehicle and it may otherwise be recorded in
+    pieces. Put it where vehicles are in full view and no one parks.
   - Events: `plate_read` as soon as a vehicle's plate is certain; `plate_pass` once when the vehicle
     has gone (3 seconds after a moving one was last seen, in case a pole or tree hides it); and `lpr` for each frame with every plate in it, read or not, for `privacy_mask` and
     `overlay`. A parked car is reported once, and again when it drives off.

@@ -162,6 +162,15 @@ TEST(LprPluginTest, BadConfigTypeIsReported) {
     EXPECT_EQ(h.errors().size(), 1u);
 }
 
+TEST(LprPluginTest, BadLineIsReported) {
+    Host h;
+    Plugin p(h, with_models({{"line", {{50, 0}}}}));
+    p.frame(1, std::vector<uint8_t>(W * H * 3, 7));
+    EXPECT_EQ(h.frames, p.sent);
+    ASSERT_EQ(h.errors().size(), 1u);
+    EXPECT_NE(h.errors()[0].find("line"), std::string::npos);
+}
+
 TEST(LprPluginTest, BadStreamFilterIsReported) {
     Host h;
     Plugin p(h, with_models({{"stream_filter", "0"}, {"frame_width", W}, {"frame_height", H}}));
