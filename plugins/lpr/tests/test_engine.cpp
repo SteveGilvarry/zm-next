@@ -185,7 +185,7 @@ TEST_F(LprEngine, NoPlateFoundStillLogged) {
 
 TEST_F(LprEngine, PlateGoesToOneOfTwoCars) {
     make();
-    for (int i = 0; i < 10; ++i) {
+    for (int i = 0; i < 30; ++i) {
         const float x = 100.f + 15 * i;
         models.plates = {{x + 250, 320, 50, 20}};   // seen in both crops, middle of car 8
         tracked({{7, {x, 200, 300, 200}}, {8, {x + 130, 210, 300, 200}}});
@@ -567,6 +567,20 @@ TEST_F(LprEngine, BoxSeenTwiceIsNotRecorded) {
     }
     empty_frames(80);
     EXPECT_TRUE(of("plate_pass").empty());
+}
+
+// A car far away shows for a moment between the leaves of a tree.
+TEST_F(LprEngine, GlimpseOfACarIsNotRecorded) {
+    make();
+    for (int i = 0; i < 12; ++i) {
+        tracked({{7, {100.f + i, 200, 60, 50}}});
+        frame();
+    }
+    empty_frames(80);
+    EXPECT_TRUE(of("plate_pass").empty());
+    drive(8, 12, 600, 0);   // unless its plate can be read
+    empty_frames(80);
+    EXPECT_EQ(of("plate_pass").size(), 1u);
 }
 
 TEST_F(LprEngine, StopClosesOpenVisits) {

@@ -389,7 +389,9 @@ void Engine::finish(Stream& s, int id, const Visit& v, Pending& out) {
         s.readings.erase(it);
     }
     const bool sure = r.result.verdict == Verdict::Confident;
-    if (v.boxes < kFewestBoxes && r.result.verdict == Verdict::Unreadable) return;   // a slip of the detector
+    // A slip of the detector, or a glimpse of a car far away, is not a car passing.
+    const bool glimpse = v.boxes < kFewestBoxes || (!v.moved && v.last_pts < v.first_pts + kSecond);
+    if (glimpse && r.result.verdict == Verdict::Unreadable) return;
     if (v.at_parked_spot && !v.moved && !sure) return;   // reported when it first parked
     const bool drove_off = v.at_parked_spot && v.moved;
     std::optional<ReportedPlate> before;
