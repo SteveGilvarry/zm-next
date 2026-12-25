@@ -15,6 +15,7 @@
 //         decode_path("plugins/decode_ffmpeg/decode_ffmpeg.so"), codec(optional).
 
 #include "zm_plugin.h"
+#include "detect_run.hpp"
 #include "hw_backend.hpp"
 #include "zone_filter.hpp"
 #include "gate_tuner.hpp"
@@ -67,6 +68,7 @@ struct Ctx {
     // tuner's scale: the configured value, or the backend default once the
     // frame size is known.
     zm::gate::Tuner tuner;
+    zm::hw::FaultPolicy faults;
     int cfgCells = 0, cfgDownsample = 0, baseCells = 0;
     bool multiRegion = false;
     FILE* gateDump = nullptr;   // ZM_GATE_DUMP: per-frame gate histogram and detections, for tuning work
@@ -163,10 +165,31 @@ void applyGateScale(Ctx* c, double scale) {
     ZM_LOG_INFO("decode_detect: gate self-tune: min_cells %d (x%.2f)", p.min_cells, scale);
 }
 
+void publishDegraded(Ctx* c, bool degraded, const std::string& reason) {
+    if (!c->host || !c->host->publish_evt) return;
+    const json ev = {{"type", "worker_degraded"}, {"component", "decode_detect"}, {"effect", "detections_dropped"},
+                     {"degraded", degraded}, {"reason", reason}};
+    c->host->publish_evt(c->hostCtx, ev.dump(-1, ' ', false, json::error_handler_t::replace).c_str());
+}
+
+// Detection failed on a frame. The recording goes on either way.
+void onFault(Ctx* c, const std::string& why) {
+    const auto action = c->faults.failed();
+    if (action == zm::hw::FaultPolicy::Action::None) return;
+    ZM_LOG_ERROR("decode_detect: detection keeps failing: %s", why.c_str());
+    if (action == zm::hw::FaultPolicy::Action::Report) {
+        publishDegraded(c, true, why);
+        return;
+    }
+    // It worked before, so the GPU is lost to this process. Exit code 70 has
+    // zm-api start a fresh one.
+    std::fprintf(stderr, "[decode_detect] the GPU stopped working (%s); exiting for a restart\n", why.c_str());
+    std::_Exit(70);
+}
+
 // Called by the internal decoder for each decoded surface — SYNCHRONOUS, same
 // thread as on_frame(), so the GPU surface is valid for the whole detect.
-void on_decoded(void* vc, const void* buf, size_t size) {
-    Ctx* c = static_cast<Ctx*>(vc);
+void detectFrame(Ctx* c, const void* buf, size_t size) {
     const auto* hdr = static_cast<const zm_frame_hdr_t*>(buf);
     // Accept any zero-copy GPU surface descriptor (CUDA or VideoToolbox); the
     // backend's acquire() interprets it for its platform.
@@ -174,8 +197,9 @@ void on_decoded(void* vc, const void* buf, size_t size) {
         size < sizeof(zm_frame_hdr_t) + sizeof(zm_gpu_frame_t)) return;
     const auto* g = reinterpret_cast<const zm_gpu_frame_t*>(static_cast<const uint8_t*>(buf) + sizeof(zm_frame_hdr_t));
     auto& be = *c->be;
-    zm::hw::Surface s = be.acquire(g->av_frame);
-    if (!s.owner) return;
+    zm::hw::HeldSurface held(be, g->av_frame);
+    if (!held) return;
+    const zm::hw::Surface& s = held.get();
     const int sw = s.width, sh = s.height;  // the surface is released before publish
     std::vector<zm::hw::Detection> dets;
     c->framesIn++;
@@ -200,25 +224,23 @@ void on_decoded(void* vc, const void* buf, size_t size) {
         if (c->motionEvents && !regions.empty()) publishMotion(c, hdr, regions, sw, sh);
         fired = !regions.empty();
         for (const auto& r : regions) {
-            auto t = be.preprocess(s, r);
-            auto d = be.infer(t, c->conf, c->classes);
+            auto d = zm::hw::detect(be, s, r, c->conf, c->classes);
             c->infers++;
             dets.insert(dets.end(), d.begin(), d.end());
         }
         if (!fired && c->tuner.probe_due(now)) {
             // The gate is quiet: look at the whole frame for what it may have missed.
-            auto t = be.preprocess(s);
-            dets = be.infer(t, c->conf, c->classes);
+            dets = zm::hw::detect(be, s, {}, c->conf, c->classes);
             c->infers++;
             probed = true;
         }
     } else {
         if (c->gateDump) be.motion(s);   // statistics only; every frame is still inferred
-        auto t = be.preprocess(s);
-        dets = be.infer(t, c->conf, c->classes);
+        dets = zm::hw::detect(be, s, {}, c->conf, c->classes);
         c->infers++;
     }
-    be.release(s);
+    held.release();
+    if ((fired || probed || !c->roiMotion) && c->faults.worked()) publishDegraded(c, false, "detection works again");
     if (c->gateDump) dumpGate(c, hdr, dets);
     if (zoned) {
         // A region or a full frame can hold objects outside the zones.
@@ -238,6 +260,15 @@ void on_decoded(void* vc, const void* buf, size_t size) {
     c->dets += dets.size();
     if (c->framesIn % kStatsEvery == 0) logStats(c, "periodic");
     publish(c, hdr, dets, sw, sh);
+}
+
+void on_decoded(void* vc, const void* buf, size_t size) {
+    Ctx* c = static_cast<Ctx*>(vc);
+    try {
+        detectFrame(c, buf, size);
+    } catch (const std::exception& e) {
+        onFault(c, e.what());
+    }
 }
 
 // Host-API forwarders for the internal decode instance (host_ctx = Ctx*): pass
@@ -315,7 +346,7 @@ int start(zm_plugin_t* plugin, zm_host_api_t* host, void* host_ctx, const char* 
     }
     std::string chosen;
     for (const auto& k : order) { c->be = zm::hw::make_backend(k); if (c->be) { chosen = k; break; } }
-    if (!c->be) { ZM_LOG_ERROR("decode_detect: no backend for hw='%s' (pass-through)", hw.c_str()); plugin->instance = c; return 0; }
+    if (!c->be) { ZM_LOG_ERROR("decode_detect: no backend for hw='%s' (pass-through)", hw.c_str()); publishDegraded(c, true, "no GPU backend for hw=" + hw); plugin->instance = c; return 0; }
     if (!inferEndpoint.empty()) {
         if (c->be->set_option("infer_endpoint", inferEndpoint)) {
             c->be->set_event_sink([c](const std::string& ev) {
@@ -327,7 +358,10 @@ int start(zm_plugin_t* plugin, zm_host_api_t* host, void* host_ctx, const char* 
             ZM_LOG_WARN("decode_detect: the %s backend has no remote inference; using a local session", chosen.c_str());
         }
     }
-    if (!c->be->load_model(c->model, c->net)) ZM_LOG_ERROR("decode_detect: load_model('%s') failed", c->model.c_str());
+    if (!c->be->load_model(c->model, c->net)) {
+        ZM_LOG_ERROR("decode_detect: load_model('%s') failed", c->model.c_str());
+        publishDegraded(c, true, "the model did not load: " + c->model);
+    }
     c->be->set_motion_params(mp);
     if (const char* dump = std::getenv("ZM_GATE_DUMP"); dump && *dump) {
         c->gateDump = std::fopen(dump, "w");
@@ -356,7 +390,10 @@ int start(zm_plugin_t* plugin, zm_host_api_t* host, void* host_ctx, const char* 
     dcfg["gpu_output"] = true;
     if (!codec.empty()) dcfg["codec"] = codec;
     if (c->dec.start(&c->dec, &c->decHost, c, dcfg.dump().c_str()) == 0) c->decStarted = true;
-    else ZM_LOG_ERROR("decode_detect: internal decode start failed");
+    else {
+        ZM_LOG_ERROR("decode_detect: internal decode start failed");
+        publishDegraded(c, true, "the decoder did not start");
+    }
 
     ZM_LOG_INFO("decode_detect: fused decode+detect via %s backend (hwaccel=%s, roi_motion=%d, "
                 "motion{ds=%d thr=%d min_cells=%d luma_jump=%d max_regions=%d}; 0 = backend default; "

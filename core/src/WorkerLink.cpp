@@ -12,7 +12,6 @@
 #include "zm/win_identity.hpp"
 #else
 #include <sys/types.h>
-#include <fcntl.h>
 #endif
 #include <csignal>
 #include <cstring>
@@ -111,6 +110,21 @@ bool is_status_code(uint16_t code) {
     return code != 0 && code != ss::kEventSnapshot && (code & 0xFF00) != 0x0300;
 }
 
+// Reads of a message a client sent. Any peer the socket admits can send any type
+// here; a wrong one counts as absent.
+bool flag_or(const json& j, const char* key, bool fallback) {
+    auto it = j.find(key);
+    return it != j.end() && it->is_boolean() ? it->get<bool>() : fallback;
+}
+std::string string_or(const json& j, const char* key, std::string fallback) {
+    auto it = j.find(key);
+    return it != j.end() && it->is_string() ? it->get<std::string>() : std::move(fallback);
+}
+uint64_t uint_or(const json& j, const char* key, uint64_t fallback) {
+    auto it = j.find(key);
+    return it != j.end() && it->is_number_unsigned() ? it->get<uint64_t>() : fallback;
+}
+
 #if !defined(_WIN32)
 // The connecting process's uid from kernel credentials; false if unavailable.
 bool peer_uid(int fd, uint32_t& uid) {
@@ -196,6 +210,9 @@ bool WorkerLink::start() {
         return false;
     }
 
+    if (!zm_wake_open(wake_fds_))
+        std::cerr << "[WorkerLink] no wake-up channel; large frames may lag" << std::endl;
+    wake_pending_.store(false);
     last_stats_ = std::chrono::steady_clock::now();
     running_.store(true);
     thread_ = std::thread(&WorkerLink::runLoop, this);
@@ -214,25 +231,9 @@ void WorkerLink::stop() {
         return;
     }
 
-    // Best-effort BYE to every connected consumer before tearing down. We're
-    // closing everything next, so write directly and ignore errors (no reaping).
-    {
-        MessagePtr bye = makeControl(static_cast<uint8_t>(ss::MessageType::Bye),
-                                     static_cast<uint8_t>(ss::StreamId::Video),
-                                     /*flags=*/0, /*sequence=*/0, /*pts_us=*/0,
-                                     /*body=*/{});
-        std::lock_guard<std::mutex> lock(mutex_);
-        for (auto& [fd, c] : clients_) {
-            (void)c;
-            // Best effort by design. The if() is needed: glibc marks write()
-            // warn_unused_result and GCC ignores a (void) cast, which broke the
-            // -Werror Release build on Linux.
-            if (zm_writefd(fd, bye->prefix.data(), bye->prefix.size()) < 0) { /* closing anyway */ }
-        }
-    }
-
     if (thread_.joinable())
         thread_.join();
+    sayBye();
 
     {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -240,12 +241,42 @@ void WorkerLink::stop() {
             zm_closefd(fd);
         clients_.clear();
         countMediaClients();
+        zm_wake_close(wake_fds_);
     }
     if (listen_fd_ >= 0) {
         zm_closefd(listen_fd_);
         listen_fd_ = -1;
     }
     zm_unlink(socket_path_.c_str());
+}
+
+// The last events (a recording being closed) may still be queued. Give each
+// client a moment to take them; one that isn't reading is not waited for longer.
+void WorkerLink::sayBye() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    MessagePtr bye = makeControl(static_cast<uint8_t>(ss::MessageType::Bye),
+                                 static_cast<uint8_t>(ss::StreamId::Video),
+                                 /*flags=*/0, /*sequence=*/0, /*pts_us=*/0, /*body=*/{});
+    for (auto& [fd, c] : clients_) {
+        const auto first = c.queue.begin() + (c.front_offset > 0 ? 1 : 0);
+        c.queue.erase(std::remove_if(first, c.queue.end(), [](const MessagePtr& m) { return !m->control; }),
+                      c.queue.end());
+        c.queue.push_back(bye);
+    }
+    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+    while (std::chrono::steady_clock::now() < until) {
+        std::vector<pollfd> waiting;
+        for (auto& [fd, c] : clients_) {
+            if (!c.dead) onClientWritable(c);
+            if (c.dead || c.queue.empty()) continue;
+            pollfd p{};
+            p.fd = static_cast<decltype(p.fd)>(fd);
+            p.events = POLLOUT;
+            waiting.push_back(p);
+        }
+        if (waiting.empty()) return;
+        zm_poll(waiting.data(), static_cast<unsigned long>(waiting.size()), 50);
+    }
 }
 
 WorkerLink::MessagePtr WorkerLink::makeControl(uint8_t type, uint8_t stream, uint8_t flags,
@@ -293,29 +324,35 @@ WorkerLink::MessagePtr WorkerLink::makeMedia(uint8_t type, uint8_t stream, uint8
 
 void WorkerLink::enqueue(const MessagePtr& msg, bool video, bool audio, bool events) {
     // Caller holds mutex_.
+    bool unfinished = false;
     for (auto& [fd, c] : clients_) {
         if (c.dead) continue;
         bool wanted = (video && c.want_video) || (audio && c.want_audio) ||
                       (events && c.want_events) || msg->control;
         if (!wanted) continue;
 
-        // Bounded queue: drop oldest non-control messages on overflow.
-        while ((c.queue.size() >= cfg_.queue_max_msgs ||
-                c.queued_bytes + msg->wire_size() > cfg_.queue_max_bytes) &&
-               !c.queue.empty()) {
-            // Never drop a control message, and never drop the partially-written
-            // front message.
-            auto& front = c.queue.front();
-            if (front->control || c.front_offset > 0) break;
-            c.queued_bytes -= front->wire_size();
-            c.queue.pop_front();
+        // Bounded queue: drop the oldest media on overflow. Never a control message,
+        // and never the front message once part of it is on the wire.
+        auto full = [&] {
+            return c.queue.size() >= cfg_.queue_max_msgs ||
+                   c.queued_bytes + msg->wire_size() > cfg_.queue_max_bytes;
+        };
+        for (size_t i = c.front_offset > 0 ? 1 : 0; full() && i < c.queue.size();) {
+            if (c.queue[i]->control) { ++i; continue; }
+            c.queued_bytes -= c.queue[i]->wire_size();
+            c.queue.erase(c.queue.begin() + static_cast<std::ptrdiff_t>(i));
             ++c.dropped;
         }
+        // Nothing left to drop: a control message still goes in, media doesn't.
+        if (full() && !msg->control && !c.queue.empty()) { ++c.dropped; continue; }
         c.queue.push_back(msg);
         c.queued_bytes += msg->wire_size();
         onClientWritable(c);
+        unfinished |= !c.queue.empty();
     }
     reapDead();
+    // runLoop may be asleep without watching for room in this client's socket.
+    if (unfinished && !wake_pending_.exchange(true) && zm_wake_write(wake_fds_[1]) < 0) { /* it wakes by itself */ }
 }
 
 void WorkerLink::runLoop() {
@@ -332,6 +369,7 @@ void WorkerLink::runLoop() {
             return p;
         };
         pfds.push_back(make_pollfd(listen_fd_, POLLIN));
+        pfds.push_back(make_pollfd(wake_fds_[0], POLLIN));
         {
             std::lock_guard<std::mutex> lock(mutex_);
             for (auto& [fd, c] : clients_) {
@@ -347,6 +385,11 @@ void WorkerLink::runLoop() {
             break;
         }
 
+        if (rc > 0 && (pfds[1].revents & POLLIN)) {
+            char drain[64];
+            while (zm_wake_read(wake_fds_[0], drain, sizeof(drain)) > 0) {}
+            wake_pending_.store(false);   // after the drain, or a byte could be lost with it still set
+        }
         if (rc > 0 && (pfds[0].revents & POLLIN))
             acceptClient();
 
@@ -354,7 +397,7 @@ void WorkerLink::runLoop() {
         {
         std::lock_guard<std::mutex> lock(mutex_);
         if (rc > 0) {
-            for (size_t i = 1; i < pfds.size(); ++i) {
+            for (size_t i = 2; i < pfds.size(); ++i) {
                 int fd = static_cast<int>(pfds[i].fd);
                 auto it = clients_.find(fd);
                 if (it == clients_.end()) continue;
@@ -369,6 +412,14 @@ void WorkerLink::runLoop() {
         // Runs every iteration (including poll timeouts) so an idle consumer still
         // gets stats.
         auto now = std::chrono::steady_clock::now();
+        for (auto& [fd, c] : clients_) {
+            if (c.queue.empty()) {
+                c.last_progress = now;
+            } else if (now - c.last_progress > cfg_.stall_timeout) {
+                std::cerr << "[WorkerLink] disconnecting a client that stopped reading" << std::endl;
+                c.dead = true;
+            }
+        }
         if (now - last_stats_ >= cfg_.stats_interval) {
             last_stats_ = now;
             for (auto& [fd, c] : clients_) {
@@ -388,7 +439,13 @@ void WorkerLink::runLoop() {
         }
 
         // Command / talkback handlers run without mutex_ held (see deferred_).
-        for (auto& fn : deferred) fn();
+        for (auto& fn : deferred) {
+            try {
+                fn();
+            } catch (const std::exception& e) {
+                std::cerr << "[WorkerLink] client message failed: " << e.what() << std::endl;
+            }
+        }
     }
 }
 
@@ -397,12 +454,15 @@ void WorkerLink::acceptClient() {
     if (cfd < 0) return;
 
     std::lock_guard<std::mutex> lock(mutex_);
-    if (clients_.size() >= cfg_.max_clients) {
+    // Non-blocking: media is written on the capture thread, so a client that
+    // stops reading must cost it nothing.
+    if (clients_.size() >= cfg_.max_clients || !zm_set_nonblocking(cfd)) {
         zm_closefd(cfd);
         return;
     }
     Client c;
     c.fd = cfd;
+    c.last_progress = std::chrono::steady_clock::now();
     // Control is decided once, from kernel credentials, when the peer connects.
     // A peer whose uid (SID on Windows) can't be read is an observer.
 #if defined(_WIN32)
@@ -462,6 +522,10 @@ void WorkerLink::acceptClient() {
 void WorkerLink::onClientReadable(Client& c) {
     char buf[4096];
     ssize_t n = zm_readfd(c.fd, buf, sizeof(buf));
+    if (n < 0) {
+        const int err = zm_last_error();
+        if (err == ZM_EAGAIN || err == ZM_EWOULDBLOCK || err == ZM_EINTR) return;
+    }
     if (n <= 0) { c.dead = true; return; }
     c.inbuf.append(buf, static_cast<size_t>(n));
 
@@ -480,9 +544,9 @@ void WorkerLink::onClientReadable(Client& c) {
             case ss::MessageType::Subscribe: {
                 json j = json::parse(body, body + payload_len, nullptr, false);
                 if (j.is_object()) {
-                    c.want_video = j.value("video", true);
-                    c.want_audio = j.value("audio", true);
-                    c.want_events = j.value("events", true);
+                    c.want_video = flag_or(j, "video", true);
+                    c.want_audio = flag_or(j, "audio", true);
+                    c.want_events = flag_or(j, "events", true);
                     countMediaClients();
                     // Replay the cached Hello(s) for the just-subscribed streams.
                     auto push = [&c](const MessagePtr& m) {
@@ -505,8 +569,8 @@ void WorkerLink::onClientReadable(Client& c) {
                     // Accept either {"cmd":...} (zm-api plugin-targeted commands) or
                     // {"name":...,"args":...} (core control). Pass the FULL payload
                     // JSON to the handler so plugin commands keep every field.
-                    name = j.value("cmd", j.value("name", std::string{}));
-                    request_id = j.value("request_id", 0ull);
+                    name = string_or(j, "cmd", string_or(j, "name", {}));
+                    request_id = uint_or(j, "request_id", 0);
                 }
                 // Run the handler after runLoop drops mutex_ (see deferred_), then
                 // queue the Response for this client if it is still connected.
@@ -517,12 +581,17 @@ void WorkerLink::onClientReadable(Client& c) {
                     if (!control) {
                         r = {false, "forbidden", ""};
                     } else if (valid) {
-                        if (handler_) r = handler_(name, raw);
-                        else r = {false, "no command handler", ""};
+                        try {
+                            if (handler_) r = handler_(name, raw);
+                            else r = {false, "no command handler", ""};
+                        } catch (const std::exception& e) {
+                            r = {false, std::string("bad command: ") + e.what(), ""};
+                        }
                     }
                     json resp = {{"request_id", request_id}, {"ok", r.ok},
                                  {"message", r.message}, {"data", r.data_json}};
-                    std::string rs = resp.dump();
+                    // Replace, not throw on, text that isn't UTF-8.
+                    std::string rs = resp.dump(-1, ' ', false, json::error_handler_t::replace);
                     MessagePtr out = makeControl(static_cast<uint8_t>(ss::MessageType::Response),
                                                  static_cast<uint8_t>(ss::StreamId::Monitor),
                                                  /*flags=*/0, /*sequence=*/0, /*pts_us=*/0,
@@ -592,6 +661,7 @@ void WorkerLink::onClientWritable(Client& c) {
             return;
         }
         c.front_offset += static_cast<size_t>(w);
+        c.last_progress = std::chrono::steady_clock::now();
         if (c.front_offset >= total) {
             c.front_offset = 0;
             c.queued_bytes -= msg->wire_size();

@@ -68,3 +68,17 @@ endif()
 set_target_properties(test_store_streams PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 add_dependencies(test_store_streams store)
 add_test(NAME StoreStreamsTest COMMAND $<TARGET_FILE:test_store_streams>)
+
+# Faults: reconnects, B-frames, a full disk, a changed picture size.
+add_executable(test_store_faults tests/test_store_faults.cpp)
+target_compile_definitions(test_store_faults PRIVATE TEST_CMAKE_BINARY_DIR="${CMAKE_BINARY_DIR}")
+target_include_directories(test_store_faults PRIVATE ${CMAKE_SOURCE_DIR}/core/include ${ZM_FFMPEG_INCLUDES})
+target_link_directories(test_store_faults PRIVATE ${ZM_FFMPEG_LIBDIRS})
+target_link_libraries(test_store_faults PRIVATE ${ZM_FFMPEG_LIBS} zmcore nlohmann_json::nlohmann_json
+                      GTest::gtest_main Threads::Threads)
+if(NOT WIN32)
+    target_link_libraries(test_store_faults PRIVATE ${CMAKE_DL_LIBS})
+endif()
+set_target_properties(test_store_faults PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+add_dependencies(test_store_faults store)
+add_test(NAME StoreFaultsTest COMMAND $<TARGET_FILE:test_store_faults>)

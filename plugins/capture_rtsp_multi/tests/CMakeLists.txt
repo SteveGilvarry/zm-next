@@ -46,3 +46,26 @@ set_property(TARGET test_reconnect_policy PROPERTY CXX_STANDARD 17)
 target_include_directories(test_reconnect_policy PRIVATE ${CMAKE_SOURCE_DIR}/plugins/capture_rtsp_multi)
 target_link_libraries(test_reconnect_policy GTest::gtest_main)
 add_test(NAME CaptureReconnectPolicyTest COMMAND test_reconnect_policy)
+
+# Timestamps across reconnects and camera clock changes (pure header).
+add_executable(test_pts_timeline test_pts_timeline.cpp)
+set_property(TARGET test_pts_timeline PROPERTY CXX_STANDARD 17)
+target_include_directories(test_pts_timeline PRIVATE ${CMAKE_SOURCE_DIR}/plugins/capture_rtsp_multi)
+target_link_libraries(test_pts_timeline GTest::gtest_main)
+add_test(NAME CapturePtsTimelineTest COMMAND test_pts_timeline)
+
+# The plugin against a fake RTSP camera that goes silent, drops or never answers.
+if(NOT WIN32)
+    add_executable(test_capture_faults test_capture_faults.cpp)
+    set_property(TARGET test_capture_faults PROPERTY CXX_STANDARD 17)
+    target_compile_definitions(test_capture_faults PRIVATE TEST_CMAKE_BINARY_DIR="${CMAKE_BINARY_DIR}")
+    target_include_directories(test_capture_faults PRIVATE
+        ${CMAKE_SOURCE_DIR}/core/include
+        ${ZM_FFMPEG_INCLUDES}
+    )
+    target_link_directories(test_capture_faults PRIVATE ${ZM_FFMPEG_LIBDIRS})
+    target_link_libraries(test_capture_faults GTest::gtest_main ${ZM_FFMPEG_LIBS}
+        nlohmann_json::nlohmann_json Threads::Threads ${CMAKE_DL_LIBS})
+    add_dependencies(test_capture_faults capture_rtsp_multi)
+    add_test(NAME CaptureFaultsTest COMMAND test_capture_faults)
+endif()

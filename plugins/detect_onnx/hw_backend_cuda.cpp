@@ -132,6 +132,7 @@ public:
             s.plane_ptr[0], s.linesize[0], s.plane_ptr[1], s.linesize[1],
             s.width, s.height, net_, t.lb, crop.x, crop.y, crop.w, crop.h);
         t.ptr = const_cast<float*>(d);
+        if (crop.w > 0 && crop.h > 0) { t.org_x = crop.x & ~1; t.org_y = crop.y & ~1; }  // as the call rounds it
         return t;
     }
 

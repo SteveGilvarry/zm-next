@@ -238,8 +238,11 @@ struct Worker {
         link->publishEventJson(ev.dump());
     }
 
+    bool loaded = false;   // the last start() found and loaded every plugin
+
     // Load and start `pipeline`. On failure `error` says why.
     bool start(std::string& error) {
+        loaded = false;
         PipelineLoader loader("configure");
         if (!loader.loadText(pipeline.dump())) {
             error = "pipeline has no loadable plugins";
@@ -252,9 +255,22 @@ struct Worker {
             error = "a plugin library failed to load (see the worker log)";
             return false;
         }
+        loaded = true;
         configureAlarm();
-        pm->startAll();
+        if (!pm->startAll(&error)) {
+            stop();
+            return false;
+        }
         return true;
+    }
+
+    // "running", and which stages it runs without.
+    void setRunning(const std::string& reason) {
+        setState("running", reason);
+        if (!link) return;
+        for (const auto& name : pm->failedPlugins())
+            link->publishEventJson(json({{"type", "worker_degraded"}, {"component", name}, {"effect", "stage_skipped"},
+                                         {"degraded", true}, {"reason", "the plugin did not start"}}).dump());
     }
 
     void stop() {
@@ -313,7 +329,7 @@ struct Worker {
             r.data_json = json({{"error", error}}).dump();
             return r;
         }
-        setState("running", "configured");
+        setRunning("configured");
         r.ok = true;
         r.message = "configured";
         r.data_json = json({{"pipeline_hash", pipelineHash()}}).dump();
@@ -545,13 +561,19 @@ int run(int argc, char** argv) {
         std::lock_guard<std::mutex> lock(w.mu);
         if (w.pipelinePtr()) {
             std::string error;
-            if (!w.start(error)) {
-                std::cerr << "Failed to load plugins for pipeline: " << error << std::endl;
-                if (link) link->stop();
-                return kExitUsage;
+            if (w.start(error)) {
+                w.setRunning("command_line");
+                std::cout << "[zm-core] Pipeline running. Press Ctrl+C to exit." << std::endl;
+            } else {
+                std::cerr << "Failed to start the pipeline: " << error << std::endl;
+                if (!link || !w.loaded) {
+                    if (link) link->stop();
+                    return kExitUsage;
+                }
+                // Loaded, but the camera input or a recorder didn't start. Stay up
+                // to say so, and to be configured again.
+                w.setState("failed", error);
             }
-            w.setState("running", "command_line");
-            std::cout << "[zm-core] Pipeline running. Press Ctrl+C to exit." << std::endl;
         } else {
             w.setState("unconfigured", "started");
             std::cout << "[zm-core] Unconfigured; waiting for configure on " << socketPath << std::endl;

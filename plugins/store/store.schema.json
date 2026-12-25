@@ -73,6 +73,7 @@
     }
   },
   "x-not-config": [
+    "error",
     "active",
     "alarm_cause",
     "cause",

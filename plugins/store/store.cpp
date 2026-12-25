@@ -81,6 +81,9 @@ struct VideoParams {
     int profile = 0;
     int level = 0;
     std::vector<uint8_t> extradata;
+    bool same_as(const VideoParams& o) const {
+        return codec_id == o.codec_id && width == o.width && height == o.height && extradata == o.extradata;
+    }
 };
 
 struct AudioParams {
@@ -89,7 +92,20 @@ struct AudioParams {
     int sample_rate = 0;
     int channels = 0;
     std::vector<uint8_t> extradata;
+    bool same_as(const AudioParams& o) const {
+        return valid == o.valid && codec_id == o.codec_id && sample_rate == o.sample_rate &&
+               channels == o.channels && extradata == o.extradata;
+    }
 };
+
+// Video timestamps that move further than this between two packets are a new
+// timeline (camera reconnected or its clock was set), not a slow frame.
+constexpr int64_t kMaxStepBackUsec = 2000000;
+constexpr int64_t kMaxGapUsec = 10000000;
+// After a failed write or open, stream time before the next try.
+constexpr int64_t kRetryUsec = 5000000;
+// How far decode order may run ahead of display order (B-frames).
+constexpr int64_t kMaxReorderUsec = 1000000;
 
 // One buffered compressed packet (copied off the host buffer).
 struct BufferedPacket {
@@ -148,8 +164,23 @@ struct StoreState {
     std::unique_ptr<AVFormatContext, decltype(&avformat_free_context)> fmt_ctx{
         nullptr, avformat_free_context};
     bool header_written = false;
+    bool have_start = false;              // start_ts is set: the clip's first keyframe was written
     int64_t start_ts = 0;
-    int64_t last_pts = 0;
+    int64_t last_pts = 0;                 // latest video pts written, in display order
+    int64_t last_video_dts = 0;           // relative to start_ts, as is last_audio_dts
+    int64_t last_audio_dts = 0;
+    std::string clip_error;               // why the open clip can't be written any more
+    uint64_t bad_packets = 0;             // packets the muxer refused in this clip
+
+    // Across clips.
+    bool have_newest = false;
+    int64_t newest_pts = 0;               // latest video pts received
+    bool params_changed = false;          // codec parameters differ from the open clip's header
+    bool retry_wait = false;              // the last open or write failed: not before retry_at
+    int64_t retry_at = 0;
+    bool resume_event = false;            // event mode: a clip was cut short; go on at the next keyframe
+    std::string resume_cause;
+    zm::CauseSummary resume_why;
     std::string cur_path;
     AVStream* video_stream = nullptr;
     AVStream* audio_stream = nullptr;
@@ -159,7 +190,6 @@ struct StoreState {
     std::vector<std::string> descriptions;
 
     // --- event-id assignment handshake with zm-api (via the worker socket) -----
-    uint64_t clip_seq = 0;
     std::string current_clip_token;
     long current_event_id = 0;
     bool clip_assigned = false;
@@ -424,6 +454,9 @@ bool open_clip(StoreState* st, uint32_t stream_id, std::time_t t) {
         }
     }
 
+    // Our decode times start below zero when there are B-frames. Matroska stores
+    // display times only, so they must not shift the whole clip.
+    ctx->avoid_negative_ts = AVFMT_AVOID_NEG_TS_DISABLED;
     int ret = avformat_write_header(ctx, nullptr);
     if (ret < 0) {
         char eb[AV_ERROR_MAX_STRING_SIZE];
@@ -437,49 +470,100 @@ bool open_clip(StoreState* st, uint32_t stream_id, std::time_t t) {
     }
 
     st->header_written = true;
-    st->start_ts = 0;
-    st->last_pts = 0;
+    st->have_start = false;
+    st->start_ts = st->last_pts = 0;
+    st->clip_error.clear();
+    st->bad_packets = 0;
+    st->params_changed = false;
     st->frames_written = 0;
     slog(st, ZM_LOG_INFO, "store: opened clip %s", st->cur_path.c_str());
     return true;
 }
 
-void write_packet(StoreState* st, uint32_t hw_type, bool keyframe,
+std::string av_error_text(int err) {
+    char eb[AV_ERROR_MAX_STRING_SIZE];
+    av_strerror(err, eb, sizeof(eb));
+    return eb;
+}
+
+// Write one packet to the open clip. False when the file can't be written any
+// more (full disk, unmounted share); st->clip_error then says why.
+bool write_packet(StoreState* st, uint32_t hw_type, bool keyframe,
                   int64_t pts_usec, const uint8_t* data, size_t bytes) {
-    if (!st->header_written || !st->fmt_ctx) return;
+    if (!st->header_written || !st->fmt_ctx) return true;
+    const bool audio = hw_type == (uint32_t)ZM_FRAME_COMPRESSED_AUDIO;
+    AVStream* target = audio ? st->audio_stream : st->video_stream;
+    if (!target) return true;
 
-    AVStream* target = (hw_type == (uint32_t)ZM_FRAME_COMPRESSED_AUDIO)
-                           ? st->audio_stream : st->video_stream;
-    if (!target) return;
+    // A clip starts at a video keyframe; nothing before it can be shown.
+    if (!st->have_start) {
+        if (audio || !keyframe) return true;
+        st->have_start = true;
+        st->start_ts = st->last_pts = pts_usec;
+        st->last_video_dts = -kMaxReorderUsec;
+        st->last_audio_dts = 0;
+    }
+    const int64_t rel = pts_usec - st->start_ts;
+    if (rel < 0) return true;
+    // Audio from another timeline: the video packet that follows ends the clip.
+    if (audio && (pts_usec > st->last_pts + kMaxGapUsec || pts_usec < st->last_pts - kMaxGapUsec)) return true;
 
-    if (st->start_ts == 0) st->start_ts = pts_usec;
-    int64_t rel = pts_usec - st->start_ts;
-    if (rel < 0) rel = 0;
+    // Packets come in decode order carrying display times, which go up and down
+    // when there are B-frames. The muxer also wants a decode time that never goes
+    // down and is never later than the display time.
+    int64_t dts;
+    if (audio) {
+        dts = std::max(st->last_audio_dts, rel);
+    } else {
+        const int64_t newest = std::max(st->last_pts - st->start_ts, rel);
+        dts = std::min(rel, std::max(st->last_video_dts, newest - kMaxReorderUsec));
+    }
 
     AVPacket* pkt = av_packet_alloc();
-    if (!pkt) return;
+    if (!pkt) return true;
     if (av_new_packet(pkt, (int)bytes) < 0) {
         av_packet_free(&pkt);
-        return;
+        return true;
     }
     memcpy(pkt->data, data, bytes);
-    pkt->pts = pkt->dts =
-        av_rescale_q(rel, AVRational{1, 1000000}, target->time_base);
+    pkt->pts = av_rescale_q(audio ? dts : rel, AVRational{1, 1000000}, target->time_base);
+    pkt->dts = av_rescale_q(dts, AVRational{1, 1000000}, target->time_base);
     pkt->stream_index = target->index;
-    if (keyframe || hw_type == (uint32_t)ZM_FRAME_COMPRESSED_AUDIO)
-        pkt->flags |= AV_PKT_FLAG_KEY;
+    if (keyframe || audio) pkt->flags |= AV_PKT_FLAG_KEY;
 
-    int ret = av_interleaved_write_frame(st->fmt_ctx.get(), pkt);
-    if (ret < 0) {
-        char eb[AV_ERROR_MAX_STRING_SIZE];
-        av_strerror(ret, eb, sizeof(eb));
-        slog(st, ZM_LOG_ERROR, "store: write_frame failed: %s", eb);
+    // Not the interleaving call: it holds packets back until every track has one,
+    // so a quiet microphone would keep video out of the file.
+    const int ret = av_write_frame(st->fmt_ctx.get(), pkt);
+    av_packet_free(&pkt);
+    if (st->fmt_ctx->pb && st->fmt_ctx->pb->error < 0) {
+        st->clip_error = av_error_text(st->fmt_ctx->pb->error);
+        return false;
     }
-    if (hw_type != (uint32_t)ZM_FRAME_COMPRESSED_AUDIO) {
-        st->last_pts = pts_usec;
+    if (ret < 0) {
+        // One refused packet doesn't spoil the file.
+        if (++st->bad_packets == 1 || st->bad_packets % 500 == 0)
+            slog(st, ZM_LOG_ERROR, "store: write_frame failed: %s (%llu packets in this clip)",
+                 av_error_text(ret).c_str(), (unsigned long long)st->bad_packets);
+        return true;
+    }
+    if (audio) {
+        st->last_audio_dts = dts;
+    } else {
+        st->last_video_dts = dts;
+        st->last_pts = std::max(st->last_pts, pts_usec);
         ++st->frames_written;
     }
-    av_packet_free(&pkt);
+    return true;
+}
+
+// Tell zm-api that video is not being saved.
+void publish_failure(StoreState* st, const std::string& path, const std::string& error) {
+    slog(st, ZM_LOG_ERROR, "store: recording failed, trying again in %d s: %s: %s",
+         (int)(kRetryUsec / 1000000), path.c_str(), error.c_str());
+    if (!st->host || !st->host->publish_evt) return;
+    const json ev = {{"type", "recording_failed"}, {"path", path}, {"error", error},
+                     {"retry_in_sec", kRetryUsec / 1000000}};
+    st->host->publish_evt(st->host_ctx, ev.dump(-1, ' ', false, json::error_handler_t::replace).c_str());
 }
 
 void close_clip(StoreState* st) {
@@ -487,15 +571,24 @@ void close_clip(StoreState* st) {
     if (st->header_written) {
         av_write_trailer(st->fmt_ctx.get());
     }
-    if (st->fmt_ctx->pb) avio_closep(&st->fmt_ctx->pb);
+    if (st->fmt_ctx->pb) {
+        avio_flush(st->fmt_ctx->pb);
+        if (st->clip_error.empty() && st->fmt_ctx->pb->error < 0)
+            st->clip_error = av_error_text(st->fmt_ctx->pb->error);
+        const int ret = avio_closep(&st->fmt_ctx->pb);
+        if (st->clip_error.empty() && ret < 0) st->clip_error = av_error_text(ret);
+    }
 
     int64_t duration = st->last_pts - st->start_ts;
     std::string path = st->cur_path;
     long ev_id = st->current_event_id;       // captured before the reset below
     int64_t frames = st->frames_written;
     std::string cause = st->current_cause;
+    const std::string error = st->clip_error;
     st->fmt_ctx.reset();
     st->header_written = false;
+    st->have_start = false;
+    st->clip_error.clear();
     st->video_stream = nullptr;
     st->audio_stream = nullptr;
     st->recording = false;
@@ -536,9 +629,11 @@ void close_clip(StoreState* st) {
         side["text"] = joined;
         const std::string side_path = path + ".json";
         std::ofstream f(side_path);
-        if (f) { f << side.dump(2); }
-        slog(st, ZM_LOG_INFO, "store: wrote sidecar %s (%zu descriptions)",
-             side_path.c_str(), st->descriptions.size());
+        f << side.dump(2, ' ', false, json::error_handler_t::replace);
+        f.close();
+        if (f) slog(st, ZM_LOG_INFO, "store: wrote sidecar %s (%zu descriptions)",
+                    side_path.c_str(), st->descriptions.size());
+        else slog(st, ZM_LOG_WARN, "store: could not write sidecar %s", side_path.c_str());
     }
     st->descriptions.clear();
 
@@ -551,6 +646,7 @@ void close_clip(StoreState* st) {
                    {"cause", cause},
                    {"duration", duration / 1e6},
                    {"frames", frames}};
+        if (!error.empty()) ev["error"] = error;   // the file is cut short
         // What triggered it over the whole clip, as ZoneMinder words it. Absent
         // for a continuous segment nothing triggered.
         if (!st->why.empty()) {
@@ -567,11 +663,34 @@ void close_clip(StoreState* st) {
          path.c_str(), ev_id, cause.c_str(), duration / 1e6, (long long)frames);
 }
 
-void write_preroll(StoreState* st) {
+bool write_preroll(StoreState* st) {
     for (const auto& pk : st->buffer) {
-        write_packet(st, pk.hw_type, pk.keyframe, pk.pts_usec, pk.data.data(),
-                     pk.data.size());
+        if (!write_packet(st, pk.hw_type, pk.keyframe, pk.pts_usec, pk.data.data(),
+                          pk.data.size()))
+            return false;
     }
+    return true;
+}
+
+// Close the open clip early. An event clip still inside its post-roll goes on in
+// a new clip at the next keyframe. Caller holds mtx.
+void cut_clip(StoreState* st) {
+    if (st->mode == Mode::Event) {
+        st->resume_event = true;
+        st->resume_cause = st->current_cause;
+        st->resume_why = st->why;
+    }
+    close_clip(st);
+}
+
+// The open clip can't be written any more: close it, say so, and wait a little
+// before the next one. Caller holds mtx.
+void fail_clip(StoreState* st) {
+    const std::string path = st->cur_path, error = st->clip_error;
+    cut_clip(st);
+    st->retry_wait = true;
+    st->retry_at = st->newest_pts + kRetryUsec;
+    publish_failure(st, path, error);
 }
 
 // ---------------------------------------------------------------------------
@@ -582,19 +701,33 @@ void write_preroll(StoreState* st) {
 // Caller holds mtx.
 bool open_recording(StoreState* st, uint32_t stream_id, const std::string& cause,
                     bool with_preroll) {
+    // Shared by every store node in the worker: zm-api answers by token.
+    static std::atomic<uint64_t> clip_seq{0};
+    if (st->retry_wait) {
+        if (st->newest_pts < st->retry_at) return false;
+        st->retry_wait = false;
+    }
     std::time_t wall = std::time(nullptr);
-    if (!open_clip(st, stream_id, wall)) return false;
+    if (!open_clip(st, stream_id, wall)) {
+        if (st->video.valid) {
+            st->retry_wait = true;
+            st->retry_at = st->newest_pts + kRetryUsec;
+            publish_failure(st, st->cur_path, "could not open the file");
+        }
+        return false;
+    }
     st->recording = true;
+    st->resume_event = false;
     st->descriptions.clear();
     st->why.clear();
     st->current_cause = cause;
     st->current_clip_token = std::to_string(st->monitor_id) + "-" +
                              std::to_string((long long)wall) + "-" +
-                             std::to_string(++st->clip_seq);
+                             std::to_string(++clip_seq);
     st->current_event_id = 0;
     st->clip_assigned = false;
 
-    if (with_preroll) write_preroll(st);
+    const bool written = !with_preroll || write_preroll(st);
 
     // Ask zm-api to allocate the ZM event id + target path.
     if (st->host && st->host->publish_evt) {
@@ -605,7 +738,8 @@ bool open_recording(StoreState* st, uint32_t stream_id, const std::string& cause
     }
     slog(st, ZM_LOG_INFO, "store: recording_opening token=%s cause=%s",
          st->current_clip_token.c_str(), cause.c_str());
-    return true;
+    if (!written) fail_clip(st);
+    return written;
 }
 
 // Apply a pending event-id assignment from zm-api: rename the in-progress clip
@@ -654,7 +788,8 @@ void apply_stream_metadata(StoreState* st, const json& j) {
         ap.channels = j.value("channels", 0);
         ap.extradata = b64_decode(j.value("extradata", std::string()));
         ap.valid = true;
-        st->audio = std::move(ap);
+        if (!ap.same_as(st->audio)) st->params_changed = true;
+        st->audio = ap;
         slog(st, ZM_LOG_INFO, "store: audio metadata codec_id=%d rate=%d ch=%d",
              ap.codec_id, ap.sample_rate, ap.channels);
     } else {
@@ -667,23 +802,18 @@ void apply_stream_metadata(StoreState* st, const json& j) {
         vp.level = j.value("level", 0);
         vp.extradata = b64_decode(j.value("extradata", std::string()));
         vp.valid = true;
-        st->video = std::move(vp);
+        if (!vp.same_as(st->video)) {
+            st->params_changed = true;
+            if (st->video.valid) st->buffer.clear();   // pre-roll in the old format
+        }
+        st->video = vp;
         slog(st, ZM_LOG_INFO, "store: video metadata codec_id=%d %dx%d",
              vp.codec_id, vp.width, vp.height);
     }
 }
 
-void event_cb(void* user, const char* json_event) {
-    auto* st = static_cast<StoreState*>(user);
-    if (!st || !st->running.load(std::memory_order_acquire) || !json_event)
-        return;
-
-    json j;
-    try {
-        j = json::parse(json_event);
-    } catch (...) {
-        return;
-    }
+void handle_event(StoreState* st, const char* json_event) {
+    const json j = json::parse(json_event);
 
     // Inbound control command from zm-api, re-published on the bus by zm-core.
     // Stash under the leaf lock (NOT st->mtx) so it never blocks capture nor nests
@@ -736,7 +866,7 @@ void event_cb(void* user, const char* json_event) {
     if (forced) type = j.value("cause", std::string("Forced"));
 
     std::lock_guard<std::mutex> lk(st->mtx);
-    int64_t now_usec = st->buffer.empty() ? st->last_pts : st->buffer.back().pts_usec;
+    const int64_t now_usec = st->newest_pts;
 
     auto note = [&] {
         if (forced) st->why.add_forced(type, trigger_ev.value("score", 0));
@@ -760,6 +890,25 @@ void event_cb(void* user, const char* json_event) {
     }
     note();
     st->last_trigger_usec = now_usec;
+    // The disk isn't taking clips right now: start this one when it does.
+    if (!st->recording && st->video.valid) {
+        st->resume_event = true;
+        st->resume_cause = type;
+        st->resume_why = st->why;
+    }
+}
+
+// Commands and events can carry anything; a malformed one must not throw through
+// the event bus into whoever published it.
+void event_cb(void* user, const char* json_event) {
+    auto* st = static_cast<StoreState*>(user);
+    if (!st || !st->running.load(std::memory_order_acquire) || !json_event)
+        return;
+    try {
+        handle_event(st, json_event);
+    } catch (const std::exception& e) {
+        slog(st, ZM_LOG_WARN, "store: ignored a malformed event: %s", e.what());
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -782,14 +931,51 @@ void drive_continuous(StoreState* st, const zm_frame_hdr_t* hdr) {
             open_recording(st, hdr->stream_id, "continuous", /*with_preroll=*/false);
         return;
     }
-    // Rotate at a keyframe boundary once the segment reaches max_secs.
-    if (is_video && keyframe && st->start_ts != 0) {
+    // Rotate at a keyframe boundary once the segment reaches max_secs, or when the
+    // picture changed and the file's header no longer describes it.
+    if (is_video && keyframe && st->have_start) {
         int64_t elapsed = ((int64_t)hdr->pts_usec - st->start_ts) / 1000000;
-        if (elapsed >= st->max_secs) {
+        if (elapsed >= st->max_secs || st->params_changed) {
             close_clip(st);
             open_recording(st, hdr->stream_id, "continuous", /*with_preroll=*/false);
         }
     }
+}
+
+// Event mode: open the clip that carries on after one was cut short, and cut one
+// whose header no longer fits. Caller holds mtx.
+void drive_event(StoreState* st, const zm_frame_hdr_t* hdr) {
+    if (hdr->hw_type != (uint32_t)ZM_FRAME_COMPRESSED || !(hdr->flags & 1u)) return;
+    if (st->recording && st->have_start && st->params_changed) cut_clip(st);
+    if (st->recording || !st->resume_event) return;
+    if ((int64_t)hdr->pts_usec - st->last_trigger_usec > (int64_t)st->post_roll_sec * 1000000) {
+        st->resume_event = false;
+        return;
+    }
+    const zm::CauseSummary why = st->resume_why;
+    if (open_recording(st, hdr->stream_id, st->resume_cause, /*with_preroll=*/false)) {
+        st->why = why;
+        st->resume_event = false;
+    }
+}
+
+// Follow the video's clock. When it jumps, the open clip ends there: its length
+// is then the time that was recorded, and rotation keeps working. Caller holds mtx.
+void follow_timeline(StoreState* st, int64_t pts) {
+    if (st->have_newest) {
+        const int64_t step = pts - st->newest_pts;
+        if (step >= -kMaxStepBackUsec && step <= kMaxGapUsec) {
+            st->newest_pts = std::max(st->newest_pts, pts);
+            return;
+        }
+        slog(st, ZM_LOG_WARN, "store: video time jumped by %.1f s; starting a new clip", step / 1e6);
+        if (st->recording) cut_clip(st);
+        st->buffer.clear();
+        st->last_trigger_usec += step;   // the post-roll that is left still applies
+        st->retry_at += step;
+    }
+    st->have_newest = true;
+    st->newest_pts = pts;
 }
 
 void handle_frame(zm_plugin_t* plugin, const void* buf, size_t size) {
@@ -817,17 +1003,21 @@ void handle_frame(zm_plugin_t* plugin, const void* buf, size_t size) {
             static_cast<const uint8_t*>(buf) + sizeof(zm_frame_hdr_t);
 
         std::lock_guard<std::mutex> lk(st->mtx);
+        if (is_video) follow_timeline(st, (int64_t)hdr->pts_usec);
 
         if (st->mode == Mode::Event) {
             // (a) keep the rolling pre-roll buffer.
             buffer_append(st, hdr, payload);
+            drive_event(st, hdr);
             // (b) if recording, apply any assignment, write, check post-roll.
             if (st->recording) {
                 apply_pending_assignment(st);
-                write_packet(st, hdr->hw_type, (hdr->flags & 1u) != 0,
-                             (int64_t)hdr->pts_usec, payload, hdr->bytes);
+                const bool written = write_packet(st, hdr->hw_type, (hdr->flags & 1u) != 0,
+                                                  (int64_t)hdr->pts_usec, payload, hdr->bytes);
                 int64_t since = (int64_t)hdr->pts_usec - st->last_trigger_usec;
-                if (since > (int64_t)st->post_roll_sec * 1000000)
+                if (!written)
+                    fail_clip(st);
+                else if (is_video && since > (int64_t)st->post_roll_sec * 1000000)
                     close_clip(st);
             }
         } else {
@@ -835,8 +1025,9 @@ void handle_frame(zm_plugin_t* plugin, const void* buf, size_t size) {
             drive_continuous(st, hdr);
             if (st->recording) {
                 apply_pending_assignment(st);
-                write_packet(st, hdr->hw_type, (hdr->flags & 1u) != 0,
-                             (int64_t)hdr->pts_usec, payload, hdr->bytes);
+                if (!write_packet(st, hdr->hw_type, (hdr->flags & 1u) != 0,
+                                  (int64_t)hdr->pts_usec, payload, hdr->bytes))
+                    fail_clip(st);
             }
         }
     }

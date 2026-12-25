@@ -21,7 +21,8 @@ which is also the account zm-core runs under when zm-api starts it), because on
 Windows the socket file's ACL is what decides who may connect at all.
 
 Finishes with a smoke test: the installed zm-core starts on a socket in RunDir and
-wl_dump checks the worker hello lists every plugin and grants control.
+wl_dump checks the worker hello lists every plugin and grants control, then runs a
+short clip (smoke.mp4, beside this script) through decode and detection.
 
 Run from an elevated prompt when Dest or RunDir need admin rights (the defaults do).
 
@@ -222,18 +223,20 @@ $sock = Join-Path $RunDir 'install-smoke.sock'
 if ($sock.Length -ge 108) { Fail "socket path '$sock' is over the 108-byte AF_UNIX limit; pick a shorter -RunDir" }
 Remove-Item $sock -ErrorAction SilentlyContinue
 # The worker hello alone only proves the catalog; configuring a pipeline makes
-# zm-core load each plugin DLL and its dependencies. Missing inputs are fine:
-# capture_file logs the absent clip, detect_onnx without a model passes through.
+# zm-core load each plugin DLL and its dependencies. The clip has to be real, as
+# a pipeline whose input does not start is refused (apply_failed). detect_onnx
+# without a model passes frames through.
+$clip = (Join-Path $PSScriptRoot 'smoke.mp4') -replace '\\', '/'   # 128x96, 2 s
 $modelPath = 'C:/nonexistent/none.onnx'
 if ($Model) { $modelPath = (Join-Path "$Dest\models" (Split-Path $Model -Leaf)) -replace '\\', '/' }
 $smokeEp = 'cpu'
 if ($Model -and -not $NoDirectML) { $smokeEp = 'dml' }
 if ($Ep) { $smokeEp = $Ep }
 $byKind = @{
-    capture_file      = @{ path = 'C:/nonexistent/none.mp4'; loop = $false }
+    capture_file      = @{ path = $clip }
     decode_ffmpeg     = @{ output_format = 'rgb24' }
-    detect_onnx       = @{ ep = $smokeEp; model_path = $modelPath; openvino_device = $OpenVINODevice }
-    motion_pixel_diff = @{}
+    detect_onnx       = @{ ep = $smokeEp; model_path = $modelPath; openvino_device = $OpenVINODevice; frame_width = 128; frame_height = 96 }
+    motion_pixel_diff = @{ frame_width = 128; frame_height = 96 }
 }
 $leaves = @()
 foreach ($k in 'detect_onnx', 'motion_pixel_diff') {

@@ -219,16 +219,17 @@ int privacy_mask_start(zm_plugin_t* plugin, zm_host_api_t* host, void* host_ctx,
             for (const auto& s : j["stream_filter"])
                 ctx->streamFilter.push_back(s.get<int>());
 
-        if (j.contains("regions") && j["regions"].is_array()) {
-            for (const auto& poly : j["regions"]) {
-                if (!poly.is_array()) continue;
+        if (j.contains("regions")) {
+            // Every region must be drawable as given: one left out would show
+            // what it is there to hide.
+            for (const auto& poly : j["regions"].get<std::vector<json>>()) {
                 std::vector<zm::privacy::Pt> pts;
-                for (const auto& pt : poly) {
-                    if (pt.is_array() && pt.size() >= 2) {
-                        pts.push_back({pt[0].get<float>(), pt[1].get<float>()});
-                    }
+                for (const auto& pt : poly.get<std::vector<std::vector<float>>>()) {
+                    if (pt.size() < 2) throw std::runtime_error("a region point needs x and y");
+                    pts.push_back({pt[0], pt[1]});
                 }
-                if (pts.size() >= 3) ctx->regions.push_back(std::move(pts));
+                if (pts.size() < 3) throw std::runtime_error("a region needs at least 3 points");
+                ctx->regions.push_back(std::move(pts));
             }
         }
 
@@ -252,7 +253,11 @@ int privacy_mask_start(zm_plugin_t* plugin, zm_host_api_t* host, void* host_ctx,
             ctx->dyn = st;
         }
     } catch (const std::exception& e) {
-        ZM_LOG_ERROR("privacy_mask: failed to parse config: %s", e.what());
+        // No instance: the core stops the pipeline, and no frame passes here.
+        ZM_LOG_ERROR("privacy_mask: not starting, the config is malformed: %s", e.what());
+        delete ctx->dyn;
+        delete ctx;
+        return -1;
     }
 
     if (host && host->subscribe_evt) {

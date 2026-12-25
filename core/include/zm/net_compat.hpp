@@ -10,6 +10,7 @@
 //   zm_last_error()  -> errno (POSIX) / WSAGetLastError() (Windows)
 //   ZM_EWOULDBLOCK / ZM_EAGAIN / ZM_EINTR  -> matching error constants
 //   zm_net_init()    -> WSAStartup once (no-op on POSIX)
+//   zm_set_nonblocking(fd)  -> O_NONBLOCK / FIONBIO
 //   zm_getpid() / zm_own_uid()  -> process id / effective uid (0 on Windows)
 //   struct iovec, pollfd, POLLIN/POLLOUT/POLLHUP/POLLERR  -> provided on both
 
@@ -78,6 +79,10 @@ inline ssize_t zm_writev(int fd, const iovec* iov, int iovcnt) {
     return static_cast<ssize_t>(sent);
 }
 inline int zm_closefd(int fd) { return ::closesocket((SOCKET)fd); }
+inline bool zm_set_nonblocking(int fd) {
+    u_long on = 1;
+    return ::ioctlsocket((SOCKET)fd, FIONBIO, &on) == 0;
+}
 inline int zm_getpid() { return ::_getpid(); }
 // Windows has no uid, and AF_UNIX there carries no peer credentials to compare with.
 inline uint32_t zm_own_uid() { return 0; }
@@ -93,6 +98,34 @@ inline std::string zm_strerror(int err) {
     return s;
 }
 
+// Wakes a zm_poll from another thread: poll fds[0] for POLLIN, write to fds[1].
+// Windows can only poll sockets, so there it is one UDP socket sending to itself.
+inline bool zm_wake_open(int fds[2]) {
+    fds[0] = fds[1] = -1;
+    SOCKET s = ::socket(AF_INET, SOCK_DGRAM, 0);
+    if (s == INVALID_SOCKET) return false;
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    int len = sizeof(a);
+    u_long on = 1;
+    if (::bind(s, reinterpret_cast<sockaddr*>(&a), len) != 0 ||
+        ::getsockname(s, reinterpret_cast<sockaddr*>(&a), &len) != 0 ||
+        ::connect(s, reinterpret_cast<sockaddr*>(&a), len) != 0 ||
+        ::ioctlsocket(s, FIONBIO, &on) != 0) {
+        ::closesocket(s);
+        return false;
+    }
+    fds[0] = fds[1] = static_cast<int>(s);
+    return true;
+}
+inline ssize_t zm_wake_write(int fd) { return ::send((SOCKET)fd, "w", 1, 0); }
+inline ssize_t zm_wake_read(int fd, void* buf, size_t n) { return ::recv((SOCKET)fd, static_cast<char*>(buf), static_cast<int>(n), 0); }
+inline void zm_wake_close(int fds[2]) {
+    if (fds[0] >= 0) ::closesocket((SOCKET)fds[0]);
+    fds[0] = fds[1] = -1;
+}
+
 #define ZM_EWOULDBLOCK WSAEWOULDBLOCK
 #define ZM_EAGAIN      WSAEWOULDBLOCK
 #define ZM_EINTR       WSAEINTR
@@ -104,6 +137,7 @@ inline std::string zm_strerror(int err) {
 #include <sys/un.h>
 #include <sys/uio.h>
 #include <sys/stat.h>
+#include <fcntl.h>
 #include <unistd.h>
 #include <poll.h>
 #include <cerrno>
@@ -122,10 +156,32 @@ inline ssize_t zm_writev(int fd, const iovec* iov, int iovcnt) {
     return ::writev(fd, iov, iovcnt);
 }
 inline int  zm_closefd(int fd) { return ::close(fd); }
+inline bool zm_set_nonblocking(int fd) {
+    const int flags = ::fcntl(fd, F_GETFL, 0);
+    return flags >= 0 && ::fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0;
+}
 inline int  zm_getpid() { return static_cast<int>(::getpid()); }
 inline uint32_t zm_own_uid() { return static_cast<uint32_t>(::geteuid()); }
 inline int  zm_unlink(const char* path) { return ::unlink(path); }
 inline std::string zm_strerror(int err) { return std::strerror(err); }
+
+// Wakes a zm_poll from another thread: poll fds[0] for POLLIN, write to fds[1].
+inline bool zm_wake_open(int fds[2]) {
+    fds[0] = fds[1] = -1;
+    if (::pipe(fds) != 0) return false;
+    for (int i = 0; i < 2; ++i) {
+        zm_set_nonblocking(fds[i]);
+        ::fcntl(fds[i], F_SETFD, FD_CLOEXEC);
+    }
+    return true;
+}
+inline ssize_t zm_wake_write(int fd) { return ::write(fd, "w", 1); }
+inline ssize_t zm_wake_read(int fd, void* buf, size_t n) { return ::read(fd, buf, n); }
+inline void zm_wake_close(int fds[2]) {
+    if (fds[0] >= 0) ::close(fds[0]);
+    if (fds[1] >= 0) ::close(fds[1]);
+    fds[0] = fds[1] = -1;
+}
 
 #define ZM_EWOULDBLOCK EWOULDBLOCK
 #define ZM_EAGAIN      EAGAIN

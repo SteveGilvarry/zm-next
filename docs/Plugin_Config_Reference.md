@@ -35,7 +35,9 @@ Every plugin is configured via the JSON object on its pipeline node (`"config"`,
 or `"cfg"`), passed to the plugin's `start()` as a JSON string. All keys are
 optional with the defaults shown. Common keys:
 - `queue_depth` (node-level, any stage): bounded input-queue depth for the stage's
-  own thread; drop-oldest when full (default 16). Use a small value (2–4) for
+  own thread (default 16). When full, decoded frames drop the oldest; compressed
+  video queues at least 64 packets (up to 16 MB) and then drops whole groups of
+  pictures, so what is left still decodes. Use a small value (2–4) for
   low-latency detectors and a large value (e.g. 120) for recorders that shouldn't
   drop. Each non-input plugin runs on its own thread, so a slow stage drops its
   own backlog instead of stalling capture, recording, or sibling branches.
@@ -87,7 +89,11 @@ optional with the defaults shown. Common keys:
 - **capture_rtsp_multi** — `streams` (or single `url`); per stream `url`,
   `stream_id`, `username` / `password` (kept out of the URL, logs and events),
   `transport` ("tcp"), `hw_decode` (false), `forward_audio` (true),
-  `max_retry_attempts` (5; -1 = forever; counts consecutive failures). Network
+  `max_retry_attempts` (-1 = forever; counts consecutive failures),
+  `read_timeout_ms` (10000: a camera that doesn't answer, or sends no video, for
+  this long is disconnected and tried again). Frame times are one steady timeline:
+  they carry on by the time that really passed when a camera reconnects or its
+  clock is set, with sound and picture kept in step. Network
   failures back off 1 s → 30 s; a 401/403 backs off 60 s → 15 min so a wrong
   password can't lock the camera account. Publishes `connection_failed` /
   `connection_restored` / `capture_failed` / `capture_resumed` (canonical codes
@@ -376,6 +382,11 @@ optional with the defaults shown. Common keys:
   `trigger_types` (["motion","detection","audio_event","tracked_detection"]; a forced alarm from the worker's `trigger` command always records),
   `max_buffer_sec` (15). Each clip/segment is a ZM event assigned an id by zm-api
   via the recording_opening → assign_recording → EventClip handshake.
+  A clip ends early, and the next starts at the following keyframe, when the
+  camera's time jumps (more than 2 s back or 10 s ahead), its picture size or codec
+  changes, or the file can't be written. In the last case the EventClip carries
+  `error`, a `recording_failed` event (`path`, `error`, `retry_in_sec`) says that
+  nothing is being saved, and recording is tried again every 5 s.
   A triggered clip's EventClip (and its `.json` sidecar) also says what
   triggered it over the whole clip: `alarm_cause` worded as ZoneMinder does
   (`Motion, Object:person, dog`, each kind and label once in the order first

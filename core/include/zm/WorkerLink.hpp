@@ -47,6 +47,7 @@ public:
         size_t max_clients = 8;
         size_t queue_max_bytes = 8 * 1024 * 1024;
         size_t queue_max_msgs = 256;
+        // A consumer that takes nothing for this long while messages wait is disconnected.
         std::chrono::milliseconds stall_timeout = std::chrono::seconds(10);
         std::chrono::milliseconds stats_interval = std::chrono::seconds(5);
     };
@@ -159,6 +160,7 @@ private:
         std::string inbuf;           // partial inbound wire unit
         uint32_t uid = 0;            // peer uid from kernel credentials
         std::string sid;             // peer user SID (Windows)
+        std::chrono::steady_clock::time_point last_progress;  // queue empty, or bytes written
         bool control = false;        // uid/SID is in control_uids/control_sids (see Config)
     };
 
@@ -167,8 +169,9 @@ private:
     void onClientReadable(Client& c);
     void onClientWritable(Client& c);
     void enqueue(const MessagePtr& msg, bool video, bool audio, bool events);
-    void reapDead();
-    void countMediaClients();  // caller holds mutex_; refreshes media_clients_             // close + erase clients marked dead (mutex held)
+    void reapDead();           // close + erase clients marked dead (mutex held)
+    void countMediaClients();  // caller holds mutex_; refreshes media_clients_
+    void sayBye();             // stop(): what is still queued for each client except media, then BYE
     // Build a control message (Hello/Event/Stats/Bye/Response): prefix = 24-byte
     // canonical header + `body`, no media payload, never dropped.
     MessagePtr makeControl(uint8_t type, uint8_t stream, uint8_t flags,
@@ -184,6 +187,8 @@ private:
     std::string socket_path_;
     Config cfg_;
     int listen_fd_{-1};
+    int wake_fds_[2]{-1, -1};               // wakes runLoop when a write is left unfinished
+    std::atomic<bool> wake_pending_{false};
     std::thread thread_;
     std::atomic<bool> running_{false};
     std::atomic<size_t> media_clients_{0};  // clients with want_video or want_audio; see countMediaClients()

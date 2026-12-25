@@ -49,7 +49,7 @@ bool StreamManager::initialize(zm_host_api_t* host_api, void* host_ctx, const ch
 
 // Config: either a single stream object {"url":..., ...} or {"streams":[{...}, ...]}.
 // Per stream: url (required), stream_id (default: position), transport ("tcp"),
-// hw_decode, max_retry_attempts (5; -1 = forever), retry_delay_ms (2000),
+// hw_decode, max_retry_attempts (-1 = forever), read_timeout_ms (10000),
 // forward_audio (true), username / password (joined to the URL only at open
 // time; zm-api passes them separately so they are never in a logged URL).
 bool StreamManager::parse_configuration(const char* json_config) {
@@ -86,6 +86,7 @@ bool StreamManager::parse_configuration(const char* json_config) {
         config.hw_decode = s.value("hw_decode", global_hw_decode_);
         config.max_retry_attempts = s.value("max_retry_attempts", config.max_retry_attempts);
         config.retry_delay_ms = s.value("retry_delay_ms", config.retry_delay_ms);
+        config.read_timeout_ms = std::max(100, s.value("read_timeout_ms", config.read_timeout_ms));
         config.forward_audio = s.value("forward_audio", config.forward_audio);
         config.username = s.value("username", std::string());
         config.password = s.value("password", std::string());
@@ -176,9 +177,7 @@ void StreamManager::cleanup_stream(uint32_t stream_id) {
         avcodec_free_context(&state->codec_ctx);
     }
     
-    if (state->fmt_ctx) {
-        avformat_close_input(&state->fmt_ctx);
-    }
+    close_input(state.get());
     
     if (state->hw_device_ctx) {
         av_buffer_unref((AVBufferRef**)&state->hw_device_ctx);
@@ -243,10 +242,21 @@ void StreamManager::capture_loop(uint32_t stream_id) {
         
         // Read and process frames
         if (state->connected && state->fmt_ctx) {
-            int ret = av_read_frame(state->fmt_ctx, state->packet);
+            // The deadline moves on with every video packet, so a camera that only
+            // sends sound counts as lost too.
+            int ret = timed_out(state.get()) ? AVERROR(ETIMEDOUT)
+                                             : av_read_frame(state->fmt_ctx, state->packet);
+            if (ret < 0 && !state->running) break;
+            if (timed_out(state.get())) {
+                // Also when it returns a packet: FFmpeg first hands out what its parser
+                // held, which would look like a live picture and restart the deadline.
+                if (ret >= 0) av_packet_unref(state->packet);
+                ret = AVERROR(ETIMEDOUT);
+            }
             
             if (ret >= 0) {
                 if (state->packet->stream_index == state->video_stream_index) {
+                    allow(state.get(), config.read_timeout_ms);
                     process_and_publish_frame(state.get(), config);
                     state->frames_captured++;
                     // Release the packet's refcounted buffer here rather than inside
@@ -298,10 +308,7 @@ void StreamManager::capture_loop(uint32_t stream_id) {
 
 bool StreamManager::connect_stream(StreamState* state, const StreamConfig& config) {
     // Cleanup any existing connection
-    if (state->fmt_ctx) {
-        avformat_close_input(&state->fmt_ctx);
-        state->fmt_ctx = nullptr;
-    }
+    close_input(state);
     
     if (state->codec_ctx) {
         avcodec_free_context(&state->codec_ctx);
@@ -315,13 +322,14 @@ bool StreamManager::connect_stream(StreamState* state, const StreamConfig& confi
         return false;
     }
     
+    state->fmt_ctx->interrupt_callback = {&StreamManager::interrupted, state};
+
     // Set RTSP options for low latency and reliability
     AVDictionary* opts = nullptr;
     av_dict_set(&opts, "rtsp_transport", config.transport.c_str(), 0);
     av_dict_set(&opts, "rtsp_flags", "prefer_tcp", 0);
     av_dict_set(&opts, "max_delay", "500000", 0);        // 500ms max delay
     av_dict_set(&opts, "fflags", "nobuffer", 0);         // Don't buffer frames
-    av_dict_set(&opts, "stimeout", "5000000", 0);        // Socket timeout in microseconds (5s)
     av_dict_set(&opts, "reconnect", "1", 0);             // Auto reconnect
     av_dict_set(&opts, "reconnect_streamed", "1", 0);    // Auto reconnect for streamed media
     av_dict_set(&opts, "reconnect_delay_max", "5", 0);   // Max 5 seconds between reconnection attempts
@@ -329,8 +337,10 @@ bool StreamManager::connect_stream(StreamState* state, const StreamConfig& confi
     // Open input
     // The only place credentials meet the URL; the joined string is not logged.
     const std::string open_url = zm::capture::with_credentials(config.url, config.username, config.password);
+    allow(state, config.read_timeout_ms);
     int ret = avformat_open_input(&state->fmt_ctx, open_url.c_str(), nullptr, &opts);
     av_dict_free(&opts);
+    if (ret < 0 && timed_out(state)) ret = AVERROR(ETIMEDOUT);
     
     state->last_error = ret;
     if (ret < 0) {
@@ -341,7 +351,10 @@ bool StreamManager::connect_stream(StreamState* state, const StreamConfig& confi
     }
 
     // Find stream info
+    // On top of the timeout, the 5 s FFmpeg may spend looking at the stream.
+    allow(state, config.read_timeout_ms + 5000LL);
     ret = avformat_find_stream_info(state->fmt_ctx, nullptr);
+    if (timed_out(state)) ret = AVERROR(ETIMEDOUT);
     state->last_error = ret;
     if (ret < 0) {
         char err_buf[AV_ERROR_MAX_STRING_SIZE];
@@ -417,6 +430,9 @@ bool StreamManager::connect_stream(StreamState* state, const StreamConfig& confi
         return false;
     }
     
+    state->timeline.on_reconnect();
+    allow(state, config.read_timeout_ms);
+
     const std::string shown_url = zm::capture::redact(config.url);
     log_stream(state->stream_id, ZM_LOG_INFO, "Successfully connected to %s", shown_url.c_str());
 
@@ -491,6 +507,27 @@ void StreamManager::publish_health(uint32_t stream_id, const zm::capture::Health
     host_api_->publish_evt(host_ctx_, j.dump().c_str());
 }
 
+void StreamManager::allow(StreamState* state, int64_t ms) {
+    state->deadline_us.store(av_gettime_relative() + ms * 1000);
+}
+
+bool StreamManager::timed_out(const StreamState* state) {
+    return av_gettime_relative() > state->deadline_us.load();
+}
+
+int StreamManager::interrupted(void* stream_state) {
+    const auto* state = static_cast<const StreamState*>(stream_state);
+    return timed_out(state) || (!state->running && !state->closing);
+}
+
+void StreamManager::close_input(StreamState* state) {
+    if (!state->fmt_ctx) return;
+    allow(state, 1000);
+    state->closing = true;
+    avformat_close_input(&state->fmt_ctx);
+    state->closing = false;
+}
+
 void StreamManager::sleep_while_running(const StreamState* state, int64_t ms) {
     const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
     while (state->running && std::chrono::steady_clock::now() < until)
@@ -510,10 +547,7 @@ void StreamManager::handle_stream_disconnect(uint32_t stream_id) {
         state->codec_ctx = nullptr;
     }
     
-    if (state->fmt_ctx) {
-        avformat_close_input(&state->fmt_ctx);
-        state->fmt_ctx = nullptr;
-    }
+    close_input(state.get());
     
     if (state->packet) {
         av_packet_free(&state->packet);
@@ -556,16 +590,14 @@ void StreamManager::process_and_publish_frame(StreamState* state, const StreamCo
     hdr.bytes = state->packet->size;
     hdr.flags = (state->packet->flags & AV_PKT_FLAG_KEY) ? 1 : 0;
     
-    // Convert PTS to microseconds with validation
+    // Camera timestamp (DTS if there is no PTS) onto the stream's own timeline
     AVStream* stream = state->fmt_ctx->streams[state->video_stream_index];
-    if (state->packet->pts != AV_NOPTS_VALUE && stream->time_base.den > 0) {
-        hdr.pts_usec = av_rescale_q(state->packet->pts, stream->time_base, {1, 1000000});
-    } else if (state->packet->dts != AV_NOPTS_VALUE && stream->time_base.den > 0) {
-        // Fallback to DTS if PTS not available
-        hdr.pts_usec = av_rescale_q(state->packet->dts, stream->time_base, {1, 1000000});
-    } else {
-        hdr.pts_usec = av_gettime();  // Use current time as last resort
-    }
+    const int64_t raw = state->packet->pts != AV_NOPTS_VALUE ? state->packet->pts : state->packet->dts;
+    hdr.pts_usec = static_cast<uint64_t>(
+        raw != AV_NOPTS_VALUE && stream->time_base.den > 0
+            ? state->timeline.map(zm::capture::PtsTimeline::Video,
+                                  av_rescale_q(raw, stream->time_base, {1, 1000000}), av_gettime_relative())
+            : state->timeline.map_missing(zm::capture::PtsTimeline::Video, av_gettime_relative()));
     
     // Validate the frame data by checking for common codec start patterns
     bool valid_frame = false;
@@ -631,9 +663,11 @@ void StreamManager::publish_audio_packet(StreamState* state, const StreamConfig&
     hdr.bytes = state->packet->size;
     hdr.flags = 0;
     int64_t pts = (state->packet->pts != AV_NOPTS_VALUE) ? state->packet->pts : state->packet->dts;
-    hdr.pts_usec = (pts != AV_NOPTS_VALUE)
-                       ? av_rescale_q(pts, astream->time_base, AVRational{1, 1000000})
-                       : av_gettime();
+    hdr.pts_usec = static_cast<uint64_t>(
+        pts != AV_NOPTS_VALUE
+            ? state->timeline.map(zm::capture::PtsTimeline::Audio,
+                                  av_rescale_q(pts, astream->time_base, AVRational{1, 1000000}), av_gettime_relative())
+            : state->timeline.map_missing(zm::capture::PtsTimeline::Audio, av_gettime_relative()));
 
     std::vector<uint8_t>& frame_buf = state->audio_frame_buf;
     frame_buf.resize(sizeof(zm_frame_hdr_t) + state->packet->size);

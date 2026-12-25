@@ -204,6 +204,13 @@ set_target_properties(test_detect_postprocess PROPERTIES
 )
 add_test(NAME DetectOnnxTest COMMAND $<TARGET_FILE:test_detect_postprocess>)
 
+# Region boxes, surface lifetime and the GPU fault policy, on a fake backend.
+add_executable(test_detect_run tests/test_detect_run.cpp)
+target_include_directories(test_detect_run PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(test_detect_run PRIVATE GTest::gtest_main)
+set_target_properties(test_detect_run PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+add_test(NAME DetectRunTest COMMAND $<TARGET_FILE:test_detect_run>)
+
 # CUDA preprocessing vs ONNX Runtime ordering (needs an NVIDIA GPU; skips without one).
 if(ZM_WITH_CUDA)
     add_executable(test_cuda_sync tests/test_cuda_sync.cpp detect_cuda.cpp detect_cuda.cu detect_engine.cpp)

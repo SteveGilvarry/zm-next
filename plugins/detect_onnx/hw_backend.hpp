@@ -49,6 +49,8 @@ struct DeviceTensor {
     void* ptr = nullptr;
     int net = 0;
     zm::detect::Letterbox lb;
+    int org_x = 0, org_y = 0;   // where in the surface the picture was cropped from; infer()'s boxes
+                                // are relative to it (detect_run.hpp adds it back)
     bool valid() const { return ptr != nullptr; }
 };
 
@@ -120,7 +122,8 @@ public:
     // whole frame. Consume the tensor (infer) before the next preprocess on this thread.
     virtual DeviceTensor preprocess(const Surface& s, Region crop = {}) = 0;
 
-    // Run inference on a device tensor; boxes are mapped to source pixels.
+    // Run inference on a device tensor; boxes are in source pixels from t.org_x/org_y.
+    // Callers want detect() in detect_run.hpp.
     virtual std::vector<Detection> infer(const DeviceTensor& t, float conf,
                                          const std::vector<int>& allow = {}) = 0;
 };

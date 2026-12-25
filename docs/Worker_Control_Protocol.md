@@ -139,8 +139,10 @@ Sent to every peer right after accept, before the cached HELLO/snapshot/keyframe
 }
 ```
 
-- `state`: `unconfigured` | `configuring` | `running` | `failed` (the last configure validated but
-  its pipeline would not load; the worker has no pipeline until the next configure).
+- `state`: `unconfigured` | `configuring` | `running` | `failed` (the pipeline
+  would not load, or the camera input, a recorder or a stage in front of a recorder did not start;
+  the worker has no pipeline until the next configure). Any other plugin that doesn't start is left
+  out: the state is `running` and a `worker_degraded` names it.
 - `pipeline_hash`: SHA-256 of the active pipeline (keys sorted, compact) with every secret value
   replaced by `"<secret>"`. Secret values are those at keys marked `x-secret` in the plugin's schema,
   at `password`, `username`, `auth_header`, `api_key`, `token`, `secret` for any plugin, and wherever
@@ -230,7 +232,9 @@ The worker:
 4. **Applies**. `apply: "restart"` stops the running pipeline and starts the new one inside the same
    process: the socket, its clients and the worker's state survive. A later `apply: "hot"` lets
    plugins that implement an optional `reconfigure` hook change settings without stopping.
-5. Responds `ok:true` with `data.pipeline_hash`, then emits `worker_state` `running`.
+5. Responds `ok:true` with `data.pipeline_hash`, then emits `worker_state` `running`. If the pipeline
+   can't record as configured it responds `apply_failed` with `data.error` naming the plugin, and
+   emits `failed`.
 
 The same message rotates a password: configure again with a new `secrets` map.
 
@@ -299,7 +303,7 @@ outage and then at most once a minute.
 | `0x0201` | state_changed | the alarm state changes (canonical, emitted by zm-next since 2026-12-05) | see "Trigger and alarm state" |
 | **`0x0401`** | worker_state | state changes | `state`, `pipeline_hash`, `reason` |
 | **`0x0402`** | stream_auth_failed | camera answered 401/403 | `stream_id`, `retry_in_sec` |
-| **`0x0403`** | worker_degraded | a dependency is down (e.g. shared inference daemon) and a stage is skipped | `component`, `effect` |
+| **`0x0403`** | worker_degraded | a dependency is down (the shared inference daemon, the GPU, a model) or a plugin did not start, and a stage is skipped | `component`, `effect`, `degraded`, `reason` |
 
 **Auth backoff.** On 401/403 capture stops normal reconnect backoff and waits 60 s, doubling to 15
 min, publishing `stream_auth_failed` each time. A successful login, or (once built) a configure with

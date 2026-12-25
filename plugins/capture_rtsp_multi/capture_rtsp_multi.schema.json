@@ -42,8 +42,14 @@
           },
           "max_retry_attempts": {
             "type": "integer",
-            "default": 5,
+            "default": -1,
             "description": "Consecutive failed connects before giving up; 0 or negative retries forever."
+          },
+          "read_timeout_ms": {
+            "type": "integer",
+            "minimum": 100,
+            "default": 10000,
+            "description": "Reconnect when the camera hasn't answered, or has sent no video, for this long."
           },
           "retry_delay_ms": {
             "type": "integer",
@@ -95,8 +101,14 @@
     },
     "max_retry_attempts": {
       "type": "integer",
-      "default": 5,
+      "default": -1,
       "description": "Consecutive failed connects before giving up; 0 or negative retries forever."
+    },
+    "read_timeout_ms": {
+      "type": "integer",
+      "minimum": 100,
+      "default": 10000,
+      "description": "Reconnect when the camera hasn't answered, or has sent no video, for this long."
     },
     "retry_delay_ms": {
       "type": "integer",
