@@ -90,6 +90,7 @@ if(ZM_ALL_PLUGINS)
     zm_add_plugin(lpr)
     zm_add_plugin(tracker)
     zm_add_plugin(analytics_rules)
+    zm_add_plugin(vehicle_speed)
     zm_add_plugin(alert_policy)
     zm_add_plugin(audio_detect)
     zm_add_plugin(describe_vlm)
@@ -114,6 +115,13 @@ find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
     add_test(NAME PluginSchemaCheck
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/check_plugin_schemas.py)
+endif()
+
+# The vehicle_speed calibration page repeats the plugin's road fit in JavaScript.
+find_program(NODE_EXECUTABLE node)
+if(NODE_EXECUTABLE)
+    add_test(NAME SpeedCalibrationPageTest
+             COMMAND ${NODE_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/test_speed_calibration.mjs)
 endif()
 
 # Shared header-only helpers in plugins/common (no library to build, tests only).

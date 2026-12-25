@@ -121,6 +121,9 @@ settings via the cached `ZM_FFMPEG_INCLUDES` / `ZM_FFMPEG_LIBDIRS` / `ZM_FFMPEG_
 - `lpr` — licence plate reader below the tracker: one `plate_pass` per vehicle visit, from every view
   of it (`engine.cpp`), optional daily log. Model tests run only with `ZM_LPR_MODELS` set to a folder
   holding `det.onnx` and `ocr.onnx`. Never commit real plates or log plate text.
+- `vehicle_speed` — one `vehicle_speed` event per vehicle per pass, from `tracked_detection` and a road
+  calibration made with `tools/speed_calibration.html`. The maths is in `speed_core.hpp`; the page repeats
+  the calibration part in JavaScript for its preview, so change both (`SpeedCalibrationPageTest`).
 - `privacy_mask` — static polygons and dynamic person/face/plate masking from detection events.
 - `output_mqtt`, `output_webhook` — event outputs. There is no live-video output plugin: media goes
   over the worker socket to zm-api, which serves WebRTC / HLS / MSE. (`output_webrtc`, `output_mse`

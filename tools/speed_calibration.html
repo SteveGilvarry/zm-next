@@ -1,0 +1,598 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Road calibration for vehicle_speed</title>
+<style>
+:root { --asphalt:#3a4046; --kerb:#5b636b; --panel:#eef1f0; --ink:#1c2226; --soft:#56616a; --line:#c3cac8;
+        --mark:#e0126f; --lane:#1465bb; --good:#1b7a45; --bad:#b3261e; }
+* { box-sizing:border-box; }
+body { margin:0; height:100vh; display:grid; grid-template-columns:360px 1fr; color:var(--ink); background:var(--asphalt);
+       font:15px/1.45 "Avenir Next","Segoe UI Variable Text","Segoe UI",system-ui,sans-serif; }
+#side { background:var(--panel); overflow:auto; padding:20px 20px 32px; }
+h1 { font-size:21px; line-height:1.2; margin:0 0 4px; font-weight:650; }
+h2 { font-size:15px; margin:24px 0 6px; font-weight:650; }
+p { margin:0 0 8px; } .soft { color:var(--soft); }
+#next { background:var(--ink); color:#fff; border-radius:4px; padding:12px 14px; margin:14px 0 0; font-weight:550; }
+#stage { display:grid; grid-template-rows:3fr 2fr; gap:6px; padding:6px; min-width:0; min-height:0; }
+#stage.one { grid-template-rows:1fr; } #stage.one #mapPane { display:none; }
+#clip { position:absolute; left:8px; right:8px; bottom:8px; display:flex; gap:6px; align-items:center; background:var(--panel); border-radius:4px; padding:6px 8px; } #clip[hidden], #clip .gone { display:none; } #time { flex:1; min-width:80px; accent-color:var(--mark); } select { font:inherit; font-size:14px; max-width:180px; }
+.pane { position:relative; min-height:0; min-width:0; background:#2c3135; border-radius:3px; overflow:hidden; }
+.pane canvas { position:absolute; inset:0; width:100%; height:100%; touch-action:none; cursor:crosshair; }
+.pane.drop { outline:3px solid var(--mark); outline-offset:-3px; }
+.empty { position:absolute; inset:0; display:grid; place-content:center; justify-items:center; gap:10px; color:#e8ecea; text-align:center; padding:20px; }
+.empty p { max-width:46ch; } .has .empty { display:none; }
+.tools { position:absolute; left:8px; top:8px; display:none; gap:4px; flex-wrap:wrap; } .has .tools { display:flex; }
+button, .file { font:inherit; font-size:14px; border:1px solid var(--line); background:#fff; color:var(--ink); border-radius:4px; padding:6px 11px; cursor:pointer; display:inline-block; }
+button:hover, .file:hover { border-color:var(--kerb); }
+button[aria-pressed=true] { background:var(--mark); border-color:var(--mark); color:#fff; }
+button.main { background:var(--ink); border-color:var(--ink); color:#fff; } button[hidden] { display:none; } button:disabled { opacity:.45; cursor:default; }
+:focus-visible, .file:focus-within { outline:3px solid var(--lane); outline-offset:2px; }
+.file input { position:absolute; opacity:0; width:1px; height:1px; }
+input[type=number], textarea { font:inherit; font-size:14px; border:1px solid var(--line); border-radius:4px; padding:5px 7px; background:#fff; color:var(--ink); }
+input[type=number] { width:82px; margin-left:4px; }
+.row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:0 0 8px; }
+table { border-collapse:collapse; width:100%; font-size:14px; font-variant-numeric:tabular-nums; }
+td, th { text-align:left; padding:3px 6px 3px 0; font-weight:400; } th { color:var(--soft); }
+td input[type=number] { width:68px; } td button { padding:1px 8px; }
+.dot { display:inline-grid; place-content:center; min-width:22px; height:22px; border-radius:11px; background:var(--mark); color:#fff; font-size:13px; font-weight:650; }
+.off { color:var(--bad); font-weight:650; } .ok { color:var(--good); font-weight:650; }
+textarea { width:100%; height:150px; resize:vertical; font-family:ui-monospace,Menlo,Consolas,monospace; font-size:12px; }
+label.radio { display:block; margin:0 0 4px; }
+@media (max-width:820px) { body { display:block; height:auto; } #stage { height:130vh; } }
+</style>
+</head>
+<body>
+<main id="side">
+  <h1>Road calibration</h1>
+  <p class="soft">Shows the speed plugin how the camera picture lies on the road. Pictures stay on this computer.</p>
+  <div id="next" role="status" aria-live="polite"></div>
+
+  <h2>Where the distances come from</h2>
+  <label class="radio"><input type="radio" name="src" value="car" checked> My car driving past</label>
+  <label class="radio"><input type="radio" name="src" value="map"> An aerial photo or map screenshot</label>
+  <label class="radio"><input type="radio" name="src" value="tape"> A tape measure</label>
+  <div id="carBox"><div class="row"><label>Wheelbase <input type="number" id="base" min="0" step="any"> m</label><label>Road width <input type="number" id="acrossM" min="0" step="any"> m</label></div>
+    <p class="soft">The wheelbase is the distance between the front and rear axles, from the handbook. Measure the road kerb to kerb, or use the measuring tool of an online map. Drive past once each way, straight and steady, and note the GPS speed.</p></div>
+  <div id="scaleBox" class="row"><label>Length of the scale line <input type="number" id="scaleM" min="0" step="any"> m</label></div>
+  <p id="tapeHelp" class="soft" hidden>Pick a corner to measure from. Along is metres along the road, across is metres over it.</p>
+
+  <h2 id="listTitle">Matching points</h2>
+  <table id="points"></table>
+  <p id="fit"></p>
+
+  <h2>Check it</h2>
+  <p id="measured" class="soft">Use Measure on the camera picture across something you know, such as a lane or a parked car.</p>
+
+  <h2>After a drive-past</h2>
+  <p class="soft">Drive past at a steady speed, by GPS if you can, and enter both speeds.</p>
+  <div class="row"><label>GPS <input type="number" id="gps" min="0" step="any"></label>
+    <label>Reported <input type="number" id="rep" min="0" step="any"></label></div>
+  <p id="factor" class="soft"></p>
+
+  <h2>Settings for the plugin</h2>
+  <textarea id="out" readonly aria-label="Settings for the plugin" placeholder="These appear once four points match."></textarea>
+  <div class="row" style="margin-top:8px"><button class="main" id="copy" disabled>Copy settings</button><button id="open">Open saved settings</button></div>
+  <p id="note" role="status"></p>
+</main>
+
+<div id="stage">
+  <section class="pane" id="camPane" aria-label="Camera picture"><canvas></canvas>
+    <div class="empty"><p id="camHelp"></p><label class="file"><span id="camOpen"></span><input type="file" accept="image/*,video/*" multiple></label></div>
+    <div class="tools"><button data-tool="point">Points</button><button data-tool="line">Trace a kerb</button><button data-tool="across">Road width</button><button data-tool="arrow">Road direction</button><button data-tool="measure">Measure</button><button data-undo>Undo</button><label class="file">Open another<input type="file" accept="image/*,video/*" multiple></label></div>
+    <div id="clip" hidden><select id="which" aria-label="Clip or picture"></select><button data-step="-0.2">Back</button><button data-step="-0.04">Back one frame</button><input type="range" id="time" min="0" step="0.01" aria-label="Position in the clip"><button data-step="0.04">Forward one frame</button><button data-step="0.2">Forward</button></div>
+  </section>
+  <section class="pane" id="mapPane" aria-label="Aerial photo or map"><canvas></canvas>
+    <div class="empty"><p>Drop in an aerial photo or map screenshot of the same stretch of road. Include its scale bar.</p><label class="file">Open aerial photo<input type="file" accept="image/*"></label></div>
+    <div class="tools"><button data-tool="point">Points</button><button data-tool="scale">Scale line</button><label class="file">Change picture<input type="file" accept="image/*"></label></div>
+  </section>
+</div>
+
+<script id="solver">
+// The same calibration as plugins/vehicle_speed/speed_core.hpp, for the live preview.
+// The plugin works everything out again from the points, so this only has to agree.
+// Checked by tools/test_speed_calibration.mjs.
+const RoadSolver = (() => {
+  const hyp = Math.hypot;
+  function linear(A, b, n) {
+    const big = Math.max(...A.map(Math.abs));
+    for (let c = 0; c < n; c++) {
+      let p = c;
+      for (let r = c + 1; r < n; r++) if (Math.abs(A[r*n+c]) > Math.abs(A[p*n+c])) p = r;
+      if (!(Math.abs(A[p*n+c]) > big * 1e-13)) return false;
+      if (p !== c) { for (let k = 0; k < n; k++) [A[p*n+k], A[c*n+k]] = [A[c*n+k], A[p*n+k]]; [b[p], b[c]] = [b[c], b[p]]; }
+      for (let r = c + 1; r < n; r++) { const f = A[r*n+c] / A[c*n+c]; for (let k = c; k < n; k++) A[r*n+k] -= f * A[c*n+k]; b[r] -= f * b[c]; }
+    }
+    for (let r = n - 1; r >= 0; r--) { for (let k = r + 1; k < n; k++) b[r] -= A[r*n+k] * b[k]; b[r] /= A[r*n+r]; }
+    return true;
+  }
+  const cross = (o, a, b) => (a[0]-o[0])*(b[1]-o[1]) - (a[1]-o[1])*(b[0]-o[0]);
+  function hull(pts) {
+    const p = [...pts].sort((a, b) => a[0]-b[0] || a[1]-b[1]), h = [];
+    for (let pass = 0; pass < 2; pass++) {
+      const base = h.length;
+      for (const q of p) { while (h.length >= base + 2 && cross(h[h.length-2], h[h.length-1], q) <= 0) h.pop(); h.push(q); }
+      h.pop(); p.reverse();
+    }
+    return h;
+  }
+  class Fit {
+    constructor(w, h) { this.cx = w/2; this.cy = h/2; this.r = w/2; this.k = 0; }
+    undistort([px, py]) { const x = (px-this.cx)/this.r, y = (py-this.cy)/this.r, d = 1 + this.k*(x*x+y*y); return [x/d, y/d]; }
+    toImage([X, Y]) {
+      const h = this.h, w = h[6]*X + h[7]*Y + h[8]; if (w < 1e-6) return null;
+      const x = (h[0]*X+h[1]*Y+h[2])/w, y = (h[3]*X+h[4]*Y+h[5])/w, disc = 1 - 4*this.k*(x*x+y*y); if (disc < 0) return null;
+      const s = 2/(1+Math.sqrt(disc)); return [this.cx + x*s*this.r, this.cy + y*s*this.r];
+    }
+    toRoad(px) { const [x, y] = this.undistort(px), g = this.g, w = g[6]*x+g[7]*y+g[8]; return [(g[0]*x+g[1]*y+g[2])/w, (g[3]*x+g[4]*y+g[5])/w]; }
+    plane(pts) {
+      const n = pts.length, u = pts.map(p => this.undistort(p.image)), mean = (a, i) => a.reduce((s, q) => s + q[i], 0)/n;
+      const R = pts.map(p => p.road), mr = [mean(R,0), mean(R,1)], mi = [mean(u,0), mean(u,1)];
+      const sr = R.reduce((s, q) => s + hyp(q[0]-mr[0], q[1]-mr[1]), 0)/n, si = u.reduce((s, q) => s + hyp(q[0]-mi[0], q[1]-mi[1]), 0)/n;
+      if (sr < 1e-9 || si < 1e-9) return false;
+      const road = R.map(q => [(q[0]-mr[0])/sr, (q[1]-mr[1])/sr]), ring = hull(road);
+      let area = 0; for (let i = 1; i + 1 < ring.length; i++) area += cross(ring[0], ring[i], ring[i+1])/2;
+      if (ring.length < 4 || area < 0.05) return false;
+      const A = new Array(64).fill(0), b = new Array(8).fill(0);
+      road.forEach(([X, Y], i) => {
+        const x = (u[i][0]-mi[0])/si, y = (u[i][1]-mi[1])/si;
+        for (const r of [[X,Y,1,0,0,0,-x*X,-x*Y,x],[0,0,0,X,Y,1,-y*X,-y*Y,y]])
+          for (let p = 0; p < 8; p++) { b[p] += r[p]*r[8]; for (let q = 0; q < 8; q++) A[p*8+q] += r[p]*r[q]; }
+      });
+      if (!linear(A, b, 8)) return false;
+      const m = [si*b[0]+mi[0]*b[6], si*b[1]+mi[0]*b[7], si*b[2]+mi[0], si*b[3]+mi[1]*b[6], si*b[4]+mi[1]*b[7], si*b[5]+mi[1], b[6], b[7], 1], h = [];
+      for (let r = 0; r < 3; r++) h.push(m[r*3]/sr, m[r*3+1]/sr, m[r*3+2] - (m[r*3]*mr[0]+m[r*3+1]*mr[1])/sr);
+      this.h = h;
+      this.g = [h[4]*h[8]-h[5]*h[7], h[2]*h[7]-h[1]*h[8], h[1]*h[5]-h[2]*h[4], h[5]*h[6]-h[3]*h[8], h[0]*h[8]-h[2]*h[6], h[2]*h[3]-h[0]*h[5], h[3]*h[7]-h[4]*h[6], h[1]*h[6]-h[0]*h[7], h[0]*h[4]-h[1]*h[3]];
+      return true;
+    }
+    miss(p) { const q = this.toImage(p.road); return q ? hyp(q[0]-p.image[0], q[1]-p.image[1]) : Infinity; }
+    misfit(pts, lines) {
+      let sum = 0;
+      for (const l of lines) {
+        if (l.length < 3) continue;
+        const u = l.map(p => this.undistort(p)), n = u.length, mx = u.reduce((s, p) => s+p[0], 0)/n, my = u.reduce((s, p) => s+p[1], 0)/n;
+        let xx = 0, xy = 0, yy = 0; for (const p of u) { xx += (p[0]-mx)**2; xy += (p[0]-mx)*(p[1]-my); yy += (p[1]-my)**2; }
+        const a = 0.5*Math.atan2(2*xy, xx-yy), e = l[n-1], f = u[n-1], len = hyp(f[0]-u[0][0], f[1]-u[0][1]), px = hyp(e[0]-l[0][0], e[1]-l[0][1]);
+        for (const p of u) sum += ((-(p[0]-mx)*Math.sin(a) + (p[1]-my)*Math.cos(a))*px/Math.max(len, 1e-9))**2;
+      }
+      if (pts.length > 4) { if (!this.plane(pts)) return Infinity; for (const p of pts) sum += this.miss(p)**2; }
+      return sum;
+    }
+  }
+  // input: {frame:[w,h], points:[{image,road}], straight_lines:[[[x,y]..]..]}
+  function solve(input) {
+    const pts = input.points, lines = input.straight_lines || [], f = new Fit(...input.frame);
+    if (pts.length < 4) return { error: 'at least 4 points are needed' };
+    if (pts.length > 5 || lines.some(l => l.length >= 3)) {
+      const score = k => { f.k = k; return f.misfit(pts, lines); };
+      let best = Infinity, k0 = 0;
+      for (let i = 0; i <= 40; i++) { const k = -0.6 + i*0.02, s = score(k); if (s < best) { best = s; k0 = k; } }
+      let a = k0-0.02, b = k0+0.02;
+      for (let i = 0; i < 40; i++) { const m1 = a+(b-a)/3, m2 = b-(b-a)/3; if (score(m1) < score(m2)) b = m2; else a = m1; }
+      f.k = (a+b)/2;
+    }
+    if (!f.plane(pts)) return { error: 'the points lie almost on one line; add some on the other side of the road' };
+    f.misses = pts.map(p => f.miss(p));
+    f.error_px = Math.sqrt(f.misses.reduce((s, m) => s + m*m, 0)/pts.length);
+    if (!Number.isFinite(f.error_px)) return { error: 'these points do not fit one flat road; check they are paired correctly' };
+    return f;
+  }
+  // The one point without which the others agree far better, and how far out it is in
+  // metres. A wrong point drags its neighbours off too, so the largest miss does not
+  // name it. Needs six: with fewer, the rest always agree.
+  function suspect(input, fit) {
+    if (input.points.length < 6 || fit.error_px < 3) return null;
+    let best = null;
+    input.points.forEach((p, i) => {
+      const f = solve({ ...input, points: input.points.filter((_, j) => j !== i) });
+      if (f.error || (best && f.error_px >= best.rest)) return;
+      const r = f.toRoad(p.image); best = { index: i, rest: f.error_px, metres: hyp(r[0]-p.road[0], r[1]-p.road[1]) };
+    });
+    return best && best.rest < 0.4 * fit.error_px && best.metres > 0.25 ? best : null;
+  }
+  // Turn the road axes so that x runs along `arrow` (two picture points) from the first point.
+  function align(points, fit, arrow) {
+    const [a, b] = arrow.map(p => fit.toRoad(p)), len = hyp(b[0]-a[0], b[1]-a[1]), c = (b[0]-a[0])/len, s = (b[1]-a[1])/len, o = points[0].road;
+    return points.map(p => ({ image: p.image, road: [(p.road[0]-o[0])*c + (p.road[1]-o[1])*s, -(p.road[0]-o[0])*s + (p.road[1]-o[1])*c] }));
+  }
+
+  // ---- From a car of known wheelbase driving past. Each shot has the picture points
+  // where its front and rear tyre touch the road. The tyres are a known distance apart,
+  // and each pass is a straight line, which between them fix the lens and the camera's
+  // focal length, tilt, roll and height.
+  function invert(H, n) {
+    const out = new Array(n*n);
+    for (let c = 0; c < n; c++) { const A = [...H], e = new Array(n).fill(0); e[c] = 1; if (!linear(A, e, n)) return null; for (let r = 0; r < n; r++) out[r*n+c] = e[r]; }
+    return out;
+  }
+  function descend(resid, x, rounds) {   // Levenberg-Marquardt with a Huber loss
+    const n = x.length, cost = e => e.reduce((s, v) => s + (Math.abs(v) < 2 ? v*v/2 : 2*Math.abs(v)-2), 0);
+    let e = resid(x), c = cost(e), lam = 1e-2, H;
+    const normal = () => {
+      const J = x.map((_, k) => { const h = 1e-5, a = [...x], b = [...x]; a[k] += h; b[k] -= h; const p = resid(a), q = resid(b); return p.map((v, i) => (v-q[i])/(2*h)); });
+      H = new Array(n*n).fill(0); const g = new Array(n).fill(0);
+      e.forEach((v, i) => { const w = Math.abs(v) < 2 ? 1 : 2/Math.abs(v); for (let p = 0; p < n; p++) { g[p] -= w*J[p][i]*v; for (let q = 0; q < n; q++) H[p*n+q] += w*J[p][i]*J[q][i]; } });
+      return g;
+    };
+    for (let it = 0; it < rounds; it++) {
+      const g = normal(); let gain = 0;
+      for (let t = 0; t < 8 && !gain; t++) {
+        const A = [...H], d = [...g]; for (let p = 0; p < n; p++) A[p*n+p] += lam*(H[p*n+p]+1e-9);
+        if (linear(A, d, n)) { const y = x.map((v, i) => v+d[i]), f = resid(y), c2 = cost(f); if (c2 < c) { gain = c-c2; x = y; e = f; c = c2; lam /= 6; } }
+        if (!gain) lam *= 6;
+      }
+      if (gain < 1e-6*(c+1e-6)) break;
+    }
+    normal(); return { x, cost: c, H };
+  }
+  // Passes along the road say little about distances across it, and at an angle those
+  // matter too. A known distance across the road settles them.
+  // input: {frame, wheelbase, shots:[{front,rear}], across: {a, b, metres}, straight_lines}; the last two optional
+  // Returns points for solve(), how far each shot's wheelbase is out in metres, and the
+  // likely error in speeds as a percentage.
+  function fromCar(input) {
+    const [W, Hh] = input.frame, half = W/2, base = input.wheelbase, shots = input.shots, click = Math.max(1, W*0.0004);
+    // One pass each way; which way shows in which tyre is in front.
+    const main = shots.reduce((s, q) => [s[0]+Math.abs(q.front[0]-q.rear[0]), s[1]+Math.abs(q.front[1]-q.rear[1])], [0, 0]), axis = main[0] >= main[1]*0.5 ? 0 : 1;
+    const passes = [[], []]; shots.forEach((q, i) => passes[q.front[axis] > q.rear[axis] ? 0 : 1].push(i));
+    if (shots.length < 3) return { error: `mark the tyres in at least three moments of each pass` };
+    const model = ([k, lf, tilt, roll, lh]) => {
+      const F = Math.exp(lf), h = Math.exp(lh), ct = Math.cos(tilt), st = Math.sin(tilt), cr = Math.cos(roll), sr = Math.sin(roll);
+      const flat = ([x, y]) => { const a = (x-half)/half, b = (y-Hh/2)/half, d = 1+k*(a*a+b*b); return [a/d, b/d]; };
+      const road = ([a, b]) => { const x = a/F, y = b/F, x1 = x*cr+y*sr, y1 = -x*sr+y*cr, Y = y1*ct+st, Z = -y1*st+ct; return Y > 1e-4 ? [x1/Y*h, Z/Y*h] : null; };
+      const seen = ([X, Z]) => { const y = h*ct-Z*st, z = h*st+Z*ct, x = X/z*F, v = y/z*F; return z > 1e-6 ? [x*cr-v*sr, x*sr+v*cr] : null; };
+      return { flat, road, seen };
+    };
+    const line = p => { const n = p.length, m = [0, 1].map(i => p.reduce((s, q) => s+q[i], 0)/n); let xx = 0, xy = 0, yy = 0; for (const q of p) { xx += (q[0]-m[0])**2; xy += (q[0]-m[0])*(q[1]-m[1]); yy += (q[1]-m[1])**2; } return { m, a: 0.5*Math.atan2(2*xy, xx-yy) }; };
+    const groups = passes.filter(g => g.length > 1).map(g => g.flatMap(i => [shots[i].front, shots[i].rear])), lines = [...groups, ...(input.straight_lines || []).filter(l => l.length >= 3)];
+    const across = input.across, count = shots.length + (across ? 1 : 0) + lines.reduce((s, l) => s+l.length, 0) + 7;
+    const resid = x => {
+      const c = model(x), out = [];
+      for (const q of across ? [...shots, { front: across.a, rear: across.b, base: across.metres }] : shots) {   // known distances, as pixels out of place
+        const base = q.base || input.wheelbase, a = c.flat(q.front), b = c.flat(q.rear), A = c.road(a), B = c.road(b); if (!A || !B) return new Array(count).fill(1e3);
+        const d = hyp(A[0]-B[0], A[1]-B[1]) || 1e-9, m = [(A[0]+B[0])/2, (A[1]+B[1])/2], u = [(A[0]-B[0])/d*base/2, (A[1]-B[1])/d*base/2], p = c.seen([m[0]+u[0], m[1]+u[1]]), r = c.seen([m[0]-u[0], m[1]-u[1]]);
+        if (!p || !r) return new Array(count).fill(1e3);
+        out.push((hyp(p[0]-r[0], p[1]-r[1])-hyp(a[0]-b[0], a[1]-b[1]))*half/(1.4*click));
+      }
+      for (const l of lines) { const p = l.map(c.flat), f = line(p); for (const q of p) out.push((-(q[0]-f.m[0])*Math.sin(f.a)+(q[1]-f.m[1])*Math.cos(f.a))*half/click); }
+      let turn = 0;   // both passes follow the same road
+      if (groups.length === 2) { const [a, b] = groups.map(g => line(g.map(q => c.road(c.flat(q)))).a); turn = Math.atan(Math.tan(a-b))/0.02; }
+      let skew = 0;   // the road width was clicked roughly square across
+      if (across) { const p = c.road(c.flat(across.a)), q = c.road(c.flat(across.b)), a = line(groups.length ? groups[0].map(v => c.road(c.flat(v))) : [p, q]).a; if (p && q && groups.length) skew = Math.atan(1/Math.tan(Math.atan2(p[1]-q[1], p[0]-q[0])-a))/0.07; }
+      out.push(Math.max(-50, Math.min(50, skew)), turn, (x[0]+0.15)/0.3, (x[1]-0.3)/0.6, (x[2]-0.3)/0.5, x[3]/0.15, (x[4]-1.1)/0.8);
+      return out;
+    };
+    let best = null;
+    for (const k of [0, -0.35]) for (const lf of [-0.2, 0.3, 0.9]) for (const t of [0.05, 0.3, 0.6]) { const f = descend(resid, [k, lf, t, 0, 1.1], 12); if (!best || f.cost < best.cost) best = f; }
+    best = descend(resid, best.x, 60);
+    const c = model(best.x), R = shots.map(q => [q.front, q.rear].map(p => c.road(c.flat(p))));
+    if (R.some(q => !q[0] || !q[1])) return { error: 'the tyre points do not fit a road; check that front and rear are the right way round' };
+    // Speeds are distances along the road: see how far those move for likely click errors.
+    const d = line((groups[0] || shots.flatMap(q => [q.front, q.rear])).map(p => c.road(c.flat(p)))).a, u = [Math.cos(d), Math.sin(d)], turnTo = p => [p[0]*u[0]+p[1]*u[1], -p[0]*u[1]+p[1]*u[0]];
+    const T = R.flat().map(turnTo), lim = i => [Math.min(...T.map(t => t[i])), Math.max(...T.map(t => t[i]))], [x0, x1] = lim(0), [y0, y1] = lim(1);
+    const back = ([x, y]) => [x*u[0]-y*u[1], x*u[1]+y*u[0]], picture = (cam, p, k) => { const q = cam.seen(back(p)); if (!q) return null; const disc = 1-4*k*(q[0]**2+q[1]**2); if (disc < 0) return null; const s = 2/(1+Math.sqrt(disc)); return [half+q[0]*s*half, Hh/2+q[1]*s*half]; };
+    const wide = Math.max(y1-y0, 2), spans = [y0, (y0+y1)/2, y1].map(y => [[x0, y], [x1, y]]).concat([[[(x0+x1)/2, y0], [(x0+x1)/2, y0+wide]]]).map(s => s.map(p => picture(c, p, best.x[0])));
+    const cov = invert(best.H, 5), size = x => { const m = model(x); return spans.map(s => { const [a, b] = s.map(p => p && m.road(m.flat(p))); return a && b ? Math.log(hyp(a[0]-b[0], a[1]-b[1])) : 0; }); };
+    const e = resid(best.x).slice(0, -7), miss = e.slice(0, shots.length).map(Math.abs); let at = shots.length + (across ? 1 : 0);
+    for (const g of passes) if (g.length > 1) for (const i of g) for (let j = 0; j < 2; j++) miss[i] = Math.max(miss[i], Math.abs(e[at++]));
+    const worst = miss.indexOf(Math.max(...miss)), rms = Math.sqrt(e.reduce((s, v) => s+Math.min(v*v, 9), 0)/e.length);
+    let error_pct = 100;
+    if (cov) { const G = best.x.map((_, i) => { const a = [...best.x], b = [...best.x]; a[i] += 1e-4; b[i] -= 1e-4; const p = size(a), q = size(b); return p.map((v, j) => (v-q[j])/2e-4); });
+      const [l, m, n, side] = spans.map((_, j) => { let v = 0; for (let p = 0; p < 5; p++) for (let q = 0; q < 5; q++) v += G[p][j]*cov[p*5+q]*G[q][j]; return 200*Math.max(1, rms)*Math.sqrt(Math.max(v, 0)); });
+      error_pct = hyp(Math.max(l, m, n), side/2); }   // about half an error across the road ends up in the speed
+    // The road around the tyres, a little wider than they went, as points for the plugin.
+    const inFrame = p => p && p[0] >= 0 && p[1] >= 0 && p[0] <= W && p[1] <= Hh, points = [], mid = [(x0+x1)/2, (y0+y1)/2];
+    for (const x of [x0-1, mid[0], x1+1]) for (const y of [y0-1.5, mid[1], y1+1.5]) for (let s = 1; s > 0.3; s -= 0.05) { const q = [mid[0]+(x-mid[0])*s, mid[1]+(y-mid[1])*s], p = picture(c, q, best.x[0]); if (inFrame(p)) { points.push({ image: p.map(v => Math.round(v*10)/10), road: q }); break; } }
+    const lens = points.concat(shots.flatMap((q, i) => [{ image: q.front, road: turnTo(R[i][0]) }, { image: q.rear, road: turnTo(R[i][1]) }]));
+    return { points: points.length >= 6 ? points : lens, off: R.map(q => hyp(q[0][0]-q[1][0], q[0][1]-q[1][1])-base), error_pct, passes, odd: miss[worst] > 6 ? worst : -1, where: R.map(q => turnTo([(q[0][0]+q[1][0])/2, (q[0][1]+q[1][1])/2])[0]), height: Math.exp(best.x[4]) };
+  }
+  return { solve, suspect, align, fromCar };
+})();
+</script>
+
+<script>
+const $ = s => document.querySelector(s), dist = (a, b) => Math.hypot(a[0]-b[0], a[1]-b[1]), round = (v, n) => +v.toFixed(n);
+const S = { src: 'car', shots: [], base: null, across: [], acrossM: null, points: [], lines: [], arrow: [], measure: [], scale: [], scaleM: null, history: [], extra: {} };
+let fit = null, fitError = '', suspect = null, car = null;
+const clips = []; let clip = -1, wanted = null, seeking = false;
+
+// A picture you can zoom (wheel), pan (drag) and click on.
+class View {
+  constructor(pane, name) {
+    this.pane = pane; this.name = name; this.c = pane.querySelector('canvas'); this.tool = 'point'; this.z = 1; this.o = [0, 0]; this.drag = null;
+    new ResizeObserver(() => { this.fitTo(); draw(); }).observe(pane);
+    this.c.addEventListener('wheel', e => { e.preventDefault(); const m = this.at(e), f = Math.exp(-e.deltaY*0.0015), z = Math.min(Math.max(this.z*f, this.z0*0.8), 12);
+      this.o = [m[0]-(m[0]-this.o[0])*z/this.z, m[1]-(m[1]-this.o[1])*z/this.z]; this.z = z; draw(); }, { passive: false });
+    this.c.addEventListener('pointerdown', e => { if (!this.img) return; this.c.setPointerCapture(e.pointerId); const m = this.at(e), hit = this.hit(m); this.drag = { m, o: [...this.o], hit, moved: false }; if (hit) remember(); });
+    this.c.addEventListener('pointermove', e => { const d = this.drag; if (!d) { if (this.img) this.c.style.cursor = this.hit(this.at(e)) ? 'move' : 'crosshair'; return; }
+      const m = this.at(e); if (!d.moved && dist(m, d.m) < 4) return; d.moved = true;
+      if (d.hit) { const p = this.px(m); d.hit[0] = p[0]; d.hit[1] = p[1]; update(); } else { this.o = [d.o[0]+m[0]-d.m[0], d.o[1]+m[1]-d.m[1]]; draw(); } });
+    this.c.addEventListener('pointerup', e => { const d = this.drag; this.drag = null; if (!d) return; if (d.hit && !d.moved) S.history.pop();
+      if (!d.moved && (!d.hit || this.tool !== 'point')) { const p = this.px(this.at(e)); if (p[0] >= 0 && p[1] >= 0 && p[0] <= this.img.width && p[1] <= this.img.height) click(this, p); } });
+    pane.querySelectorAll('input[type=file]').forEach(i => i.addEventListener('change', () => { this.load([...i.files]); i.value = ''; }));
+    pane.addEventListener('dragover', e => { e.preventDefault(); pane.classList.add('drop'); });
+    pane.addEventListener('dragleave', () => pane.classList.remove('drop'));
+    pane.addEventListener('drop', e => { e.preventDefault(); pane.classList.remove('drop'); this.load([...e.dataTransfer.files]); });
+    pane.querySelectorAll('[data-tool]').forEach(b => b.addEventListener('click', () => { this.tool = b.dataset.tool; if (this.tool === 'line') S.lines.push([]); update(); }));
+  }
+  async load(files) {
+    let first = -1;
+    for (const file of files) {
+      try {
+        if (this.name === 'map') { this.show(await createImageBitmap(file)); continue; }
+        const c = file.type.startsWith('video/') ? await openVideo(file) : { name: file.name, img: await createImageBitmap(file) }, [w, h] = c.video ? [c.video.videoWidth, c.video.videoHeight] : [c.img.width, c.img.height];
+        const o = clips[0] && size(clips[0]); if (o && (S.shots.length || S.points.some(p => p.cam)) && (o[0] !== w || o[1] !== h)) { note(`${file.name} is ${w} by ${h}, but the points were marked at ${o[0]} by ${o[1]}. Use pictures of one size.`); continue; }
+        clips.push(c); if (first < 0) first = clips.length-1;
+      } catch { note(`This browser cannot open ${file.name}. ${file.type.startsWith('video/') ? 'Try Chrome or Safari, or save a few stills from the clip.' : 'Save it as JPEG or PNG and try again.'}`); }
+    }
+    if (first >= 0) go(first, 0);
+  }
+  show(img) { const same = this.img && this.img.width === img.width && this.img.height === img.height; this.img = img; this.pane.classList.add('has'); if (!same) this.fitTo(); if (this.name === 'map' && !S.scaleM) this.tool = 'scale'; update(); }
+  fitTo() { const r = this.pane.getBoundingClientRect(), d = devicePixelRatio; this.c.width = r.width*d; this.c.height = r.height*d; if (!this.img) return;
+    this.z = this.z0 = Math.min(r.width/this.img.width, r.height/this.img.height); this.o = [(r.width-this.img.width*this.z)/2, (r.height-this.img.height*this.z)/2]; }
+  at(e) { const r = this.c.getBoundingClientRect(); return [e.clientX-r.left, e.clientY-r.top]; }
+  px(m) { return [(m[0]-this.o[0])/this.z, (m[1]-this.o[1])/this.z]; }
+  sc(p) { return [p[0]*this.z+this.o[0], p[1]*this.z+this.o[1]]; }
+  handles() { const q = shotHere(), own = S.src === 'car' && this.name === 'cam' ? q ? [q.front, q.rear].filter(Boolean) : [] : S.points.map(p => p[this.name]).filter(Boolean); return this.name === 'cam' ? [...own, ...S.lines.flat(), ...S.arrow, ...S.measure, ...(S.src === 'car' ? S.across : [])] : [...own, ...S.scale]; }
+  hit(m) { return this.handles().find(p => dist(this.sc(p), m) < 11); }
+}
+const size = c => c.video ? [c.video.videoWidth, c.video.videoHeight] : [c.img.width, c.img.height];
+const once = (el, ok, ms) => new Promise((y, n) => { el.addEventListener(ok, y, { once: true }); el.addEventListener('error', n, { once: true }); if (ms) setTimeout(n, ms); });
+async function openVideo(file) {
+  const video = document.createElement('video'); video.muted = true; video.preload = 'auto'; video.playsInline = true;
+  video.style.cssText = 'position:fixed;left:0;bottom:0;width:2px;height:2px;opacity:.01;pointer-events:none'; document.body.append(video);   // on the page, or frame times go missing
+  const ready = once(video, 'loadeddata', 15000); video.src = URL.createObjectURL(file); await ready;
+  if (!video.videoWidth) throw new Error('no picture'); return { name: file.name, video, t: 0 };
+}
+// Show clip number i at t seconds. Scrubbing asks faster than video can seek, so only the latest request counts.
+async function go(i, t) {
+  wanted = [i, t]; if (seeking) return; seeking = true;
+  try {
+    while (wanted) {
+      const [n, at] = wanted, c = clips[n]; wanted = null;
+      if (c.video) {
+        const v = c.video, to = Math.min(Math.max(at, 0), v.duration || 0); let exact = null;
+        const move = !c.img || Math.abs(v.currentTime-to) > 1e-4;
+        const shown = move && v.requestVideoFrameCallback ? new Promise(y => v.requestVideoFrameCallback((_, m) => { exact = m.mediaTime; y(); })) : null;
+        if (move) { const done = once(v, 'seeked', 10000); v.currentTime = to; await done; if (shown) await Promise.race([shown, new Promise(y => setTimeout(y, 400))]); }
+        if (move) { c.at = v.currentTime; c.t = exact ?? v.currentTime; c.img = await createImageBitmap(v); }
+      }
+      clip = n; if (!wanted) { cam.show(c.img); }
+    }
+  } catch { note('The clip stopped responding at that spot. Try a little earlier or later.'); }
+  seeking = false;
+}
+function step(d) { const c = clips[clip]; if (!c) return; if (c.video) go(clip, c.at+d); else if (clips[clip+Math.sign(d)]) go(clip+Math.sign(d), 0); }
+const shotHere = () => { const c = clips[clip]; return c && S.shots.find(q => q.clip === clip && (!c.video || Math.abs(q.t-c.t) < 0.005)); };
+const complete = () => S.shots.filter(q => q.front && q.rear);
+const cam = new View($('#camPane'), 'cam'), map = new View($('#mapPane'), 'map');
+
+function remember() { S.history.push(JSON.stringify([S.points, S.lines, S.arrow, S.measure, S.scale, S.shots, S.across])); if (S.history.length > 100) S.history.shift(); }
+function undo() { const h = S.history.pop(); if (h) { [S.points, S.lines, S.arrow, S.measure, S.scale, S.shots, S.across] = JSON.parse(h); if (cam.tool === 'line' && !S.lines.length) S.lines.push([]); update(); } }
+$('[data-undo]').addEventListener('click', undo);
+addEventListener('keydown', e => { if ((e.metaKey || e.ctrlKey) && e.key === 'z' && !/INPUT|TEXTAREA/.test(document.activeElement.tagName)) { e.preventDefault(); undo(); }
+  if (e.key === 'Enter' && cam.tool === 'line' && document.activeElement.tagName !== 'BUTTON') { cam.tool = 'point'; update(); } });
+
+function click(v, p) {
+  if (v.tool === 'point' && S.src === 'car') {
+    const q = shotHere(), c = clips[clip];
+    if (q && q.front && q.rear) { note('Both tyres are marked here. Drag them to adjust, or move to another moment.'); return; }
+    remember(); note('');
+    if (!q) S.shots.push({ clip, t: c.video ? c.t : null, at: c.video ? c.at : 0, front: p, rear: null });
+    else { q[q.front ? 'rear' : 'front'] = p; update(); step(0.2); return; }
+    update(); return;
+  }
+  remember();
+  if (v.tool === 'point') { const open = S.points.find(q => !q[v.name]); if (open) open[v.name] = p; else S.points.push({ [v.name]: p, road: [null, null] }); }
+  else if (v.tool === 'line') { if (!S.lines.length) S.lines.push([]); S.lines[S.lines.length-1].push(p); }
+  else { const k = v.tool; if (S[k].length >= 2) S[k] = []; S[k].push(p); if (S[k].length === 2) { if (k === 'scale') $('#scaleM').focus(); if (k === 'across' && !S.acrossM) $('#acrossM').focus(); if (k !== 'measure') v.tool = 'point'; } }
+  update();
+}
+
+function roadOf(p) {
+  if (S.src === 'tape') return p.road && p.road.every(Number.isFinite) ? p.road : null;
+  if (!p.map || !S.scaleM || S.scale.length < 2) return null;
+  const k = S.scaleM/dist(...S.scale); return [p.map[0]*k, -p.map[1]*k];
+}
+function input() {
+  if (S.src !== 'car') return pairs();
+  const frame = [cam.img?.width, cam.img?.height], lines = S.lines.filter(l => l.length >= 3), shots = complete(); car = null;
+  if (S.base && shots.length >= 3) car = RoadSolver.fromCar({ frame, wheelbase: S.base, shots, across: hasWidth() ? { a: S.across[0], b: S.across[1], metres: S.acrossM } : null, straight_lines: lines });
+  return { frame, points: car?.points || [], straight_lines: lines };
+}
+const hasWidth = () => S.acrossM && S.across.length === 2;
+const pairs = () => ({ frame: [cam.img?.width || S.frame?.[0], cam.img?.height || S.frame?.[1]], points: S.points.filter(p => p.cam && roadOf(p)).map(p => ({ image: p.cam, road: roadOf(p) })), straight_lines: S.lines.filter(l => l.length >= 3) });
+
+function forward(inp) {   // the drawn direction, or else the long way of the points, left to right
+  if (S.arrow.length === 2) return S.arrow;
+  const R = inp.points.map(p => p.road), n = R.length, m = [0, 1].map(i => R.reduce((s, r) => s+r[i], 0)/n);
+  let xx = 0, xy = 0, yy = 0; for (const r of R) { xx += (r[0]-m[0])**2; xy += (r[0]-m[0])*(r[1]-m[1]); yy += (r[1]-m[1])**2; }
+  const a = 0.5*Math.atan2(2*xy, xx-yy), e = [-1, 1].map(s => fit.toImage([m[0]+s*Math.cos(a), m[1]+s*Math.sin(a)]));
+  return e[0] && e[1] ? (e[0][0] <= e[1][0] ? e : e.reverse()) : null;
+}
+
+let current = null;
+function update() {
+  car = null; const inp = current = input(); fit = null; fitError = car?.error || ''; suspect = null;
+  if (inp.points.length >= 4 && inp.frame[0]) { const r = RoadSolver.solve(inp); if (r.error) fitError = r.error; else { fit = r; suspect = RoadSolver.suspect(inp, r); } }
+  const isCar = S.src === 'car', bad = fit && (isCar ? car.error_pct > 10 || !hasWidth() : fit.error_px > inp.frame[0]*0.006), dir = fit && forward(inp);
+  $('#stage').classList.toggle('one', S.src !== 'map'); $('#scaleBox').style.display = S.src === 'map' ? '' : 'none'; $('#carBox').hidden = !isCar;
+  $('#listTitle').textContent = isCar ? 'Marked moments' : 'Matching points'; cam.pane.querySelector('[data-tool=point]').textContent = isCar ? 'Tyres' : 'Points'; cam.pane.querySelector('[data-tool=across]').hidden = !isCar; if (!isCar && cam.tool === 'across') cam.tool = 'point';
+  $('#camHelp').textContent = isCar ? 'Drop in the clip of your car driving past, or a few stills from it, full size.' : 'Drop in a still from the camera, full size, with the road empty.'; $('#camOpen').textContent = isCar ? 'Open clip or stills' : 'Open camera picture'; clipBar(); $('#tapeHelp').hidden = S.src !== 'tape';
+  for (const v of [cam, map]) v.pane.querySelectorAll('[data-tool]').forEach(b => b.setAttribute('aria-pressed', b.dataset.tool === v.tool));
+  $('#next').textContent = next(inp, bad); isCar ? moments() : table(inp);
+  const used = S.points.filter(p => p.cam && roadOf(p)), odd = suspect && S.points.indexOf(used[suspect.index])+1;
+  const which = odd ? ` Point ${odd} looks out by ${suspect.metres < 1 ? Math.round(suspect.metres*100)+' cm' : suspect.metres.toFixed(1)+' m'}; the others agree without it.` : '';
+  $('#fit').className = fit && !bad && !odd ? 'ok' : fitError || bad || odd ? 'off' : 'soft';
+  $('#fit').textContent = fitError ? `Not usable yet: ${fitError}.` : bad ? `The points disagree by ${fit.error_px.toFixed(0)} pixels, too much to use.` + (which || (inp.points.length < 6 ? ' A wide lens can cause this too: trace a kerb, or add another point to find out.' : ' More than one may be wrong; check the scale line too.'))
+    : fit ? inp.points.length === 4 ? 'Four points always fit, even with a mistake in one. Add two more to check them.' : `The points agree to ${fit.error_px.toFixed(1)} pixels.` + which : 'Pick spots flat on the road, spread out, on both sides of it: ends of lane lines, drain covers, driveway corners.';
+  if (isCar) carText(bad);
+  $('#measured').textContent = fit && S.measure.length === 2 ? `That is ${dist(fit.toRoad(S.measure[0]), fit.toRoad(S.measure[1])).toFixed(2)} m along the ground.` : clipSpeeds() || 'Use Measure on the camera picture across something you know, such as a lane or a parked car.';
+  const g = +$('#gps').value, r = +$('#rep').value, base = S.extra.speed_factor || 1, f = g > 0 && r > 0 ? round(g/r*base, 4) : base;
+  const okf = f >= 0.5 && f <= 2;
+  $('#factor').textContent = g > 0 && r > 0 ? okf ? `Readings will be multiplied by ${round(g/r, 3)}.` + (Math.abs(g/r-1) > 0.1 ? ' That is a big correction; check the points and the scale too.' : '') : 'These speeds are too far apart to correct for. Check the scale and the points.' : '';
+  let text = '';
+  if (fit && !bad && dir && okf) {
+    const xy = p => [round(p[0], 1), round(p[1], 1)], cfg = { ...S.extra };
+    cfg.calibration = { frame: inp.frame, points: RoadSolver.align(inp.points, fit, dir).map(p => ({ image: xy(p.image), road: p.road.map(v => round(v, 3) + 0) })) };
+    if (inp.straight_lines.length) cfg.calibration.straight_lines = inp.straight_lines.map(l => l.map(xy));
+    if (isCar && car.error_pct > 3) cfg.calibration_error_pct = Math.ceil(car.error_pct);
+    if (f !== 1) cfg.speed_factor = f; else delete cfg.speed_factor;
+    text = JSON.stringify(cfg, null, 2).replace(/\[\s+([-\d.]+),\s+([-\d.]+)\s+\]/g, '[$1, $2]');
+  }
+  $('#out').value = text; $('#copy').disabled = !text; draw(dir);
+}
+
+function clipBar() {
+  const c = clips[clip], w = $('#which'); $('#clip').hidden = !c || !(c.video || clips.length > 1); if (!c) return;
+  if (w.options.length !== clips.length) w.replaceChildren(...clips.map((q, i) => new Option(q.name, i))); w.value = clip; w.classList.toggle('gone', clips.length < 2);
+  $('#time').classList.toggle('gone', !c.video); document.querySelectorAll('#clip [data-step$="04"]').forEach(b => b.classList.toggle('gone', !c.video)); if (c.video) { $('#time').max = c.video.duration; $('#time').value = c.at; }
+}
+const way = q => { const dx = q.front[0]-q.rear[0], dy = q.front[1]-q.rear[1]; return Math.abs(dx) >= Math.abs(dy)*0.5 ? dx > 0 ? 'left to right' : 'right to left' : dy > 0 ? 'towards' : 'away'; };
+function byWay() { const g = {}; for (const q of complete()) (g[way(q)] ??= []).push(q); return g; }
+
+function carText(bad) {
+  const f = $('#fit'), g = byWay(), n = complete().length;
+  if (!n) { f.className = 'soft'; f.textContent = 'Click where the two tyres nearest the camera touch the road. Zoom in with the scroll wheel to be exact.'; return; }
+  if (fitError) { f.className = 'off'; f.textContent = `Not usable yet: ${fitError}.`; return; }
+  if (!fit) { f.className = 'soft'; f.textContent = ''; return; }
+  const odd = car.odd >= 0 ? S.shots.indexOf(complete()[car.odd])+1 : 0, one = Object.keys(g).length < 2;
+  f.className = bad || odd || one ? 'off' : 'ok';
+  f.textContent = (!hasWidth() ? 'This needs the road width too: the passes alone do not show how far apart things are across the road.' : bad ? `Too uncertain to use, about ${car.error_pct.toFixed(0)}% either way. Mark moments spread further across the picture.` : `Good to about ${Math.max(car.error_pct, 0.5).toFixed(1)}% either way. That puts the camera ${car.height.toFixed(1)} m above the road.`)
+    + (odd ? ` Moment ${odd} does not fit the others; check its tyres.` : '') + (!bad && one ? ' Only this lane will be measured until you add a pass the other way.' : '');
+}
+// The car's own speed, from the clip's clock.
+function clipSpeeds() {
+  if (!car?.where) return '';
+  const all = complete(), out = [];
+  for (const [name, g] of Object.entries(byWay())) {
+    const q = g.filter(x => x.t != null && x.clip === g[0].clip); if (q.length < 3) continue;
+    const t = q.map(x => x.t), x = q.map(k => car.where[all.indexOf(k)]), n = q.length, mt = t.reduce((a, b) => a+b)/n, mx = x.reduce((a, b) => a+b)/n, tt = t.reduce((a, b) => a+(b-mt)**2, 0);
+    if (tt > 0) out.push(`${Math.abs(t.reduce((a, b, i) => a+(b-mt)*(x[i]-mx), 0)/tt*3.6).toFixed(1)} km/h ${name}`);
+  }
+  return out.length ? `By the clip's clock your car did ${out.join(' and ')}. Compare that with the GPS.` : '';
+}
+function moments() {
+  const t = $('#points'), all = complete(), here = shotHere(); t.replaceChildren(); if (!S.shots.length) return;
+  const head = t.insertRow(); for (const h of ['', 'Direction', 'Wheelbase off by', '']) { const c = document.createElement('th'); c.textContent = h; head.append(c); }
+  S.shots.forEach((q, i) => {
+    const row = t.insertRow(), b = document.createElement('button'), k = all.indexOf(q), off = k >= 0 && car?.off ? car.off[k] : null, odd = k >= 0 && car?.odd === k;
+    b.textContent = i+1; b.setAttribute('aria-label', `Show moment ${i+1}`); b.setAttribute('aria-pressed', q === here); b.addEventListener('click', () => go(q.clip, q.at)); row.insertCell().append(b);
+    row.insertCell().textContent = k >= 0 ? way(q) : 'needs the rear tyre';
+    const o = row.insertCell(); o.textContent = off == null ? '' : `${Math.round(Math.abs(off)*100)} cm${odd ? ', check' : ''}`; o.className = odd ? 'off' : 'soft';
+    const x = document.createElement('button'); x.textContent = 'Remove'; x.setAttribute('aria-label', `Remove moment ${i+1}`); x.addEventListener('click', () => { remember(); S.shots.splice(i, 1); update(); }); row.insertCell().append(x);
+  });
+}
+
+function next(inp, bad) {
+  if (!cam.img && S.src === 'car') return 'Open the clip of your car driving past.';
+  if (!cam.img) return S.points.length ? 'Open the camera picture these settings belong to.' : 'Open a still from the camera.';
+  if (cam.tool === 'line') return 'Click along a kerb or lane line, three spots or more, then choose Points.';
+  if (cam.tool === 'across') return 'Click both kerbs, straight across the road from each other.';
+  if (cam.tool === 'arrow') return 'Click two spots along the road, in the direction to report as forward.';
+  if (cam.tool === 'measure') return fit && !bad && S.measure.length === 2 ? `${dist(...S.measure.map(p => fit.toRoad(p))).toFixed(2)} m along the ground. Click again to measure something else.` : 'Click both ends of something on the ground.';
+  if (S.src === 'map') {
+    if (!map.img) return 'Open an aerial photo or map of the same road.';
+    if (S.scale.length < 2) return 'Click both ends of the scale bar, or of anything whose length you know.';
+    if (!S.scaleM) return 'Type how long that line is, in metres.';
+  }
+  if (S.src === 'car') {
+    if (!S.base) return 'Type the wheelbase of your car, in metres.';
+    const here = shotHere(), g = byWay(), names = Object.keys(g), few = names.find(k => g[k].length < 4);
+    if (here && !here.rear) return 'Now click where the rear tyre touches the road.';
+    if (S.shots.some(q => !q.rear)) return `Moment ${S.shots.findIndex(q => !q.rear)+1} still needs its rear tyre.`;
+    if (names.length < 2 && !few && names.length) return 'Now find the pass the other way, and mark the tyres there too.';
+    if (!names.length || few) return `Find a moment with both near tyres in view and click where the front one touches the road.${few ? ` ${g[few].length} of about 6 going ${few}.` : ''}`;
+    if (S.across.length < 2) return 'Choose Road width and click both kerbs, straight across from each other.';
+    if (!S.acrossM) return 'Type the road width between those two spots, in metres.';
+    if (bad || car?.odd >= 0) return 'Check the moment marked in red, or mark a few more.';
+    return 'Check that the grid lies flat on the road, then copy the settings.';
+  }
+  const half = S.points.findIndex(p => !p.cam || (S.src === 'map' ? !p.map : !roadOf(p)));
+  if (half >= 0) return !S.points[half].cam ? `Click the same spot, point ${half+1}, on the camera picture.` : S.src === 'map' ? `Click the same spot, point ${half+1}, on the aerial photo.` : `Type where point ${half+1} is, in metres.`;
+  const n = inp.points.length;
+  if (n < 4) return `Click a spot on the road that you can find ${S.src === 'map' ? 'in both pictures' : 'with a tape'}. ${n} of at least 4.`;
+  if (n === 5 && bad && !inp.straight_lines.length) return 'Trace a kerb, or add one more point.';
+  if (bad || fitError) return 'Fix or remove the point that is out of place. Drag a point to move it.';
+  if (n < 6) return `Add ${6-n} more so that a mistake would show up.`;
+  if (!S.lines.some(l => l.length >= 3)) return 'Trace a kerb if the picture bends straight lines. Otherwise check that the grid lies flat on the road.';
+  if (S.arrow.length < 2) return 'Choose Road direction to say which way is forward, or copy the settings as they are.';
+  return 'Check that the grid lies flat on the road, then copy the settings.';
+}
+
+function table(inp) {
+  const t = $('#points'), tape = S.src === 'tape', a = document.activeElement, keep = a && a.dataset.cell, n = inp.points.length; let k = 0;
+  if (keep && t.contains(a)) { offs(); return; }   // do not rebuild the field being typed in
+  t.replaceChildren();
+  if (!S.points.length) return;
+  const head = t.insertRow(); for (const h of tape ? ['', 'Along, m', 'Across, m', 'Off by', ''] : ['', 'Off by', '']) { const c = document.createElement('th'); c.textContent = h; head.append(c); }
+  S.points.forEach((p, i) => {
+    const r = t.insertRow(), d = document.createElement('span'); d.className = 'dot'; d.textContent = i+1; r.insertCell().append(d);
+    if (tape) for (const j of [0, 1]) { const f = document.createElement('input'); f.type = 'number'; f.step = 'any'; f.dataset.cell = `${i},${j}`; f.setAttribute('aria-label', `Point ${i+1} ${j ? 'across' : 'along'}, metres`); f.value = p.road?.[j] ?? '';
+      f.addEventListener('input', () => { p.road ??= [null, null]; p.road[j] = f.value === '' ? null : +f.value; update(); }); r.insertCell().append(f); }
+    r.insertCell().dataset.off = i;
+    const x = document.createElement('button'); x.textContent = 'Remove'; x.setAttribute('aria-label', `Remove point ${i+1}`); x.addEventListener('click', () => { remember(); S.points.splice(i, 1); update(); }); r.insertCell().append(x);
+  });
+  offs();
+  function offs() { t.querySelectorAll('[data-off]').forEach(c => { const p = S.points[c.dataset.off], used = p && p.cam && roadOf(p), v = used && fit ? dist(fit.toRoad(p.cam), roadOf(p)) : null, odd = used && suspect && suspect.index === k; if (used) k++;
+    c.textContent = !used ? 'needs its match' : v == null || n < 5 ? '' : (v < 1 ? `${Math.round(v*100)} cm` : `${v.toFixed(1)} m`) + (odd ? ', check' : ''); c.className = odd ? 'off' : 'soft'; }); }
+}
+
+function draw(dir) {
+  const inp = current || input(); if (dir === undefined) dir = fit && forward(inp);
+  for (const v of [cam, map]) {
+    const g = v.c.getContext('2d'), d = devicePixelRatio; g.setTransform(d, 0, 0, d, 0, 0); g.clearRect(0, 0, v.c.width, v.c.height); if (!v.img) continue;
+    g.imageSmoothingEnabled = v.z < 2; g.drawImage(v.img, v.o[0], v.o[1], v.img.width*v.z, v.img.height*v.z);
+    const path = (pts, w, col) => { g.beginPath(); let on = false; for (const p of pts) { if (!p) { on = false; continue; } const s = v.sc(p); on ? g.lineTo(...s) : g.moveTo(...s); on = true; } g.lineWidth = w; g.strokeStyle = col; g.stroke(); };
+    const dotted = (pts, col) => { path(pts, 5, 'rgba(255,255,255,.85)'); path(pts, 2.5, col); for (const p of pts) { g.beginPath(); g.arc(...v.sc(p), 5, 0, 7); g.fillStyle = col; g.fill(); g.lineWidth = 2; g.strokeStyle = '#fff'; g.stroke(); } };
+    if (v === cam && fit && dir && fit.error_px <= inp.frame[0]*0.006) {   // a metre grid lying on the road, square to its direction
+      const [a, b] = dir.map(p => fit.toRoad(p)), L = dist(a, b), c = (b[0]-a[0])/L, s = (b[1]-a[1])/L, R = inp.points.map(p => [p.road[0]*c+p.road[1]*s, -p.road[0]*s+p.road[1]*c]);
+      const lim = i => [Math.floor(Math.min(...R.map(r => r[i]))), Math.ceil(Math.max(...R.map(r => r[i])))], X = lim(0), Y = lim(1), big = Math.max(X[1]-X[0], Y[1]-Y[0]), st = big > 80 ? 5 : 1;
+      const im = (x, y) => fit.toImage([x*c-y*s, x*s+y*c]);
+      if (big < 1000) for (const [U, V, f] of [[X, Y, (u, w) => im(u, w)], [Y, X, (u, w) => im(w, u)]])
+        for (let u = U[0]; u <= U[1]; u += st) { const l = []; for (let i = 0; i <= 24; i++) l.push(f(u, V[0]+(V[1]-V[0])*i/24)); const five = (u-U[0])%(5*st) === 0; path(l, five ? 3.5 : 2, 'rgba(0,0,0,.35)'); path(l, five ? 2 : 1, 'rgba(255,255,255,.9)'); }
+      const s0 = v.sc(dir[0]), s1 = v.sc(dir[1]), an = Math.atan2(s1[1]-s0[1], s1[0]-s0[0]), m = v.sc(im((X[0]+X[1])/2, (Y[0]+Y[1])/2) || dir[0]);
+      g.save(); g.translate(...m); g.rotate(an); g.beginPath(); g.moveTo(-34, -5); g.lineTo(14, -5); g.lineTo(14, -14); g.lineTo(36, 0); g.lineTo(14, 14); g.lineTo(14, 5); g.lineTo(-34, 5); g.closePath(); g.fillStyle = '#fff'; g.strokeStyle = '#1c2226'; g.lineWidth = 1.5; g.fill(); g.stroke(); g.restore();
+    }
+    if (v === cam) { S.lines.forEach(l => dotted(l, '#1465bb')); dotted(S.arrow, '#1c2226'); dotted(S.measure, '#1b7a45'); if (S.src === 'car') dotted(S.across, '#1b7a45'); } else dotted(S.scale, '#1b7a45');
+    g.font = '650 13px system-ui'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    if (S.src === 'car' && v === cam) {
+      const here = shotHere();
+      for (const q of S.shots) if (q !== here && q.rear) for (const p of [q.front, q.rear]) { g.beginPath(); g.arc(...v.sc(p), 4, 0, 7); g.fillStyle = '#fff'; g.fill(); g.lineWidth = 2; g.strokeStyle = '#e0126f'; g.stroke(); }
+      if (here) { if (here.rear) dotted([here.front, here.rear], '#e0126f'); if (here.front) mark(here.front, 'F'); if (here.rear) mark(here.rear, 'R'); }
+      continue;
+    }
+    S.points.forEach((p, i) => { if (p[v.name]) mark(p[v.name], i+1); });
+    function mark(at, label) { const [x, y] = v.sc(at);   // the exact spot stays visible in the middle
+      g.beginPath(); g.arc(x, y, 7, 0, 7); g.lineWidth = 5; g.strokeStyle = '#fff'; g.stroke(); g.lineWidth = 2.5; g.strokeStyle = '#e0126f'; g.stroke();
+      g.beginPath(); g.arc(x+17, y-15, 11, 0, 7); g.fillStyle = '#e0126f'; g.fill(); g.fillStyle = '#fff'; g.fillText(label, x+17, y-14.5); }
+  }
+}
+
+function note(t) { $('#note').textContent = t; }
+document.querySelectorAll('[name=src]').forEach(r => r.addEventListener('change', () => { S.src = r.value; update(); }));
+$('#base').addEventListener('input', e => { S.base = +e.target.value > 0 ? +e.target.value : null; note(S.base && (S.base < 1.8 || S.base > 4.5) ? 'Most cars are between 2.3 and 3.2 m. Check that this is in metres.' : ''); update(); });
+document.querySelectorAll('[data-step]').forEach(b => b.addEventListener('click', () => step(+b.dataset.step)));
+$('#time').addEventListener('input', e => go(clip, +e.target.value)); $('#which').addEventListener('change', e => go(+e.target.value, 0));
+$('#acrossM').addEventListener('input', e => { S.acrossM = +e.target.value > 0 ? +e.target.value : null; update(); });
+$('#scaleM').addEventListener('input', e => { S.scaleM = +e.target.value > 0 ? +e.target.value : null; update(); });
+for (const i of ['#gps', '#rep']) $(i).addEventListener('input', update);
+$('#copy').addEventListener('click', async () => { try { await navigator.clipboard.writeText($('#out').value); note('Copied. Paste it as the cfg of the vehicle_speed plugin.'); } catch { $('#out').select(); note('Press Ctrl+C or Cmd+C to copy the selected settings.'); } });
+$('#open').addEventListener('click', () => {
+  if ($('#out').readOnly) { $('#out').readOnly = false; $('#out').value = ''; $('#out').focus(); $('#open').textContent = 'Use pasted settings'; note('Paste the plugin settings above.'); return; }
+  try { openSettings(JSON.parse($('#out').value)); note('Opened.'); } catch { note('That is not a set of vehicle_speed settings. Copy the whole cfg block, from { to }.'); }
+  $('#out').readOnly = true; $('#open').textContent = 'Open saved settings'; update();
+});
+function openSettings(cfg) {
+  const c = cfg.calibration, points = c.points.map(p => ({ cam: [...p.image], road: [...p.road] })), lines = (c.straight_lines || []).map(l => l.map(p => [...p]));
+  remember(); S.points = points; S.lines = lines; S.frame = c.frame; S.arrow = []; S.src = 'tape'; $('[name=src][value=tape]').checked = true;
+  const { calibration, ...rest } = cfg; S.extra = rest; $('#gps').value = $('#rep').value = '';
+  // Keep the saved direction: x already runs along the road.
+  const f = RoadSolver.solve(c); if (!f.error) { const m = [0, 1].map(i => points.reduce((s, p) => s+p.road[i], 0)/points.length), a = f.toImage([m[0]-2, m[1]]), b = f.toImage([m[0]+2, m[1]]); if (a && b) S.arrow = [a, b]; }
+}
+update();
+</script>
+</body>
+</html>
