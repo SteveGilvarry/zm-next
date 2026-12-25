@@ -281,7 +281,8 @@ optional with the defaults shown. Common keys:
   - The first `plate_read` may come from a far view. If closer views change the plate, it is sent
     again with the earlier plate in `replaces`.
     Where a wrong plate matters, wait for `plate_pass`.
-  - `result` is `confident`, `doubtful` (text given, may be wrong) or `unreadable` (no text). A
+  - `result` is `confident`, `doubtful` (text given, may be wrong) or `unreadable` (no text). A plate
+    at least 50 pixels wide with one character in dispute, such as M or W, is `doubtful`. A
     `watchlist` plate is marked in both. Don't open a gate on a plate alone: plates can be copied.
   - `log_dir` keeps one JSON line per vehicle in a file per day, with a picture of the plate and the
     vehicle, for `keep_days` days. These are other people's plates, so check what your local rules

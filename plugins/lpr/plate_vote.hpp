@@ -47,6 +47,7 @@ public:
         for (int i = 0; i < kSlots * kClasses; ++i)
             sum_[i] += weight * std::log(std::clamp(static_cast<double>(probs[i]), 1e-3, 1.0));
         weight_ += weight;
+        widest_ = std::max(widest_, plate_px);
         ++views_;
         std::array<Seen, kSlots> seen;
         for (int k = 0; k < kSlots; ++k) {
@@ -81,7 +82,10 @@ public:
                 allowed = false;
             }
         }
-        if (best.score < kMinScore || best.margin < kDoubtfulMargin) return r;
+        // One character in dispute still leaves a plate worth looking for, if the rest
+        // was close enough to read well and fits a layout. Two don't.
+        const bool one_disputed = allowed && widest_ >= kNearPx && best.next_margin >= kDoubtfulMargin;
+        if (best.score < kMinScore || (best.margin < kDoubtfulMargin && !one_disputed)) return r;
         const bool sure = allowed && best.margin >= kConfidentMargin && agreeing(best.text, !patterns.empty()) >= kAgreeing;
         r.verdict = sure ? Verdict::Confident : Verdict::Doubtful;
         r.text = best.text;
@@ -92,12 +96,19 @@ public:
 private:
     static constexpr int kMinViews = 3, kAgreeing = 5;
     static constexpr int kMinFreeLength = 3;
+    static constexpr float kNearPx = 50;
     static constexpr double kMinScore = -12, kDoubtfulMargin = .5, kConfidentMargin = 1.6, kFreeAdvantage = 1;
 
     struct Read {
         double score = -std::numeric_limits<double>::infinity();
-        double margin = std::numeric_limits<double>::infinity();   // smallest gap to the runner-up
+        double margin = std::numeric_limits<double>::infinity();        // smallest gap to the runner-up
+        double next_margin = std::numeric_limits<double>::infinity();   // and the smallest of the other characters
         std::string text;
+
+        void lead(double by) {
+            next_margin = std::min(next_margin, std::max(margin, by));
+            margin = std::min(margin, by);
+        }
     };
 
     struct Seen { uint8_t digit, letter, any; };   // likeliest classes at one position in one view
@@ -152,7 +163,7 @@ private:
             const bool digit = pattern[k] == '9';
             const int c = best_class(k, digit ? 0 : 10, digit ? 10 : kPad, lead);
             r.score += at(k, c);
-            r.margin = std::min(r.margin, lead);
+            r.lead(lead);
             r.text.push_back(character(c));
         }
         return r;
@@ -183,7 +194,7 @@ private:
             double other = -std::numeric_limits<double>::infinity();
             for (int c = 0; c < kClasses; ++c)
                 if (c != want) other = std::max(other, at(k, c));
-            r.margin = std::min(r.margin, at(k, want) - other);
+            r.lead(at(k, want) - other);
             if (k < length) r.text.push_back(character(chars[k]));
         }
         return r;
@@ -191,6 +202,7 @@ private:
 
     std::array<double, kSlots * kClasses> sum_{};
     double weight_ = 0;
+    float widest_ = 0;
     int views_ = 0;
     std::vector<std::array<Seen, kSlots>> seen_;   // one per view
 };

@@ -123,7 +123,7 @@ TEST(PlateVote, FormatSettlesLookalike) {
     PlateVote v;
     add(v, read("IAB2CD", .5f, 0, '1', .45f), 60, 3);
     EXPECT_EQ(v.result({"9AA9AA"}).text, "1AB2CD");
-    EXPECT_EQ(v.result({}).verdict, Verdict::Unreadable);   // nothing to settle it
+    EXPECT_EQ(v.result({}).verdict, Verdict::Doubtful);   // nothing to settle it
 }
 
 // On Victorian plates 1 and I look alike, and so do 0 and O.
@@ -168,4 +168,43 @@ TEST(PlateVote, UnsureLengthIsNotConfident) {
     PlateVote v;
     add(v, read("ABC12", .5f, 5, '3', .45f), 60, 5);
     EXPECT_NE(v.result({}).verdict, Verdict::Confident);
+}
+
+// M or W: the rest of the plate is worth keeping.
+TEST(PlateVote, OneDisputedCharacterIsDoubtful) {
+    for (const auto& patterns : {std::vector<std::string>{}, vic()}) {
+        PlateVote v;
+        add(v, read("ABM123", .95f), 60, 3);
+        add(v, read("ABW123", .95f), 60, 3);
+        const auto r = v.result(patterns);
+        EXPECT_EQ(r.verdict, Verdict::Doubtful);
+        EXPECT_TRUE(r.text == "ABM123" || r.text == "ABW123") << r.text;
+        EXPECT_LT(r.confidence, .63f);
+    }
+}
+
+TEST(PlateVote, TwoDisputedCharactersAreUnreadable) {
+    for (const auto& patterns : {std::vector<std::string>{}, vic()}) {
+        PlateVote v;
+        add(v, read("ABM128", .95f), 60, 3);
+        add(v, read("ABW123", .95f), 60, 3);
+        EXPECT_EQ(v.result(patterns).verdict, Verdict::Unreadable);
+        EXPECT_EQ(v.result(patterns).text, "");
+    }
+}
+
+// Far away, one character in dispute mostly means the others are wrong too.
+TEST(PlateVote, DisputedCharacterOnASmallPlateIsUnreadable) {
+    PlateVote v;
+    add(v, read("ABM123", .95f), 40, 3);
+    add(v, read("ABW123", .95f), 40, 3);
+    EXPECT_EQ(v.result(vic()).verdict, Verdict::Unreadable);
+}
+
+TEST(PlateVote, DisputedCharacterNeedsAKnownLayout) {
+    PlateVote v;
+    add(v, read("MYCAM", .95f), 60, 3);
+    add(v, read("MYCAW", .95f), 60, 3);
+    EXPECT_EQ(v.result(vic()).verdict, Verdict::Unreadable);
+    EXPECT_EQ(v.result({}).verdict, Verdict::Doubtful);   // any layout will do
 }

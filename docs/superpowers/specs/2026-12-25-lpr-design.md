@@ -67,7 +67,8 @@ and uses the same plugin.
 - `formats`: the allowed plate layouts, as patterns (`9AA9AA`) or a named set (`au-vic`). Empty by
   default, which allows any. A read that fits none is reported as doubtful, so custom plates show up
   but never as certain.
-- Result: `confident`, `doubtful` (text kept, marked) or `unreadable` (no text).
+- Result: `confident`, `doubtful` (text kept, marked) or `unreadable` (no text). A near plate (50 pixels
+  or wider) that fits a layout with one character in dispute, such as M or W, is doubtful (owner's choice).
 - Events: `plate_read` as soon as a plate is confident, so a gate or an alert need not wait, and
   `plate_pass` once when the car has left, with the final result. A parked car is not reported again.
   The per-frame `lpr` event stays, because `privacy_mask` and `overlay` use its boxes. It must list
@@ -135,8 +136,10 @@ unreadable.
   answer. 37 agree or fit, 1 looks wrong (a 6 read as a 4), 2 are too blurred to tell.
 - In the near lane, where plates are over 50 pixels wide, 329 of 431 were certain. In the far lane
   most plates are under 50 pixels and few can be read: 26 of 362.
-- Some near plates a person can read are recorded as unreadable, because one character is in dispute
+- Some near plates a person can read were recorded as unreadable, because one character is in dispute
   (M or W, D or U) or because a custom plate fits no layout.
+  Since then a near plate with one disputed character is doubtful instead. On the clips that moved
+  5 of 79 unreadable records to doubtful and left every certain plate as it was.
 
 ### One record per car
 
