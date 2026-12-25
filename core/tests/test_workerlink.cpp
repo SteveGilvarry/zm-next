@@ -12,6 +12,8 @@
 #include <gtest/gtest.h>
 
 #include <atomic>
+#include <functional>
+#include <memory>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -938,6 +940,126 @@ TEST(WorkerLinkTest, PeriodicStats) {
     EXPECT_TRUE(ss::ParseStats(body.data(), body.size(), sent, dropped));
 
     zm_closefd(client);
+    link.stop();
+}
+
+// Any peer the socket admits can send anything; none of it may stop the worker.
+TEST(WorkerLinkTest, BadlyTypedMessagesDoNotStopTheWorker) {
+    const std::string path = temp_socket_path(60);
+    zm::WorkerLink link(1, path);
+    link.setCommandHandler([](const std::string&, const std::string&) {
+        return zm::WorkerLink::CommandResult{true, "pong", ""};
+    });
+    ASSERT_TRUE(link.start());
+    int fd = connect_client(path);
+    ASSERT_GE(fd, 0);
+    write_msg(fd, ss::MessageType::Subscribe, ss::StreamId::Monitor, 0, R"({"video":"yes","audio":1,"events":null})");
+    write_msg(fd, ss::MessageType::Command, ss::StreamId::Monitor, 0, R"({"cmd":7,"request_id":"x"})");
+    write_msg(fd, ss::MessageType::Command, ss::StreamId::Monitor, 0, R"({"cmd":"ping","request_id":9})");
+    bool answered = false;
+    while (!answered && wait_readable(fd, 2000)) {
+        ss::Header h{};
+        std::vector<uint8_t> body;
+        if (!read_msg(fd, h, &body)) break;
+        if (h.type != static_cast<uint8_t>(ss::MessageType::Response)) continue;
+        answered = json::parse(body.begin(), body.end()).value("request_id", 0) == 9;
+    }
+    EXPECT_TRUE(answered);
+    zm_closefd(fd);
+    link.stop();
+}
+
+// Runs `work` on its own thread. If it is still going after `limit`, the client
+// is closed so a blocked write returns and the test fails instead of hanging.
+bool finishes_within(std::chrono::seconds limit, int client_fd, const std::function<void()>& work) {
+    std::atomic<bool> done{false};
+    std::thread t([&] { work(); done = true; });
+    const auto until = std::chrono::steady_clock::now() + limit;
+    while (!done && std::chrono::steady_clock::now() < until)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    const bool ok = done;
+    if (!ok) zm_closefd(client_fd);
+    t.join();
+    return ok;
+}
+
+// sendMedia runs on the capture thread, so one stopped viewer must not hold it.
+TEST(WorkerLinkTest, ClientThatStopsReadingDoesNotBlockCapture) {
+    const std::string path = temp_socket_path(61);
+    zm::WorkerLink::Config cfg;
+    cfg.queue_max_bytes = 2 * 1024 * 1024;
+    zm::WorkerLink link(1, path, cfg);
+    ASSERT_TRUE(link.start());
+    int fd = connect_client(path);
+    ASSERT_GE(fd, 0);
+    for (int i = 0; i < 200 && !link.wantsMedia(false); ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    ASSERT_TRUE(link.wantsMedia(false));
+
+    auto payload = std::make_shared<const std::vector<uint8_t>>(256 * 1024, uint8_t{7});
+    const bool sent = finishes_within(std::chrono::seconds(3), fd, [&] {
+        for (int i = 0; i < 200; ++i) link.sendMedia(1, i % 25 == 0, i * 40000, payload);   // 50 MB
+    });
+    ASSERT_TRUE(sent) << "sendMedia blocked on a client that is not reading";
+
+    // What was kept for the client is bounded, even with a message half written.
+    ASSERT_TRUE(finishes_within(std::chrono::seconds(3), fd, [&] { link.stop(); }));
+    size_t got = 0;
+    std::vector<uint8_t> buf(1 << 16);
+    for (ssize_t n; (n = zm_readfd(fd, buf.data(), buf.size())) > 0;) got += static_cast<size_t>(n);
+    EXPECT_LT(got, 4u * 1024 * 1024);
+    zm_closefd(fd);
+}
+
+// A frame bigger than the socket's buffer goes out in pieces; the rest must
+// follow as soon as the client has room, not at the loop's next timeout.
+TEST(WorkerLinkTest, LargeFramesArriveWithoutDelay) {
+    const std::string path = temp_socket_path(63);
+    zm::WorkerLink link(1, path);
+    ASSERT_TRUE(link.start());
+    int fd = connect_client(path);
+    ASSERT_GE(fd, 0);
+    for (int i = 0; i < 200 && !link.wantsMedia(false); ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    auto payload = std::make_shared<const std::vector<uint8_t>>(1024 * 1024, uint8_t{7});
+    std::vector<uint8_t> buf(1 << 16);
+    std::chrono::steady_clock::duration waited{};
+    for (int i = 0; i < 10; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(40));  // frames are spaced out
+        const auto begin = std::chrono::steady_clock::now();
+        link.sendMedia(1, false, i * 40000, payload);
+        for (size_t got = 0; got < payload->size();) {
+            const ssize_t n = zm_readfd(fd, buf.data(), buf.size());
+            ASSERT_GT(n, 0);
+            got += static_cast<size_t>(n);
+        }
+        waited += std::chrono::steady_clock::now() - begin;
+    }
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(waited).count();
+    EXPECT_LT(ms, 500);
+    zm_closefd(fd);
+    link.stop();
+}
+
+TEST(WorkerLinkTest, ClientStalledTooLongIsDisconnected) {
+    const std::string path = temp_socket_path(62);
+    zm::WorkerLink::Config cfg;
+    cfg.stall_timeout = std::chrono::milliseconds(300);
+    zm::WorkerLink link(1, path, cfg);
+    ASSERT_TRUE(link.start());
+    int fd = connect_client(path);
+    ASSERT_GE(fd, 0);
+    for (int i = 0; i < 200 && !link.wantsMedia(false); ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    auto payload = std::make_shared<const std::vector<uint8_t>>(256 * 1024, uint8_t{7});
+    const bool dropped = finishes_within(std::chrono::seconds(4), fd, [&] {
+        while (link.wantsMedia(false)) {
+            link.sendMedia(1, true, 0, payload);
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+    });
+    EXPECT_TRUE(dropped);
+    if (dropped) zm_closefd(fd);
     link.stop();
 }
 

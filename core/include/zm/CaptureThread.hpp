@@ -1,7 +1,9 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
+#include <future>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -26,7 +28,8 @@ public:
     ~CaptureThread();
 
     // Start the input plugin (on this object's thread, in case its start blocks).
-    void start();
+    // False when it refused to start; one still busy after kStartWait counts as started.
+    bool start();
     // Stop the input plugin and join. No frames are delivered after this returns.
     void stop();
 
@@ -35,6 +38,7 @@ public:
     void onFrame(const void* buf, size_t size);
 
 private:
+    static constexpr std::chrono::seconds kStartWait{5};
     void run();
 
     zm_plugin_t* inputPlugin_;
@@ -44,6 +48,7 @@ private:
 
     std::thread thread_;
     std::atomic<bool> running_{false};
+    std::promise<bool> started_;
     std::mutex mutex_;
     std::condition_variable cv_;
 };

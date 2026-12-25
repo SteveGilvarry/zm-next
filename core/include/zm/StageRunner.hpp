@@ -1,10 +1,13 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
 #include <mutex>
+#include <set>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -12,9 +15,15 @@
 
 namespace zm {
 
-// Runs one pipeline stage (plugin) on its own thread with a bounded, drop-oldest
-// input queue. Decouples stages so a slow stage (e.g. a heavy detector) drops its
-// own backlog instead of stalling capture, recording, or sibling branches.
+// Runs one pipeline stage (plugin) on its own thread with a bounded input queue.
+// Decouples stages so a slow stage (e.g. a heavy detector) drops its own backlog
+// instead of stalling capture, recording, or sibling branches.
+//
+// What a full queue drops depends on what is in it. Decoded frames stand alone, so
+// the oldest goes. Compressed video is dropped up to a keyframe, never one packet:
+// a hole spoils every picture after it until the next keyframe. It may also queue
+// up to kVideoFloor packets (kVideoBytes) whatever the stage's depth, which is
+// meant for decoded frames. Each kind has its own limit, so sound isn't lost to video.
 //
 // Frames are delivered as owned copies of the [zm_frame_hdr_t][payload] buffer.
 // Copies land in recycled buffers (a small pool per runner), so steady-state
@@ -42,8 +51,14 @@ public:
     void start();
     void stop();
 
-    // Enqueue a copy of the frame for this stage; drops the oldest queued frame
-    // if the queue is full. Thread-safe; never blocks the caller.
+    // For the log line when this stage falls behind. Call before start().
+    void setName(std::string name) { name_ = std::move(name); }
+
+    // From now on ignore every frame: this stage's plugin did not start.
+    void disable() { disabled_.store(true); }
+
+    // Enqueue a copy of the frame for this stage; drops queued frames if the
+    // queue is full (see above). Thread-safe; never blocks the caller.
     void deliver(const void* buf, size_t size);
 
     // Forward a produced frame to every downstream child (copies into their
@@ -54,7 +69,19 @@ public:
     uint64_t processed() const { return processed_.load(std::memory_order_relaxed); }
 
 private:
+    enum Kind { Other, Video, Audio, kKinds };
+    struct Item {
+        std::vector<uint8_t> data;
+        Kind kind = Other;
+        uint32_t stream = 0;
+        bool keyframe = false;
+    };
+
     void run();
+    bool isFull(Kind kind, size_t incoming) const;
+    void dropAt(size_t i);           // queue_[i]; its buffer goes back to the pool
+    bool makeRoom(const Item& next, size_t size);  // false: drop `next` itself
+    void warnBehind();
 
     zm_plugin_t* plugin_;
     size_t max_depth_;
@@ -62,7 +89,18 @@ private:
     WorkerLink* link_ = nullptr;
     uint32_t link_stream_ = 0;
 
-    std::deque<std::vector<uint8_t>> queue_;
+    static constexpr size_t kVideoFloor = 64;
+    static constexpr size_t kAudioFloor = 256;
+    static constexpr size_t kVideoBytes = 16 * 1024 * 1024;
+
+    std::string name_ = "stage";
+    std::atomic<bool> disabled_{false};
+    std::deque<Item> queue_;
+    size_t queued_[kKinds] = {};              // items of each kind in queue_
+    size_t videoBytes_ = 0;
+    std::set<uint32_t> awaitKeyframe_;        // video streams dropping up to a keyframe
+    std::chrono::steady_clock::time_point lastWarn_{};
+    uint64_t warnedDropped_ = 0;
     std::vector<std::vector<uint8_t>> pool_;  // spare buffers, at most kPoolMax
     static constexpr size_t kPoolMax = 4;
     std::mutex mutex_;

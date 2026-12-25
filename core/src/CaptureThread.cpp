@@ -25,9 +25,12 @@ CaptureThread::~CaptureThread() {
     stop();
 }
 
-void CaptureThread::start() {
-    if (running_.exchange(true)) return;
+bool CaptureThread::start() {
+    if (running_.exchange(true)) return true;
+    started_ = {};
+    auto started = started_.get_future();
     thread_ = std::thread(&CaptureThread::run, this);
+    return started.wait_for(kStartWait) != std::future_status::ready || started.get();
 }
 
 void CaptureThread::stop() {
@@ -69,8 +72,10 @@ void CaptureThread::onFrame(const void* buf, size_t size) {
 void CaptureThread::run() {
     zm_host_api_t host = gHost;
     host.on_frame = input_on_frame;
-    if (inputPlugin_->start)
-        inputPlugin_->start(inputPlugin_, &host, this, inputConfig_.c_str());
+    const bool ok = !inputPlugin_->start ||
+                    inputPlugin_->start(inputPlugin_, &host, this, inputConfig_.c_str()) == 0;
+    started_.set_value(ok);
+    if (!ok) return;
 
     {
         std::unique_lock<std::mutex> lock(mutex_);

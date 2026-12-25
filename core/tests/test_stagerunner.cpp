@@ -4,6 +4,8 @@
 #include <gtest/gtest.h>
 #include <atomic>
 #include <chrono>
+#include <cstring>
+#include <mutex>
 #include <thread>
 #include <vector>
 
@@ -70,6 +72,96 @@ TEST(StageRunnerTest, ForwardsToChildStage) {
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     childRunner.stop();
     EXPECT_EQ(childRunner.processed(), 1u);
+}
+
+// A stage held at its first frame until released, then recording what it gets.
+namespace {
+struct Held {
+    std::atomic<bool> open{false};
+    std::mutex mutex;
+    std::vector<zm_frame_hdr_t> got;
+};
+void held_on_frame(zm_plugin_t* p, const void* buf, size_t) {
+    auto* h = static_cast<Held*>(p->instance);
+    while (!h->open) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    std::lock_guard<std::mutex> lock(h->mutex);
+    h->got.push_back(*static_cast<const zm_frame_hdr_t*>(buf));
+}
+void send(StageRunner& r, uint32_t type, bool key, int64_t n, size_t bytes = 100) {
+    std::vector<uint8_t> f(sizeof(zm_frame_hdr_t) + bytes);
+    zm_frame_hdr_t h{};
+    h.hw_type = type;
+    h.bytes = static_cast<uint32_t>(bytes);
+    h.flags = key ? 1u : 0u;
+    h.pts_usec = static_cast<uint64_t>(n);
+    std::memcpy(f.data(), &h, sizeof(h));
+    r.deliver(f.data(), f.size());
+}
+std::vector<zm_frame_hdr_t> drain(StageRunner& r, Held& h, uint64_t sent) {
+    h.open = true;
+    for (int i = 0; i < 400 && r.processed() + r.dropped() < sent; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    r.stop();
+    return h.got;
+}
+}  // namespace
+
+// zm-api gives the detector a queue of 2. One missing packet spoils every
+// picture up to the next keyframe, so a hiccup must not cost any.
+TEST(StageRunnerTest, ShortBurstOfCompressedVideoIsKept) {
+    Held h;
+    zm_plugin_t p{};
+    p.instance = &h;
+    p.on_frame = held_on_frame;
+    StageRunner r(&p, /*max_depth=*/2);
+    r.start();
+    for (int n = 0; n < 50; ++n) send(r, ZM_FRAME_COMPRESSED, n % 25 == 0, n);
+    EXPECT_EQ(drain(r, h, 50).size(), 50u);
+    EXPECT_EQ(r.dropped(), 0u);
+}
+
+TEST(StageRunnerTest, OverflowNeverLeavesAHoleInsideAGroup) {
+    Held h;
+    zm_plugin_t p{};
+    p.instance = &h;
+    p.on_frame = held_on_frame;
+    StageRunner r(&p, /*max_depth=*/2);
+    r.start();
+    for (int n = 0; n < 400; ++n) {
+        send(r, ZM_FRAME_COMPRESSED, n % 25 == 0, n);
+        if (n == 200) { h.open = true; std::this_thread::sleep_for(std::chrono::milliseconds(30)); h.open = false; }
+    }
+    const auto got = drain(r, h, 400);
+    EXPECT_GT(r.dropped(), 0u);
+    EXPECT_GT(got.size(), 50u);
+    for (size_t i = 1; i < got.size(); ++i)
+        EXPECT_TRUE((got[i].flags & 1u) || got[i].pts_usec == got[i - 1].pts_usec + 1)
+            << "frame " << got[i].pts_usec << " follows " << got[i - 1].pts_usec;
+}
+
+TEST(StageRunnerTest, CompressedBacklogIsBoundedInBytes) {
+    Held h;
+    zm_plugin_t p{};
+    p.instance = &h;
+    p.on_frame = held_on_frame;
+    StageRunner r(&p, /*max_depth=*/2);
+    r.start();
+    for (int n = 0; n < 60; ++n) send(r, ZM_FRAME_COMPRESSED, true, n, 1024 * 1024);
+    EXPECT_GE(r.dropped(), 40u);   // 60 MB offered, about 16 kept
+    drain(r, h, 60);
+}
+
+TEST(StageRunnerTest, SoundSurvivesAVideoOverflow) {
+    Held h;
+    zm_plugin_t p{};
+    p.instance = &h;
+    p.on_frame = held_on_frame;
+    StageRunner r(&p, /*max_depth=*/64);
+    r.start();
+    for (int n = 0; n < 200; ++n) send(r, n % 5 == 4 ? ZM_FRAME_COMPRESSED_AUDIO : ZM_FRAME_COMPRESSED, n % 25 == 0, n);
+    size_t sound = 0;
+    for (const auto& f : drain(r, h, 200)) sound += f.hw_type == ZM_FRAME_COMPRESSED_AUDIO;
+    EXPECT_EQ(sound, 40u);
 }
 
 int main(int argc, char** argv) {

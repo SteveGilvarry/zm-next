@@ -101,6 +101,20 @@ target_link_libraries(test_plugin_manager PRIVATE zmcore GTest::gtest_main Threa
 if(NOT WIN32)
     target_link_libraries(test_plugin_manager PRIVATE ${CMAKE_DL_LIBS})
 endif()
+foreach(kind input process store)
+    string(TOUPPER ${kind} type)
+    add_library(fixture_${kind} MODULE tests/fixture_plugin.cpp)
+    target_include_directories(fixture_${kind} PRIVATE include)
+    target_compile_definitions(fixture_${kind} PRIVATE FIXTURE_TYPE=ZM_PLUGIN_${type})
+    target_compile_features(fixture_${kind} PRIVATE cxx_std_17)
+    # .dylib on macOS too, like the real plugins.
+    set_target_properties(fixture_${kind} PROPERTIES PREFIX "")
+    if(APPLE)
+        set_target_properties(fixture_${kind} PROPERTIES SUFFIX ".dylib")
+    endif()
+    add_dependencies(test_plugin_manager fixture_${kind})
+endforeach()
+target_compile_definitions(test_plugin_manager PRIVATE FIXTURE_DIR="$<TARGET_FILE_DIR:fixture_input>")
 add_test(NAME PluginManagerTest COMMAND $<TARGET_FILE:test_plugin_manager>)
 
 # Worker hello: SHA-256 vectors, plugin catalog, secret redaction, describe_plugins

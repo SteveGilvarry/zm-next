@@ -45,8 +45,13 @@ public:
     // Must be set before startAll().
     void setWorkerLink(WorkerLink* link) { link_ = link; }
 
-    // Start all plugins in the pipeline
-    void startAll();
+    // Start all plugins. False, with `error` naming the plugin, when recording
+    // can't work: the input or a recorder (ZM_PLUGIN_STORE) didn't start, or a
+    // stage between them. Call stopAll() then. Any other stage that didn't start
+    // is left out, with everything downstream of it; see failedPlugins().
+    bool startAll(std::string* error = nullptr);
+    // Plugins left out by the last startAll(), by name.
+    const std::vector<std::string>& failedPlugins() const { return failed_; }
     // Stop all plugins in the pipeline
     void stopAll();
 
@@ -61,11 +66,15 @@ private:
         void* handle;
         zm_plugin_t plugin;
         PluginConfig config;
+        bool started = false;
     };
     std::vector<void*> handles_; // legacy
     std::vector<PluginInstance> pipeline_;
     std::unique_ptr<class CaptureThread> captureThread_;
     WorkerLink* link_ = nullptr;  // not owned
+    std::vector<std::string> failed_;
+    std::string nameOf(size_t i) const;       // "store" for .../store/store.so
+    bool feedsRecorder(size_t i) const;       // is a recorder, or has one downstream
     // One StageRunner (thread + bounded drop-queue) per non-input plugin. Used as
     // the host_ctx for each plugin so host->on_frame routes to that stage's
     // children's queues, decoupling stages so a slow one can't stall the rest.

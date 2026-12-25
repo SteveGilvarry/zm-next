@@ -10,6 +10,7 @@
 #include <iostream>
 #include <nlohmann/json.hpp>
 #include <cstring>
+#include <filesystem>
 #include <string>
 
 #include "zm/dl_compat.hpp"   // zm_dlopen/zm_dlsym/zm_dlclose/zm_dlerror
@@ -118,8 +119,27 @@ bool PluginManager::loadPipeline(const std::vector<PluginConfig>& pipeline) {
     return true;
 }
 
-void PluginManager::startAll() {
-    if (pipeline_.empty()) return;
+std::string PluginManager::nameOf(size_t i) const {
+    return std::filesystem::path(pipeline_[i].config.path).stem().string();
+}
+
+bool PluginManager::feedsRecorder(size_t i) const {
+    if (pipeline_[i].plugin.type == ZM_PLUGIN_STORE) return true;
+    // The loader only makes trees (children come after their parent), so this ends.
+    for (int c : pipeline_[i].config.children)
+        if (c > static_cast<int>(i) && c < static_cast<int>(pipeline_.size()) && feedsRecorder(static_cast<size_t>(c)))
+            return true;
+    return false;
+}
+
+bool PluginManager::startAll(std::string* error) {
+    failed_.clear();
+    auto fail = [&](const std::string& why) {
+        std::cerr << "[PluginManager] ERROR: " << why << std::endl;
+        if (error) *error = why;
+        return false;
+    };
+    if (pipeline_.empty()) return fail("the pipeline is empty");
 
     // Identify input plugin (first with type == ZM_PLUGIN_INPUT)
     size_t inputIdx = 0;
@@ -128,8 +148,7 @@ void PluginManager::startAll() {
             break;
     }
     if (inputIdx == pipeline_.size()) {
-        std::cerr << "PluginManager::startAll: No input plugin found in pipeline." << std::endl;
-        return;
+        return fail("the pipeline has no input plugin");
     }
 
     // One StageRunner (thread + bounded drop-queue) per non-input plugin,
@@ -140,6 +159,7 @@ void PluginManager::startAll() {
         if (i == inputIdx) continue;
         const int depth = pipeline_[i].config.queue_depth > 0 ? pipeline_[i].config.queue_depth : 16;
         runners_[i] = std::make_unique<StageRunner>(&pipeline_[i].plugin, static_cast<size_t>(depth));
+        runners_[i]->setName(nameOf(i));
     }
     // Resolve a node's downstream child runners from the tree topology.
     auto childRunnersOf = [&](size_t i) {
@@ -175,8 +195,13 @@ void PluginManager::startAll() {
     for (size_t i = 0; i < pipeline_.size(); ++i) {
         if (i == inputIdx) continue;
         auto& inst = pipeline_[i];
-        if (inst.plugin.start)
-            inst.plugin.start(&inst.plugin, &gHost, runners_[i].get(), inst.config.config_json.c_str());
+        inst.started = !inst.plugin.start ||
+            inst.plugin.start(&inst.plugin, &gHost, runners_[i].get(), inst.config.config_json.c_str()) == 0;
+        if (inst.started) continue;
+        if (feedsRecorder(i)) return fail(nameOf(i) + " did not start (see the worker log)");
+        std::cerr << "[PluginManager] WARN: " << nameOf(i) << " did not start; running without it" << std::endl;
+        runners_[i]->disable();
+        failed_.push_back(nameOf(i));
     }
     for (size_t i = 0; i < pipeline_.size(); ++i)
         if (runners_[i]) runners_[i]->start();
@@ -191,7 +216,8 @@ void PluginManager::startAll() {
     captureThread_ = std::make_unique<CaptureThread>(&pipeline_[inputIdx].plugin,
                                                      childRunnersOf(inputIdx),
                                                      pipeline_[inputIdx].config.config_json, link_);
-    captureThread_->start();
+    if (!captureThread_->start()) return fail(nameOf(inputIdx) + " did not start (see the worker log)");
+    return true;
 }
 
 void PluginManager::stopAll() {
@@ -207,9 +233,10 @@ void PluginManager::stopAll() {
         if (r) r->stop();
     for (auto& inst : pipeline_) {
         if (inst.plugin.type == ZM_PLUGIN_INPUT) continue;
-        if (inst.plugin.stop) {
+        if (inst.started && inst.plugin.stop) {
             inst.plugin.stop(&inst.plugin);
         }
+        inst.started = false;
     }
     runners_.clear();
 }

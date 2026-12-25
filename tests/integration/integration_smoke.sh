@@ -142,6 +142,8 @@ if wait_sock "$WORK/s705.sock"; then
   # connect snapshot and printed by wl_dump as "EVENT code=0x101".
   grep -q "EVENT code=0x101" "$WORK/wl705.log" && pass "CONNECTION_FAILED surfaced on socket" \
                                                || fail "no health event for dead input"
+  grep -q '"state":"failed"' "$WORK/wl705.log" && pass "worker_state says failed, not running" \
+                                               || fail "worker_state did not say failed"
 else fail "worker socket never came up"; fi
 kill -0 $WPID 2>/dev/null && pass "worker still alive (no crash on dead input)" || fail "worker crashed on dead input"
 kill $WPID 2>/dev/null; wait $WPID 2>/dev/null
