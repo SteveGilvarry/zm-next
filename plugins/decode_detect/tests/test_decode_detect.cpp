@@ -61,6 +61,7 @@ struct Host {
     std::mutex mtx;
     std::vector<json> events;
     std::string log;
+    int analysed = 0;
     std::vector<std::pair<void (*)(void*, const char*), void*>> subs;
 
     void tell(const std::string& ev) {
@@ -86,6 +87,7 @@ struct Host {
             host->events.push_back(json::parse(e));
         };
         a.on_frame = [](void*, const void*, size_t) {};
+        a.frame_analysed = [](void* h) { ++static_cast<Host*>(h)->analysed; };
         a.subscribe_evt = [](void* h, void (*cb)(void*, const char*), void* user) -> void* {
             auto& subs = static_cast<Host*>(h)->subs;
             subs.emplace_back(cb, user);
@@ -165,6 +167,7 @@ TEST_F(DecodeDetect, CpuDetectsOnlyWhereSomethingMoved) {
     const auto dets = host.of("detection");
     ASSERT_EQ(dets.size(), 6u) << host.log;   // the six pictures from the first change on
     EXPECT_EQ(infers, 6);
+    EXPECT_EQ(host.analysed, 12);             // the gate looked at every one
     EXPECT_EQ(host.of("motion").size(), 6u);
     EXPECT_EQ(dets[0]["frame_w"], 640);
     EXPECT_EQ(dets[0]["frame_h"], 360);
@@ -183,6 +186,7 @@ TEST_F(DecodeDetect, AutoUsesTheCpuForASmallStreamWithTheSharedDetector) {
     for (size_t i = 0; i < video.size(); ++i) feed(1, video[i], 40000 * i);
     EXPECT_TRUE(used_cpu()) << host.log;
     EXPECT_EQ(host.of("detection").size(), 6u) << host.log;
+    EXPECT_EQ(host.analysed, 12);   // the main stream's pictures don't count
 }
 
 TEST_F(DecodeDetect, AutoKeepsTheGpuForALargeStream) {

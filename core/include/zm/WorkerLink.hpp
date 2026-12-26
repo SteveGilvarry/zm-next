@@ -1,5 +1,7 @@
 #pragma once
 
+#include "zm/FrameRates.hpp"
+
 #include <string>
 #include <thread>
 #include <atomic>
@@ -132,7 +134,12 @@ public:
         return video_keyframe || media_clients_.load(std::memory_order_relaxed) > 0;
     }
 
+    // What the pipeline captures and analyses; goes out in every STATS message.
+    FrameRates& frameRates() { return rates_; }
+
 private:
+    FrameRates rates_;
+
     // One serialized message shared across all consumer queues. `prefix` holds
     // the 24-byte canonical header plus any TLV/blob body (built once); `payload`
     // holds the refcounted media bytes (null for control/event frames).

@@ -112,6 +112,7 @@ void motion_gate_on_frame(zm_plugin_t* plugin, const void* buf, size_t size) {
         return;
     }
 
+    zm_frame_analysed(ctx->host, ctx->hostCtx);
     const uint8_t* payload = static_cast<const uint8_t*>(buf) + sizeof(zm_frame_hdr_t);
     std::vector<uint8_t> cur;
     int dw = 0, dh = 0;

@@ -20,8 +20,8 @@
 //   u64  pts_us      microseconds, AV_TIME_BASE_Q, shared clock for both streams
 //   [payload]
 //
-// HELLO and EVENT payloads are TLV lists (u8 tag, u16 length, value); unknown
-// tags must be skipped by consumers.
+// HELLO and EVENT payloads are TLV lists (u8 tag, u16 length, value), and STATS
+// may end with one; unknown tags must be skipped by consumers.
 
 #ifndef ZM_STREAM_SOCKET_PROTOCOL_HPP
 #define ZM_STREAM_SOCKET_PROTOCOL_HPP
@@ -86,6 +86,10 @@ constexpr uint8_t kTlvChannels   = 0x08;  // u32
 constexpr uint8_t kTlvProfile    = 0x09;  // u32
 constexpr uint8_t kTlvLevel      = 0x0A;  // u32
 
+// STATS TLV tags
+constexpr uint8_t kTlvCaptureMilliFps  = 0x01;  // u32
+constexpr uint8_t kTlvAnalysisMilliFps = 0x02;  // u32
+
 struct Header {
   uint32_t length = 0;   // bytes after the length field == kHeaderLengthBytes + payload size
   uint8_t  version = 0;
@@ -134,9 +138,15 @@ std::vector<uint8_t> BuildHello(uint32_t codec_id,
 // TLV or a missing codec id.
 bool ParseHello(const uint8_t *data, size_t len, HelloInfo &info);
 
-// STATS payload: u64 messages_sent, u64 messages_dropped_for_this_client.
+// STATS payload: u64 messages_sent, u64 messages_dropped_for_this_client, then
+// (zm-next) a TLV list like HELLO's. zmc sends the two counts alone, and readers
+// that predate the list ignore it.
 std::vector<uint8_t> BuildStats(uint64_t sent, uint64_t dropped);
 bool ParseStats(const uint8_t *data, size_t len, uint64_t &sent, uint64_t &dropped);
+// Frames per second captured and analysed; sent as thousandths.
+void AppendStatsRates(std::vector<uint8_t> &stats, double capture_fps, double analysis_fps);
+// False if the payload doesn't carry both.
+bool ParseStatsRates(const uint8_t *data, size_t len, double &capture_fps, double &analysis_fps);
 
 // EVENT frame (MessageType::Event, StreamId::Monitor). Payload is a u16
 // event_code followed by a TLV tail (u8 tag, u16 length, value), unknown tags

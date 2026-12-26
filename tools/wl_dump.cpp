@@ -126,7 +126,11 @@ int main(int argc, char** argv) {
                     ++stats;
                     uint64_t sent = 0, dropped = 0;
                     ss::ParseStats(body, payload_len, sent, dropped);
-                    std::cout << "STATS sent=" << sent << " dropped=" << dropped << "\n";
+                    std::cout << "STATS sent=" << sent << " dropped=" << dropped;
+                    double capture = 0, analysis = 0;
+                    if (ss::ParseStatsRates(body, payload_len, capture, analysis))
+                        std::cout << " capture_fps=" << capture << " analysis_fps=" << analysis;
+                    std::cout << "\n";
                     break;
                 }
                 case ss::MessageType::Event: {

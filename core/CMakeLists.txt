@@ -39,6 +39,7 @@ add_library(zmcore STATIC
     src/StageRunner.cpp
     src/plugin_utils.cpp
     src/WorkerLink.cpp
+    src/FrameRates.cpp
     src/WorkerHello.cpp
     src/WorkerConfig.cpp
     src/Redactor.cpp
@@ -116,6 +117,10 @@ foreach(kind input process store)
 endforeach()
 target_compile_definitions(test_plugin_manager PRIVATE FIXTURE_DIR="$<TARGET_FILE_DIR:fixture_input>")
 add_test(NAME PluginManagerTest COMMAND $<TARGET_FILE:test_plugin_manager>)
+
+add_executable(test_frame_rates tests/test_frame_rates.cpp)
+target_link_libraries(test_frame_rates PRIVATE zmcore GTest::gtest_main)
+add_test(NAME FrameRatesTest COMMAND $<TARGET_FILE:test_frame_rates>)
 
 # Worker hello: SHA-256 vectors, plugin catalog, secret redaction, describe_plugins
 add_executable(test_worker_hello tests/test_worker_hello.cpp)

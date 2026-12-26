@@ -131,6 +131,21 @@ TEST(StreamProtocol, StatsRoundTrip) {
     EXPECT_FALSE(ss::ParseStats(body.data(), 8, sent, dropped));  // too short
 }
 
+TEST(StreamProtocol, StatsCarryFrameRates) {
+    std::vector<uint8_t> body = ss::BuildStats(1000, 42);
+    double capture = -1, analysis = -1;
+    EXPECT_FALSE(ss::ParseStatsRates(body.data(), body.size(), capture, analysis));  // zmc's
+    ss::AppendStatsRates(body, 24.96, 5);
+    ASSERT_TRUE(ss::ParseStatsRates(body.data(), body.size(), capture, analysis));
+    EXPECT_DOUBLE_EQ(capture, 24.96);
+    EXPECT_DOUBLE_EQ(analysis, 5);
+    uint64_t sent = 0, dropped = 0;
+    ASSERT_TRUE(ss::ParseStats(body.data(), body.size(), sent, dropped));  // an older reader
+    EXPECT_EQ(sent, 1000u);
+    EXPECT_EQ(dropped, 42u);
+    EXPECT_FALSE(ss::ParseStatsRates(body.data(), body.size() - 1, capture, analysis));  // cut short
+}
+
 TEST(StreamProtocol, EventLifecycleRoundTrip) {
     ss::MonitorEvent in;
     in.code = ss::kEventStateChanged;

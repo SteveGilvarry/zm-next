@@ -66,8 +66,9 @@ The contract between core and every plugin. A plugin is a shared library exporti
 - `on_frame(plugin, buf, size)` — receives a frame as a single buffer `[zm_frame_hdr_t][payload]`.
 - `instance` — plugin-private state pointer.
 
-The host passes a `zm_host_api_t` table (log, `publish_evt`, `on_frame`) so plugins can log, emit
-metadata events, and forward frames downstream. `zm_frame_hdr_t` carries `stream_id`, `hw_type`
+The host passes a `zm_host_api_t` table (log, `publish_evt`, `on_frame`, `frame_analysed`) so plugins can
+log, emit metadata events, forward frames downstream, and count the pictures they check (the analysis
+frame rate in STATS; call `zm_frame_analysed()`). `zm_frame_hdr_t` carries `stream_id`, `hw_type`
 (CPU/CUDA/VAAPI/VideoToolbox/DXVA), a `handle` (CPU packet pointer or GPU surface id), `bytes`,
 keyframe `flags`, and `pts_usec`. Compressed vs. uncompressed formats are signalled via the high-valued
 `hw_type` enum values (`ZM_FRAME_COMPRESSED`, `ZM_FRAME_RGB24`, `ZM_FRAME_GRAYSCALE`, `ZM_FRAME_YUV420P`).

@@ -224,6 +224,7 @@ void detectFrame(Ctx* c, const void* buf, size_t size) {
     const int sw = s.width, sh = s.height;  // the surface is released before publish
     std::vector<zm::hw::Detection> dets;
     c->framesIn++;
+    zm_frame_analysed(c->host, c->hostCtx);
     const bool zoned = !c->zones.empty();
     if (zoned) c->zones.resolve(s.width, s.height);
     const double now = static_cast<double>(hdr->pts_usec) / 1e6;

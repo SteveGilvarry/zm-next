@@ -66,9 +66,17 @@ typedef struct zm_host_api_s {
                            void* user);
     // Remove a subscription created with subscribe_evt.
     void (*unsubscribe_evt)(void* host_ctx, void* handle);
+    // An analysis plugin calls this for every picture it looks at for motion or
+    // objects, found or not: the worker's analysis frame rate. Null in hosts built
+    // before it existed; use zm_frame_analysed().
+    void (*frame_analysed)(void* host_ctx);
     // Reserved for future extensions of the API
-    void* reserved[2];
+    void* reserved[1];
 } zm_host_api_t;
+
+static inline void zm_frame_analysed(const zm_host_api_t* host, void* host_ctx) {
+    if (host && host->frame_analysed) host->frame_analysed(host_ctx);
+}
 
 // Frame header prefixed to each media packet/frame
 typedef struct zm_frame_hdr_s {

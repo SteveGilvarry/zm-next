@@ -1,8 +1,10 @@
 #include <gtest/gtest.h>
 #include "zm/PluginManager.hpp"
+#include "zm/WorkerLink.hpp"
 #include "zm_plugin.h"
 #include "zm/dl_compat.hpp"
 #include <chrono>
+#include <cstring>
 #include <filesystem>
 #include <string>
 #include <thread>
@@ -114,6 +116,50 @@ TEST(PluginManagerTest, RecordingRunsWithoutAFailedSideStage) {
     EXPECT_EQ(count(pm, 1, "fixture_stops"), 1);
     EXPECT_EQ(count(pm, 2, "fixture_stops"), 0) << "a stage that didn't start was stopped";
 }
+
+TEST(PluginManagerTest, CountsCapturedAndAnalysedFrames) {
+    WorkerLink link(1, "unused.sock");
+    PluginManager pm;
+    pm.setWorkerLink(&link);
+    ASSERT_TRUE(pm.loadPipeline({fixture("input", R"({"frames":5})", {1}), fixture("process", "{}")}));
+    ASSERT_TRUE(pm.startAll());
+    for (int i = 0; i < 200 && count(pm, 1, "fixture_frames") < 5; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    pm.stopAll();
+    const auto r = link.frameRates().take(1, 0);
+    EXPECT_DOUBLE_EQ(r.capture, 5);
+    EXPECT_DOUBLE_EQ(r.analysis, 5);
+}
+
+// Every plugin that looks for motion counts the pictures it looks at, moving or not.
+class MotionPlugin : public ::testing::TestWithParam<const char*> {};
+TEST_P(MotionPlugin, CountsThePicturesItLooksAt) {
+    const std::string kind = GetParam();
+    const path file = path(TEST_CMAKE_BINARY_DIR) / "plugins" / kind / (kind + PLUGIN_EXT);
+    if (!exists(file)) GTEST_SKIP() << kind << " isn't built here";
+    void* lib = zm_dlopen(file.string().c_str());
+    ASSERT_NE(lib, nullptr) << zm_dlerror();
+    zm_plugin_t plugin{};
+    reinterpret_cast<void (*)(zm_plugin_t*)>(zm_dlsym(lib, "zm_plugin_init"))(&plugin);
+    int analysed = 0;
+    zm_host_api_t host{};
+    host.log = [](void*, zm_log_level_t, const char*) {};
+    host.publish_evt = [](void*, const char*) {};
+    host.on_frame = [](void*, const void*, size_t) {};
+    host.frame_analysed = [](void* n) { ++*static_cast<int*>(n); };
+    ASSERT_EQ(plugin.start(&plugin, &host, &analysed, R"({"frame_width":64,"frame_height":48})"), 0);
+    std::vector<uint8_t> buf(sizeof(zm_frame_hdr_t) + 64 * 48, 100);
+    zm_frame_hdr_t hdr{};
+    hdr.bytes = 64 * 48;
+    for (uint32_t type : {ZM_FRAME_GRAYSCALE, ZM_FRAME_GRAYSCALE, ZM_FRAME_COMPRESSED_AUDIO}) {
+        hdr.hw_type = type;
+        std::memcpy(buf.data(), &hdr, sizeof(hdr));
+        plugin.on_frame(&plugin, buf.data(), buf.size());
+    }
+    EXPECT_EQ(analysed, 2);
+    plugin.stop(&plugin);
+}
+INSTANTIATE_TEST_SUITE_P(Kinds, MotionPlugin, ::testing::Values("motion_gate", "motion_pixel_diff"));
 
 TEST(PluginManagerTest, StartFailsWithoutAnInput) {
     PluginManager pm;
