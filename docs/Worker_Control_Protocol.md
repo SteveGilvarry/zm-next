@@ -167,6 +167,7 @@ Sent to every peer right after accept, before the cached HELLO/snapshot/keyframe
   the pipeline uses it; `version` and `schema_sha256` are `null` for plugins without a schema.
   Libraries left over in the plugin directory from older builds are not listed. Schemas are fetched
   on demand (below) so the hello stays small.
+  The manifest also has the zm-next `version`, for a reader with no worker running.
 - `hw.backends`: hardware detection backends compiled in (`cuda`, `metal`, `vaapi`, `vulkan`,
   `openvino`). Available decoders aren't reported yet.
 - `catalog_error`: present only if `manifest.json` couldn't be read.
