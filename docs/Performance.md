@@ -133,6 +133,22 @@ At that load the engine's profile line shows batches of 6 (of 8), ~620 requests/
 the batch ~1.0 ms against ~5 ms of Run, `copy_frac_p99` 0.24. That is a saturating synthetic load;
 the Phase 2 triggers in zm-api's plan also need a sustained fleet window.
 
+2026-12-26, same box and model, `decode_detect` workers with the `cpu` backend each reading a 640x360
+clip as fast as it goes, `--max-wait-us 0`:
+
+| Cameras | `--max-batch` | Frames/s, all cameras | Mean Run | Mean / largest batch |
+|---|---|---|---|---|
+| 2 | 8 | ~400 | 2.3 ms | 1.0 / 1 |
+| 2 | 1 | ~420 | 2.3 ms | 1 / 1 |
+| 4 | 8 | ~120 | 38 ms | 2.0 / 3 |
+| 4 | 2 | ~270 | 7.9 ms | 1.9 / 2 |
+| 4 | 1 | ~465 | 2.3 ms | 1 / 1 |
+
+A Run is slow while the batch size keeps changing, which is the usual state with a few cameras. The
+steady batches of 6 above don't show it. `ZM_ORT_CUDNN_ALGO` makes no difference, and the mechanism
+inside ONNX Runtime is not known. So the default is now `--max-batch 1`, which also takes the daemon
+from 714 MB of GPU memory to 354 MB. Loading with an empty CUDA cache takes 40 s either way.
+
 `detect_onnx` through the daemon matches a local session: the same clip (1280x720, two people)
 gives the same boxes within 0.1 px and confidence within 0.0005, frame for frame.
 
