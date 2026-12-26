@@ -31,6 +31,12 @@ else()
     add_library(decode_detect MODULE decode_detect.cpp ${DET}/hw_backend.cpp ${DET}/hw_backend_cpu.cpp)
 endif()
 
+# GCC does not vectorise the picture conversion (cpu_picture.hpp) while it has to keep
+# floating-point exception flags, which nothing here reads. Clang never keeps them.
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    set_source_files_properties(${DET}/hw_backend_cpu.cpp PROPERTIES COMPILE_OPTIONS "-fno-trapping-math")
+endif()
+
 target_include_directories(decode_detect PRIVATE
     ${CMAKE_SOURCE_DIR}/core/include ${CMAKE_SOURCE_DIR}/plugins/common ${DET} ${DD_ORT_INCLUDE} ${ZM_FFMPEG_INCLUDES})
 target_compile_definitions(decode_detect PRIVATE ZM_WITH_CPU_BACKEND)

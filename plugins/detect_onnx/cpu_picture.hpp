@@ -45,18 +45,40 @@ struct Axis {
     }
 };
 
-inline void sample_row(const uint8_t* plane, int stride, const Axis& ax, const Axis& ay, int row, float* out, int count) {
-    const uint8_t* top = plane + static_cast<size_t>(ay.a[row]) * stride;
-    const uint8_t* bot = plane + static_cast<size_t>(ay.b[row]) * stride;
-    const float wy = ay.w[row];
-    for (int i = 0; i < count; ++i) {
-        const int a = ax.a[i], b = ax.b[i];
-        const float wx = ax.w[i];
-        const float t = static_cast<float>(top[a]) + static_cast<float>(top[b] - top[a]) * wx;
-        const float u = static_cast<float>(bot[a]) + static_cast<float>(bot[b] - bot[a]) * wx;
-        out[i] = t + (u - t) * wy;
+// A plane sampled at the output's columns. Rows of the output that are next to each
+// other mostly need the same two rows of the plane, so the last two are kept.
+class Plane {
+public:
+    Plane(const uint8_t* data, int stride, const Axis& ax, const Axis& ay, int count)
+        : data_(data), stride_(stride), ax_(ax), ay_(ay), count_(count), kept_(static_cast<size_t>(count) * 2) {}
+
+    void row(int j, float* out) {
+        const float* top = across(ay_.a[j]);
+        const float* bot = across(ay_.b[j]);   // the row below, so never the slot `top` is in
+        const float wy = ay_.w[j];
+        for (int i = 0; i < count_; ++i) out[i] = top[i] + (bot[i] - top[i]) * wy;
     }
-}
+
+private:
+    const float* across(int k) {
+        float* to = kept_.data() + static_cast<size_t>(k & 1) * count_;
+        if (which_[k & 1] == k) return to;
+        which_[k & 1] = k;
+        const uint8_t* from = data_ + static_cast<size_t>(k) * stride_;
+        for (int i = 0; i < count_; ++i) {
+            const int a = from[ax_.a[i]], b = from[ax_.b[i]];
+            to[i] = static_cast<float>(a) + static_cast<float>(b - a) * ax_.w[i];
+        }
+        return to;
+    }
+
+    const uint8_t* data_;
+    int stride_;
+    const Axis &ax_, &ay_;
+    int count_;
+    std::vector<float> kept_;
+    int which_[2] = {-1, -1};
+};
 
 }  // namespace cpu_picture_detail
 
@@ -93,12 +115,13 @@ inline PictureTensor yuv420_to_chw(const Yuv420& p, Region crop, int net, std::v
     const float rv = p.full_range ? 1.402f : 1.596f, gu = p.full_range ? 0.344f : 0.392f;
     const float gv = p.full_range ? 0.714f : 0.813f, bu = p.full_range ? 1.772f : 2.017f;
     const auto unit = [](float x) { return std::min(std::max(x, 0.f), 255.f) * (1.f / 255.f); };
+    Plane luma(yp, p.y_stride, lx, ly, w), blue(up, p.u_stride, cx, cy, w), red(vp, p.v_stride, cx, cy, w);
     std::vector<float> rows(static_cast<size_t>(w) * 3);
     float *Y = rows.data(), *U = Y + w, *V = U + w;
     for (int j = 0; j < h; ++j) {
-        sample_row(yp, p.y_stride, lx, ly, j, Y, w);
-        sample_row(up, p.u_stride, cx, cy, j, U, w);
-        sample_row(vp, p.v_stride, cx, cy, j, V, w);
+        luma.row(j, Y);
+        blue.row(j, U);
+        red.row(j, V);
         float* r = out.data() + static_cast<size_t>(j + t.lb.pad_y) * net + t.lb.pad_x;
         float *g = r + plane, *b = g + plane;
         for (int i = 0; i < w; ++i) {

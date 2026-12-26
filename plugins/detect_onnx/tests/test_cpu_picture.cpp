@@ -3,6 +3,7 @@
 #include "grid_motion.hpp"
 
 #include <gtest/gtest.h>
+#include <algorithm>
 #include <cmath>
 #include <vector>
 
@@ -119,4 +120,63 @@ TEST(CpuPicture, ARegionShowsOnlyThatPartOfThePicture) {
     for (size_t i = 0; i < 128 * 128; ++i) lowest = std::min(lowest, chw[i]);
     EXPECT_GT(lowest, 0.4f);   // white or padding, nothing from the dark surroundings
     EXPECT_FALSE(yuv420_to_chw(p.view(), {640, 0, 64, 64}, 128, chw).ok);
+}
+
+namespace {
+// The tensor worked out one pixel at a time, straight from the definition.
+std::vector<float> by_the_pixel(const Yuv420& p, Region r, int net) {
+    const auto lb = zm::detect::compute_letterbox(r.w, r.h, net);
+    const int w = std::min(net, static_cast<int>(std::round(static_cast<float>(r.w) * lb.scale)));
+    const int h = std::min(net, static_cast<int>(std::round(static_cast<float>(r.h) * lb.scale)));
+    const auto sample = [&](const uint8_t* plane, int stride, int i, int j, int sub) {
+        const float k = sub == 1 ? 1.f : 0.5f;
+        const int sw = r.w / sub, sh = r.h / sub;
+        plane += (r.y / sub) * stride + r.x / sub;
+        const float x = std::max(0.f, ((static_cast<float>(i) + 0.5f) / lb.scale - 0.5f) * k);
+        const float y = std::max(0.f, ((static_cast<float>(j) + 0.5f) / lb.scale - 0.5f) * k);
+        const int xa = std::min(static_cast<int>(x), sw - 1), xb = std::min(xa + 1, sw - 1);
+        const int ya = std::min(static_cast<int>(y), sh - 1), yb = std::min(ya + 1, sh - 1);
+        const float wx = x - static_cast<float>(xa), wy = y - static_cast<float>(ya);
+        const auto across = [&](int row) {
+            const float a = plane[row * stride + xa], b = plane[row * stride + xb];
+            return a + (b - a) * wx;
+        };
+        return across(ya) + (across(yb) - across(ya)) * wy;
+    };
+    const auto unit = [](float v) { return std::min(std::max(v, 0.f), 255.f) / 255.f; };
+    const size_t plane = static_cast<size_t>(net) * net;
+    std::vector<float> out(3 * plane, 114.f / 255.f);
+    for (int j = 0; j < h; ++j)
+        for (int i = 0; i < w; ++i) {
+            const float l = 1.164f * (sample(p.y, p.y_stride, i, j, 1) - 16.f);
+            const float cb = sample(p.u, p.u_stride, i, j, 2) - 128.f, cr = sample(p.v, p.v_stride, i, j, 2) - 128.f;
+            const size_t at = static_cast<size_t>(j + lb.pad_y) * net + lb.pad_x + i;
+            out[at] = unit(l + 1.596f * cr);
+            out[at + plane] = unit(l - 0.392f * cb - 0.813f * cr);
+            out[at + 2 * plane] = unit(l + 2.017f * cb);
+        }
+    return out;
+}
+}  // namespace
+
+TEST(CpuPicture, EveryPixelIsRightAtAnyScale) {
+    Picture p(640, 360);
+    uint32_t seed = 1;
+    const auto noise = [&seed] { return static_cast<uint8_t>((seed = seed * 1664525u + 1013904223u) >> 24); };
+    for (auto* plane : {&p.y, &p.u, &p.v})
+        for (auto& b : *plane) b = noise();
+    std::vector<float> chw(5, 7.f);   // one buffer for all, as the backend does: nothing may be left over
+    struct Case { Region r; int net; };
+    for (const Case& c : {Case{{0, 0, 640, 360}, 640},      // as it is
+                          Case{{200, 100, 128, 96}, 640},   // stretched
+                          Case{{100, 20, 90, 300}, 320},    // tall: padding at the sides
+                          Case{{0, 0, 640, 360}, 224},      // shrunk: some rows are never used
+                          Case{{638, 358, 2, 2}, 64}}) {    // the smallest region, in the corner
+        ASSERT_TRUE(yuv420_to_chw(p.view(), c.r, c.net, chw).ok);
+        const auto want = by_the_pixel(p.view(), c.r, c.net);
+        ASSERT_EQ(chw.size(), want.size());
+        float worst = 0;
+        for (size_t i = 0; i < want.size(); ++i) worst = std::max(worst, std::fabs(chw[i] - want[i]));
+        EXPECT_LT(worst, 1e-5f) << c.r.w << "x" << c.r.h << " to " << c.net;
+    }
 }
