@@ -101,20 +101,21 @@ if(ZM_ALL_PLUGINS)
     zm_add_plugin(review_export)
 endif()
 
-# manifest.json: the plugin kinds this build produces, in build order.
+# manifest.json: the zm-next version, and the plugin kinds this build produces in build order.
 set(_zm_manifest_entries "")
 foreach(kind IN LISTS ZM_PLUGIN_KINDS)
     list(APPEND _zm_manifest_entries "    {\"kind\": \"${kind}\"}")
 endforeach()
 list(JOIN _zm_manifest_entries ",\n" _zm_manifest_body)
-file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/manifest.json" "{\n  \"plugins\": [\n${_zm_manifest_body}\n  ]\n}\n")
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/manifest.json" "{\n  \"version\": \"${CMAKE_PROJECT_VERSION}\",\n  \"plugins\": [\n${_zm_manifest_body}\n  ]\n}\n")
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/manifest.json" DESTINATION lib/zm/plugins)
 
 # Schemas must match the plugin source both ways (tools/check_plugin_schemas.py).
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
     add_test(NAME PluginSchemaCheck
-             COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/check_plugin_schemas.py)
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/check_plugin_schemas.py
+                     --manifest ${CMAKE_CURRENT_BINARY_DIR}/manifest.json --version ${CMAKE_PROJECT_VERSION})
 endif()
 
 # The vehicle_speed calibration page repeats the plugin's road fit in JavaScript.

@@ -202,6 +202,8 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--dump", metavar="KIND")
     ap.add_argument("--kinds")
+    ap.add_argument("--manifest", type=pathlib.Path, help="also check the manifest.json a build wrote")
+    ap.add_argument("--version", help="the zm-next version that manifest should give")
     args = ap.parse_args()
 
     if args.dump:
@@ -227,6 +229,12 @@ def main() -> int:
         problems += check_together(schemas)
         for t in sorted((ROOT / "pipelines").glob("*.template.json")):
             problems += check_template(t, schemas)
+    if args.manifest:
+        manifest = json.loads(args.manifest.read_text())
+        if manifest.get("version") != args.version:
+            problems.append(f"manifest.json: version is {manifest.get('version')!r}, expected {args.version!r}")
+        if not manifest.get("plugins"):
+            problems.append("manifest.json: lists no plugins")
     for p in problems:
         print(p)
     print(f"checked {len(kinds)} plugin schema(s): {'OK' if not problems else f'{len(problems)} problem(s)'}")
