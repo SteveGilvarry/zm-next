@@ -248,6 +248,7 @@ static void detect_openvocab_on_frame(zm_plugin_t* plugin, const void* buf, size
         return;
     }
 
+    zm_frame_analysed(ctx->host, ctx->hostCtx);
     try {
         const int net = ctx->net;
         zm::detect::Letterbox lb = zm::detect::compute_letterbox(w, h, net);

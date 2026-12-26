@@ -566,6 +566,7 @@ static void detect_onnx_on_frame(zm_plugin_t* plugin, const void* buf, size_t si
         const auto* g = reinterpret_cast<const zm_gpu_frame_t*>(payload);
         const int gw = static_cast<int>(g->width), gh = static_cast<int>(g->height);
         const int yp = static_cast<int>(g->linesize[0]), uvp = static_cast<int>(g->linesize[1]);
+        zm_frame_analysed(ctx->host, ctx->hostCtx);
         try {
             if (ctx->remote) {
                 // zm-infer. With roi_motion on, the cheap on-GPU motion check
@@ -713,6 +714,7 @@ static void detect_onnx_on_frame(zm_plugin_t* plugin, const void* buf, size_t si
         return;
     }
 
+    zm_frame_analysed(ctx->host, ctx->hostCtx);
     try {
         const int net = ctx->net;
         zm::detect::Letterbox lb = zm::detect::compute_letterbox(w, h, net);

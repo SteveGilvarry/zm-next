@@ -972,6 +972,31 @@ TEST(WorkerLinkTest, PeriodicStats) {
     link.stop();
 }
 
+TEST(WorkerLinkTest, StatsCarryTheFrameRates) {
+    const std::string path = temp_socket_path();
+    zm::WorkerLink::Config cfg;
+    cfg.stats_interval = std::chrono::milliseconds(200);
+    zm::WorkerLink link(/*monitor_id=*/5, path, cfg);
+    link.setCaptureStream(0);
+    ASSERT_TRUE(link.start());
+    int client = connect_client(path);
+    ASSERT_GE(client, 0);
+
+    for (int i = 0; i < 20; ++i) link.frameRates().captured(0);
+    for (int i = 0; i < 10; ++i) link.frameRates().analysed(&link);
+    ss::Header h;
+    std::vector<uint8_t> body;
+    double capture = 0, analysis = 0;
+    ASSERT_TRUE(read_msg(client, h, &body));
+    ASSERT_TRUE(ss::ParseStatsRates(body.data(), body.size(), capture, analysis));
+    EXPECT_GT(analysis, 0);
+    EXPECT_LE(analysis, 50);   // 10 in at least 0.2 s
+    EXPECT_NEAR(capture, 2 * analysis, 0.01);
+
+    zm_closefd(client);
+    link.stop();
+}
+
 // Any peer the socket admits can send anything; none of it may stop the worker.
 TEST(WorkerLinkTest, BadlyTypedMessagesDoNotStopTheWorker) {
     const std::string path = temp_socket_path(60);

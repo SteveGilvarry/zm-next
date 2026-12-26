@@ -560,6 +560,7 @@ static void motion_pixel_diff_on_frame(zm_plugin_t* plugin, const void* buf, siz
     std::vector<ZoneConfig> zones;
     
     // Detect motion
+    zm_frame_analysed(ctx->host, ctx->hostCtx);
     MotionResult result = ctx->detector.detectMotion(frameData, zones);
 
     // Background-plate export for motion synopsis (rate-limited internally).

@@ -11,6 +11,7 @@
 #include <thread>
 #include <vector>
 
+#include "zm/FrameRates.hpp"
 #include "zm_plugin.h"
 
 namespace zm {
@@ -47,6 +48,10 @@ public:
     // well as to its children. For an encoder whose output is the stream the
     // socket carries (a privacy-masked live view). Call before start().
     void setLink(WorkerLink* link, uint32_t stream) { link_ = link; link_stream_ = stream; }
+
+    // Where this stage's analysed pictures are counted. Call before start().
+    void setRates(FrameRates* rates) { rates_ = rates; }
+    void countAnalysed() { if (rates_) rates_->analysed(this); }
 
     void start();
     void stop();
@@ -88,6 +93,7 @@ private:
     std::vector<StageRunner*> children_;
     WorkerLink* link_ = nullptr;
     uint32_t link_stream_ = 0;
+    FrameRates* rates_ = nullptr;
 
     static constexpr size_t kVideoFloor = 64;
     static constexpr size_t kAudioFloor = 256;

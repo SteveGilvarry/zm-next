@@ -4,6 +4,8 @@
 
 #include "zm/stream_socket_protocol.hpp"
 
+#include <cmath>
+
 namespace zm {
 namespace stream_socket {
 
@@ -171,6 +173,31 @@ bool ParseStats(const uint8_t *data, size_t len, uint64_t &sent, uint64_t &dropp
   sent = get_u64(data);
   dropped = get_u64(data + 8);
   return true;
+}
+
+void AppendStatsRates(std::vector<uint8_t> &stats, double capture_fps, double analysis_fps) {
+  append_tlv_u32(stats, kTlvCaptureMilliFps, static_cast<uint32_t>(std::lround(capture_fps * 1000)));
+  append_tlv_u32(stats, kTlvAnalysisMilliFps, static_cast<uint32_t>(std::lround(analysis_fps * 1000)));
+}
+
+bool ParseStatsRates(const uint8_t *data, size_t len, double &capture_fps, double &analysis_fps) {
+  bool capture = false, analysis = false;
+  for (size_t pos = 16; len >= pos + 3;) {
+    const uint8_t tag = data[pos];
+    const uint16_t value_len = get_u16(data + pos + 1);
+    pos += 3;
+    if (len - pos < value_len)
+      return false;
+    if (value_len == 4 && tag == kTlvCaptureMilliFps) {
+      capture_fps = get_u32(data + pos) / 1000.0;
+      capture = true;
+    } else if (value_len == 4 && tag == kTlvAnalysisMilliFps) {
+      analysis_fps = get_u32(data + pos) / 1000.0;
+      analysis = true;
+    }
+    pos += value_len;
+  }
+  return capture && analysis;
 }
 
 std::vector<uint8_t> BuildEvent(const MonitorEvent &ev) {

@@ -55,6 +55,7 @@ void CaptureThread::onFrame(const void* buf, size_t size) {
         const bool isVideo = (hdr->hw_type == ZM_FRAME_COMPRESSED);
         const bool isAudio = (hdr->hw_type == ZM_FRAME_COMPRESSED_AUDIO);
         const bool keyframe = (hdr->flags & 1) != 0;
+        if (isVideo) link_->frameRates().captured(hdr->stream_id);
         if ((isVideo || isAudio) && link_->carriesCaptureStream(hdr->stream_id) &&
             link_->wantsMedia(isVideo && keyframe)) {
             const auto* payload = static_cast<const uint8_t*>(buf) + sizeof(zm_frame_hdr_t);
@@ -72,6 +73,7 @@ void CaptureThread::onFrame(const void* buf, size_t size) {
 void CaptureThread::run() {
     zm_host_api_t host = gHost;
     host.on_frame = input_on_frame;
+    host.frame_analysed = nullptr;   // host_ctx is this, not a StageRunner
     const bool ok = !inputPlugin_->start ||
                     inputPlugin_->start(inputPlugin_, &host, this, inputConfig_.c_str()) == 0;
     started_.set_value(ok);

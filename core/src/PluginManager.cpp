@@ -57,13 +57,18 @@ extern "C" void host_publish_evt(void* /*host_ctx*/, const char* json_event) {
     zm::EventBus::instance().publish("plugin_event", zm::Redactor::instance().applyToEvent(json_event));
 }
 
+extern "C" void host_frame_analysed(void* host_ctx) {
+    if (host_ctx) static_cast<zm::StageRunner*>(host_ctx)->countAnalysed();
+}
+
 zm_host_api_t gHost = {
     /* log */ host_log,
     /* publish_evt */ host_publish_evt,
     /* on_frame        */ chain_on_frame,
     /* subscribe_evt   */ host_subscribe_evt,
     /* unsubscribe_evt */ host_unsubscribe_evt,
-    /* reserved        */ {nullptr, nullptr}
+    /* frame_analysed  */ host_frame_analysed,
+    /* reserved        */ {nullptr}
 };
 
 namespace zm {
@@ -160,6 +165,7 @@ bool PluginManager::startAll(std::string* error) {
         const int depth = pipeline_[i].config.queue_depth > 0 ? pipeline_[i].config.queue_depth : 16;
         runners_[i] = std::make_unique<StageRunner>(&pipeline_[i].plugin, static_cast<size_t>(depth));
         runners_[i]->setName(nameOf(i));
+        if (link_) runners_[i]->setRates(&link_->frameRates());
     }
     // Resolve a node's downstream child runners from the tree topology.
     auto childRunnersOf = [&](size_t i) {

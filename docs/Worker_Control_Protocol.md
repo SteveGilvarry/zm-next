@@ -87,6 +87,17 @@ client, and a worker that listens can be reconnected to after a zm-api restart).
 | `0x13` Talkback | client → worker | exists | `u32 codec` + audio |
 | **`0x14` WorkerHello** | worker → client | **new** | JSON, see below |
 
+STATS (`0x04`), sent to every client every 5 seconds, ends with a TLV list after its two canonical
+u64 counts (sent, dropped). zmc sends the counts alone, and a reader that checks for at least 16 bytes
+ignores the rest.
+
+| Tag | Value | Meaning |
+|---|---|---|
+| `0x01` | u32, thousandths | Captured frames per second, on the stream the socket carries. When the camera doesn't send that stream (a masked live view comes from the encoder), its fastest stream |
+| `0x02` | u32, thousandths | Frames per second checked for motion or objects. With several such plugins, the busiest. 0 without any |
+
+A plugin that checks pictures calls `zm_frame_analysed()` for each one, whatever it finds.
+
 Session state and camera health travel as EVENT (`0x06`) frames, reusing canonical codes where they
 exist and adding a `0x04xx` worker range.
 

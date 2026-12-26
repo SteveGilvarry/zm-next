@@ -421,13 +421,17 @@ void WorkerLink::runLoop() {
             }
         }
         if (now - last_stats_ >= cfg_.stats_interval) {
+            const auto rates = rates_.take(std::chrono::duration<double>(now - last_stats_).count(),
+                                           capture_stream_.load());
             last_stats_ = now;
             for (auto& [fd, c] : clients_) {
                 if (c.dead) continue;
+                std::vector<uint8_t> body = ss::BuildStats(c.sent, c.dropped);
+                ss::AppendStatsRates(body, rates.capture, rates.analysis);
                 MessagePtr st = makeControl(static_cast<uint8_t>(ss::MessageType::Stats),
                                             static_cast<uint8_t>(ss::StreamId::Video),
                                             /*flags=*/0, /*sequence=*/0, /*pts_us=*/0,
-                                            ss::BuildStats(c.sent, c.dropped),
+                                            std::move(body),
                                             /*control=*/false);
                 c.queue.push_back(st);
                 c.queued_bytes += st->wire_size();
