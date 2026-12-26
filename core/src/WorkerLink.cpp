@@ -788,6 +788,12 @@ void WorkerLink::setSnapshotJson(const std::string& raw_event_json) {
                             ss::BuildEvent(ev));
 }
 
+void WorkerLink::forgetPipeline() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    snapshot_.reset();
+    keyframe_.reset();
+}
+
 void WorkerLink::setStreamParams(uint32_t stream, uint32_t codec_id,
                                  const uint8_t* extradata, size_t extradata_len,
                                  uint32_t width, uint32_t height,

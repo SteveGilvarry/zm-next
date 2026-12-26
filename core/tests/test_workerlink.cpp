@@ -802,6 +802,43 @@ TEST(WorkerLinkTest, WorkerStateAndHealthBothReplayedOnConnect) {
     link.stop();
 }
 
+// After a configure, a client that connects must not be told of the old pipeline's
+// failure or shown its camera. The worker state stays.
+TEST(WorkerLinkTest, StoppedPipelineLeavesNothingForLateClients) {
+    const std::string path = temp_socket_path(965);
+    zm::WorkerLink link(/*monitor_id=*/19, path);
+    ASSERT_TRUE(link.start());
+
+    link.publishEventJson(R"({"type":"connection_failed","stream_id":0,"error":"old camera"})");
+    link.sendMedia(0, /*keyframe=*/true, 1000, std::make_shared<const std::vector<uint8_t>>(100, uint8_t{1}));
+    link.publishEventJson(R"({"type":"worker_state","state":"configuring","reason":"configure"})");
+    link.forgetPipeline();
+
+    int fd = connect_client(path);
+    ASSERT_GE(fd, 0);
+    ss::Header h;
+    std::vector<uint8_t> body;
+    ss::MonitorEvent ev;
+    ASSERT_TRUE(read_msg(fd, h, &body));
+    ASSERT_TRUE(ss::ParseEvent(body.data(), body.size(), ev));
+    EXPECT_EQ(ev.code, ss::kEventWorkerState);
+    EXPECT_FALSE(wait_readable(fd, 300)) << "something of the old pipeline was replayed";
+
+    // The new pipeline's own health is replayed as usual.
+    link.publishEventJson(R"({"type":"connection_failed","stream_id":0,"error":"new camera"})");
+    int late = connect_client(path);
+    ASSERT_GE(late, 0);
+    ASSERT_TRUE(read_msg(late, h, &body));   // worker state
+    ASSERT_TRUE(wait_readable(late, 2000));
+    ASSERT_TRUE(read_msg(late, h, &body));
+    ASSERT_TRUE(ss::ParseEvent(body.data(), body.size(), ev));
+    EXPECT_EQ(ev.code, ss::kEventConnectionFailed);
+
+    zm_closefd(fd);
+    zm_closefd(late);
+    link.stop();
+}
+
 // A peer whose uid is not a control uid still gets events, but its Commands are
 // answered "forbidden" without reaching the handler and its Talkback is dropped.
 TEST(WorkerLinkTest, ObserverCannotCommandOrTalk) {

@@ -163,6 +163,17 @@ TEST(CaptureFaults, StopDoesNotWaitForASilentCamera) {
     EXPECT_LT(seconds_since(begin), 2.0);
 }
 
+// A second configure soon after the first stops capture mid-connect. That is not
+// the camera failing, and nothing would report it restored.
+TEST(CaptureFaults, StopWhileConnectingIsNotAFailure) {
+    FakeCamera cam({{/*answer=*/false}});
+    Capture cap({{"url", cam.url()}});   // default 10 s read timeout
+    ASSERT_TRUE(wait_for(8, [&] { return cam.connections() == 1; }));
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));   // it now waits for the camera's answer
+    cap.stop();
+    EXPECT_FALSE(cap.saw("connection_failed")) << cap.log();
+}
+
 // Cameras allow few sessions, and keep one nobody ended until it times out.
 TEST(CaptureFaults, StopEndsTheCameraSession) {
     FakeCamera cam({{}});
