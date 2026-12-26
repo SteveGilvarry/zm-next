@@ -24,7 +24,7 @@
     "rules": {
       "type": "array",
       "title": "Rules",
-      "description": "Rules to evaluate; rules with an unknown type or missing geometry are skipped.",
+      "description": "Each rule raises an event when its condition is met.",
       "default": [],
       "items": {
         "type": "object",
@@ -37,13 +37,13 @@
           "name": {
             "type": "string",
             "title": "Name",
-            "description": "Rule name reported in the rule field of events (all types).",
+            "description": "Shown in the event.",
             "default": "rule"
           },
           "type": {
             "type": "string",
             "title": "Kind of rule",
-            "description": "Rule kind.",
+            "description": "intrusion: someone is in the area. linecross: someone crosses the line. loiter: someone stays in the area. fall: someone falls and stays down.",
             "enum": [
               "intrusion",
               "linecross",
@@ -54,7 +54,7 @@
           "polygon": {
             "type": "array",
             "title": "Area",
-            "description": "Zone as at least three [x, y] points in frame pixels; required for intrusion and loiter, optional for fall.",
+            "description": "At least three corners, in pixels of the picture. Needed for intrusion and loiter, optional for fall.",
             "items": {
               "type": "array",
               "description": "An [x, y] point.",
@@ -62,12 +62,13 @@
                 "type": "number",
                 "description": "Coordinate in pixels."
               }
-            }
+            },
+            "$comment": "Zone as at least three [x, y] points in frame pixels; required for intrusion and loiter, optional for fall."
           },
           "line": {
             "type": "array",
             "title": "Line",
-            "description": "Tripwire as two [x, y] points; required for linecross.",
+            "description": "Two points, in pixels of the picture. Needed for linecross.",
             "items": {
               "type": "array",
               "description": "An [x, y] point.",
@@ -80,65 +81,72 @@
           "direction": {
             "type": "string",
             "title": "Direction",
-            "description": "Crossing direction that fires a linecross rule, relative to the line drawn from its first to its second point.",
+            "description": "linecross: which way counts, looking from the line's first point to its second. lr is left to right, rl the other way.",
             "default": "any",
             "enum": [
               "any",
               "lr",
               "rl"
-            ]
+            ],
+            "$comment": "Crossing direction that fires a linecross rule, relative to the line drawn from its first to its second point."
           },
           "seconds": {
             "type": "number",
             "title": "For at least",
-            "description": "Dwell time before a loiter rule fires (default 0), or time a person must stay down before a fall rule fires (default 2.0).",
+            "description": "loiter: how long someone must stay. fall: how long they must stay down, 2 seconds if not set.",
             "minimum": 0,
-            "x-unit": "s"
+            "x-unit": "s",
+            "$comment": "Dwell time before a loiter rule fires (default 0), or time a person must stay down before a fall rule fires (default 2.0)."
           },
           "classes": {
             "type": "array",
             "title": "Objects it applies to",
-            "description": "Detection labels the rule applies to; empty or absent means all.",
+            "description": "Such as person or car. Leave empty for everything.",
             "default": [],
             "items": {
               "type": "string",
               "description": "A detection label."
-            }
+            },
+            "$comment": "Detection labels the rule applies to; empty or absent means all."
           },
           "stream_id": {
             "type": "integer",
             "title": "Stream",
-            "description": "Only evaluate events from this stream; absent means all streams (all types).",
-            "x-advanced": true
+            "description": "Only use this camera stream. Leave empty for all.",
+            "x-advanced": true,
+            "$comment": "Only evaluate events from this stream; absent means all streams (all types)."
           },
           "tilt_deg": {
             "type": "number",
             "title": "Tilt that counts as falling",
-            "description": "Torso angle from vertical, in degrees, that counts as tilted (fall).",
+            "description": "fall: how far the body leans from upright before it counts.",
             "default": 55,
             "x-advanced": true,
-            "x-unit": "deg"
+            "x-unit": "deg",
+            "$comment": "Torso angle from vertical, in degrees, that counts as tilted (fall)."
           },
           "aspect": {
             "type": "number",
             "title": "Width to height that counts as lying",
-            "description": "Box width-to-height ratio at or above which the body counts as wide (fall).",
+            "description": "fall: a person's box at least this many times as wide as it is high counts as lying down.",
             "default": 1,
-            "x-advanced": true
+            "x-advanced": true,
+            "$comment": "Box width-to-height ratio at or above which the body counts as wide (fall)."
           },
           "min_signals": {
             "type": "integer",
             "title": "Signs of a fall needed",
-            "description": "How many of the tilt, wide-box and head-low signals must agree for a person to count as down (fall).",
+            "description": "fall: how many signs must agree: leaning, lying wide, head low.",
             "default": 2,
             "minimum": 1,
             "maximum": 3,
-            "x-advanced": true
+            "x-advanced": true,
+            "$comment": "How many of the tilt, wide-box and head-low signals must agree for a person to count as down (fall)."
           },
           "keypoint_conf": {
             "type": "number",
             "title": "Minimum body point confidence",
-            "description": "Keypoint confidence needed to use a keypoint (fall).",
+            "description": "fall: body points the model is less sure of than this are ignored.",
             "default": 0.5,
             "minimum": 0,
             "maximum": 1,
@@ -147,29 +155,33 @@
           "max_drift": {
             "type": "number",
             "title": "Movement allowed while down",
-            "description": "Movement allowed while down, in box heights, before the timer restarts (fall).",
+            "description": "fall: how far the person may move while down, in heights of their box. More than that starts the time again.",
             "default": 0.5,
             "minimum": 0,
-            "x-advanced": true
+            "x-advanced": true,
+            "$comment": "Movement allowed while down, in box heights, before the timer restarts (fall)."
           },
           "require_upright": {
             "type": "boolean",
             "title": "Must have been standing first",
-            "description": "Only fire if the person was seen upright within upright_window_sec before going down (fall).",
+            "description": "fall: ignore someone who was already lying down when first seen.",
             "default": true,
-            "x-advanced": true
+            "x-advanced": true,
+            "$comment": "Only fire if the person was seen upright within upright_window_sec before going down (fall)."
           },
           "upright_window_sec": {
             "type": "number",
             "title": "Standing within the last",
-            "description": "How recently the person must have been upright when require_upright is set (fall).",
+            "description": "fall: how recently the person must have been standing.",
             "default": 5,
             "minimum": 0,
             "x-advanced": true,
-            "x-unit": "s"
+            "x-unit": "s",
+            "$comment": "How recently the person must have been upright when require_upright is set (fall)."
           }
         }
-      }
+      },
+      "$comment": "Rules to evaluate; rules with an unknown type or missing geometry are skipped."
     }
   },
   "x-not-config": [

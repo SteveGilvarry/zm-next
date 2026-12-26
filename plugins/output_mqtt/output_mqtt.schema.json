@@ -19,13 +19,13 @@
     "host": {
       "type": "string",
       "title": "Broker address",
-      "description": "MQTT broker hostname or IP address.",
+      "description": "Name or address of the MQTT broker.",
       "default": "localhost"
     },
     "port": {
       "type": "integer",
       "title": "Port",
-      "description": "MQTT broker TCP port.",
+      "description": "Usually 1883.",
       "default": 1883,
       "minimum": 1,
       "maximum": 65535
@@ -33,32 +33,32 @@
     "base_topic": {
       "type": "string",
       "title": "Topic prefix",
-      "description": "Topic prefix; the event type is appended to it.",
+      "description": "Events go to this topic, followed by the kind of event, such as zm-next/detection.",
       "default": "zm-next"
     },
     "client_id": {
       "type": "string",
       "title": "Client name",
-      "description": "MQTT client id used when connecting.",
+      "description": "Each connection to the broker needs its own name.",
       "default": "zm-next",
       "x-advanced": true
     },
     "username": {
       "type": "string",
       "title": "User name",
-      "description": "Broker username; no authentication is sent when absent.",
+      "description": "Leave empty if the broker doesn't need one.",
       "x-secret": true
     },
     "password": {
       "type": "string",
       "title": "Password",
-      "description": "Broker password; only used when username is also set.",
+      "description": "Only used with a user name.",
       "x-secret": true
     },
     "qos": {
       "type": "integer",
       "title": "Delivery guarantee (QoS)",
-      "description": "MQTT quality-of-service level for published messages.",
+      "description": "0 sends once and doesn't check. 1 makes sure it arrives, perhaps twice. 2 makes sure it arrives once.",
       "default": 0,
       "enum": [
         0,

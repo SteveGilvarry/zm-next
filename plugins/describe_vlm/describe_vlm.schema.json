@@ -28,13 +28,13 @@
       "type": "string",
       "title": "Server address",
       "default": "http://localhost:8080/v1/chat/completions",
-      "description": "OpenAI-compatible chat completions endpoint."
+      "description": "Address of a server that speaks the OpenAI chat API."
     },
     "model": {
       "type": "string",
       "title": "Model name",
       "default": "moondream",
-      "description": "Model name sent in each request."
+      "description": "The model to ask for on that server."
     },
     "prompt": {
       "type": "string",
@@ -49,15 +49,17 @@
         "type": "string"
       },
       "default": [],
-      "description": "Describe only after one of these events, such as detection; empty describes at a fixed interval."
+      "description": "Describe the picture only after one of these, such as detection. Leave empty to do it at a fixed interval.",
+      "$comment": "Describe only after one of these events, such as detection; empty describes at a fixed interval."
     },
     "interval_sec": {
       "type": "number",
       "title": "Time between descriptions",
       "default": 10,
       "minimum": 0,
-      "description": "Seconds between descriptions, or the least time between two when triggered; 0 means 10.",
-      "x-unit": "s"
+      "description": "How often to describe the picture. When events ask for it, the least time between two descriptions.",
+      "x-unit": "s",
+      "$comment": "Seconds between descriptions, or the least time between two when triggered; 0 means 10."
     },
     "frames": {
       "type": "integer",
@@ -65,7 +67,7 @@
       "default": 1,
       "minimum": 1,
       "maximum": 8,
-      "description": "Recent pictures sent together so the model sees a sequence.",
+      "description": "More than one lets the model see what changed.",
       "x-advanced": true
     },
     "frame_interval_ms": {
@@ -73,7 +75,7 @@
       "title": "Time between those pictures",
       "default": 700,
       "minimum": 0,
-      "description": "Milliseconds between the pictures of a sequence.",
+      "description": "How far apart those pictures are.",
       "x-advanced": true,
       "x-unit": "ms"
     },
@@ -81,15 +83,16 @@
       "type": "boolean",
       "title": "Ask for a threat level",
       "default": false,
-      "description": "Ask for structured output and add threat_level and scene_confidence to the event.",
-      "x-advanced": true
+      "description": "Also have the model rate the threat, and how sure it is.",
+      "x-advanced": true,
+      "$comment": "Ask for structured output and add threat_level and scene_confidence to the event."
     },
     "max_tokens": {
       "type": "integer",
       "title": "Longest answer",
       "default": 128,
       "minimum": 1,
-      "description": "Most tokens the model may answer with.",
+      "description": "The most the model may write.",
       "x-advanced": true,
       "x-unit": "tokens"
     },
@@ -119,7 +122,7 @@
         "minimum": 0
       },
       "default": [],
-      "description": "Stream ids to process; empty processes every stream.",
+      "description": "Numbers of the camera streams to use. Leave empty for all.",
       "x-advanced": true
     }
   },

@@ -33,9 +33,10 @@
     "allow_unmasked": {
       "type": "boolean",
       "title": "Save unmasked pictures",
-      "description": "Only matters in a pipeline that has a privacy_mask: configure rejects this node unless it sits below the mask or this is true. Set it to keep an unmasked copy on purpose.",
+      "description": "With a privacy mask in the pipeline, allow pictures to be saved without it.",
       "default": false,
-      "x-advanced": true
+      "x-advanced": true,
+      "$comment": "Only matters in a pipeline that has a privacy_mask: configure rejects this node unless it sits below the mask or this is true. Set it to keep an unmasked copy on purpose."
     },
     "root": {
       "type": "string",
@@ -46,7 +47,7 @@
     "trigger_types": {
       "type": "array",
       "title": "Events that take a picture",
-      "description": "Event types that trigger a snapshot; empty uses the built-in list, and a list like [\"none\"] means snapshots only on command.",
+      "description": "Such as detection or motion. Choose only none to save a picture just when someone asks for one.",
       "items": {
         "type": "string"
       },
@@ -57,24 +58,27 @@
         "lpr",
         "analytics",
         "audio_event"
-      ]
+      ],
+      "$comment": "Event types that trigger a snapshot; empty uses the built-in list, and a list like [\"none\"] means snapshots only on command."
     },
     "min_interval_ms": {
       "type": "integer",
       "title": "Time between pictures",
-      "description": "Minimum time between event-triggered snapshots in milliseconds; negative values are treated as 0.",
+      "description": "The least time between two pictures. One that someone asks for is always taken.",
       "default": 2000,
       "minimum": 0,
-      "x-unit": "ms"
+      "x-unit": "ms",
+      "$comment": "Minimum time between event-triggered snapshots in milliseconds; negative values are treated as 0."
     },
     "jpeg_quality": {
       "type": "integer",
       "title": "JPEG quality (lower is better)",
-      "description": "FFmpeg JPEG quality scale where lower is better; values outside 2-31 are clamped.",
+      "description": "2 is the best and largest, 31 the worst.",
       "default": 5,
       "minimum": 2,
       "maximum": 31,
-      "x-advanced": true
+      "x-advanced": true,
+      "$comment": "FFmpeg JPEG quality scale where lower is better; values outside 2-31 are clamped."
     },
     "frame_width": {
       "type": "integer",
@@ -97,7 +101,7 @@
     "stream_filter": {
       "type": "array",
       "title": "Streams",
-      "description": "Stream ids to snapshot; empty accepts all streams.",
+      "description": "Numbers of the camera streams to use. Leave empty for all.",
       "items": {
         "type": "integer",
         "minimum": 0

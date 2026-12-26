@@ -26,7 +26,7 @@
     "calibration": {
       "type": "object",
       "title": "Calibration",
-      "description": "Where points in the picture lie on the road. tools/speed_calibration.html makes this.",
+      "description": "Tells zm-next how far apart things are on the road. Make it with tools/speed_calibration.html, and again if the camera is moved.",
       "additionalProperties": false,
       "required": [
         "frame",
@@ -104,13 +104,14 @@
             }
           }
         }
-      }
+      },
+      "$comment": "Where points in the picture lie on the road. tools/speed_calibration.html makes this."
     },
     "zone": {
       "type": "array",
       "title": "Area to measure in",
       "default": [],
-      "description": "Part of the picture to measure in, as a polygon of [x, y] in calibration frame pixels. Empty means the area the calibration points enclose.",
+      "description": "Corners of the area, in pixels of the calibration picture. Leave empty to use the area the calibration covers.",
       "items": {
         "type": "array",
         "description": "[x, y] in pixels.",
@@ -121,7 +122,8 @@
           "description": "Coordinate."
         }
       },
-      "x-advanced": true
+      "x-advanced": true,
+      "$comment": "Part of the picture to measure in, as a polygon of [x, y] in calibration frame pixels. Empty means the area the calibration points enclose."
     },
     "classes": {
       "type": "array",
@@ -132,7 +134,7 @@
         "bus",
         "motorcycle"
       ],
-      "description": "Detection labels to measure.",
+      "description": "Such as car or truck.",
       "items": {
         "type": "string",
         "description": "A detection label."
@@ -141,15 +143,17 @@
     "stream_id": {
       "type": "integer",
       "title": "Stream",
-      "description": "Only measure on this stream; absent means every stream with tracked detections, each on its own.",
-      "x-advanced": true
+      "description": "Only use this camera stream. Leave empty for all.",
+      "x-advanced": true,
+      "$comment": "Only measure on this stream; absent means every stream with tracked detections, each on its own."
     },
     "limit_kmh": {
       "type": "number",
       "title": "Speed limit",
       "exclusiveMinimum": 0,
-      "description": "Speed limit. Every vehicle is still reported; readings gain limit_kmh and over_limit, which is true only when the speed is over by more than its margin.",
-      "x-unit": "km/h"
+      "description": "Vehicles that were certainly faster are marked. Slower ones are still reported.",
+      "x-unit": "km/h",
+      "$comment": "Speed limit. Every vehicle is still reported; readings gain limit_kmh and over_limit, which is true only when the speed is over by more than its margin."
     },
     "speed_factor": {
       "type": "number",
@@ -157,23 +161,25 @@
       "default": 1,
       "minimum": 0.5,
       "maximum": 2,
-      "description": "Multiplies the road distances. Set it to true speed / reported speed from a drive-past at a known speed.",
-      "x-advanced": true
+      "description": "The true speed divided by the speed reported, from driving past at a known speed.",
+      "x-advanced": true,
+      "$comment": "Multiplies the road distances. Set it to true speed / reported speed from a drive-past at a known speed."
     },
     "min_frames": {
       "type": "integer",
       "title": "Detections needed",
       "default": 6,
       "minimum": 1,
-      "description": "Fewest detections of a vehicle in the zone that are worth measuring.",
-      "x-advanced": true
+      "description": "Vehicles seen fewer times than this are not measured.",
+      "x-advanced": true,
+      "$comment": "Fewest detections of a vehicle in the zone that are worth measuring."
     },
     "min_distance_m": {
       "type": "number",
       "title": "Shortest distance",
       "default": 3,
       "exclusiveMinimum": 0,
-      "description": "Shortest distance a vehicle must cover in the zone.",
+      "description": "Vehicles that covered less road than this are not measured.",
       "x-advanced": true,
       "x-unit": "m"
     },
@@ -182,18 +188,20 @@
       "title": "Widest error margin",
       "default": 15,
       "exclusiveMinimum": 0,
-      "description": "Readings with an error margin wider than this percentage are dropped.",
+      "description": "Less certain readings are dropped.",
       "x-advanced": true,
-      "x-unit": "%"
+      "x-unit": "%",
+      "$comment": "Readings with an error margin wider than this percentage are dropped."
     },
     "calibration_error_pct": {
       "type": "number",
       "title": "Calibration error",
       "default": 3,
       "exclusiveMinimum": 0,
-      "description": "How far out the measured road distances may be, as a percentage. Added to every reading's margin.",
+      "description": "How far out your measurements of the road may be. Added to the margin of every reading.",
       "x-advanced": true,
-      "x-unit": "%"
+      "x-unit": "%",
+      "$comment": "How far out the measured road distances may be, as a percentage. Added to every reading's margin."
     }
   },
   "x-not-config": [

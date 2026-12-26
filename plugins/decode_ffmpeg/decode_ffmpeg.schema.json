@@ -25,8 +25,9 @@
       "title": "Threads",
       "minimum": 0,
       "default": 0,
-      "description": "FFmpeg decoder thread count; 0 lets FFmpeg choose.",
-      "x-advanced": true
+      "description": "Processor threads to use. 0 lets zm-next choose.",
+      "x-advanced": true,
+      "x-auto": 0
     },
     "stream_filter": {
       "type": "array",
@@ -37,14 +38,15 @@
         "minimum": 0
       },
       "default": [],
-      "description": "The one stream id to decode; empty decodes the first stream seen. Add a decode node per stream to analyse several.",
-      "x-advanced": true
+      "description": "Number of the camera stream to decode. Leave empty for the first one.",
+      "x-advanced": true,
+      "$comment": "The one stream id to decode; empty decodes the first stream seen. Add a decode node per stream to analyse several."
     },
     "scale": {
       "type": "string",
       "title": "Output size",
       "default": "orig",
-      "description": "Output size: orig, 720p, or WxH."
+      "description": "orig keeps the camera's size. Or give 720p, or a size such as 1280x720."
     },
     "output_format": {
       "type": "string",
@@ -56,13 +58,14 @@
         "gray8"
       ],
       "default": "yuv420p",
-      "description": "Output pixel format; unknown values fall back to yuv420p."
+      "description": "The stages below need the right one: rgb24 for most, gray for Motion by pixel difference."
     },
     "codec": {
       "type": "string",
       "title": "Decoder",
-      "description": "FFmpeg decoder name that overrides the codec detected from StreamMetadata.",
-      "x-advanced": true
+      "description": "FFmpeg decoder to use instead of the usual one.",
+      "x-advanced": true,
+      "$comment": "FFmpeg decoder name that overrides the codec detected from StreamMetadata."
     },
     "hw_decode": {
       "type": "boolean",
@@ -86,15 +89,17 @@
         "dxva2"
       ],
       "default": "none",
-      "description": "Hardware decode device; frames are downloaded to CPU unless gpu_output is set, and unknown values mean none.",
-      "x-advanced": true
+      "description": "Use the graphics hardware to decode. none uses the processor.",
+      "x-advanced": true,
+      "$comment": "Hardware decode device; frames are downloaded to CPU unless gpu_output is set, and unknown values mean none."
     },
     "gpu_output": {
       "type": "boolean",
       "title": "Keep pictures on the GPU",
       "default": false,
-      "description": "Emit CUDA or VideoToolbox frames, and software frames when hwaccel is none, as descriptors valid only during the on_frame call.",
-      "x-advanced": true
+      "description": "Hand pictures on without copying them from the graphics card. Few stages can read these, so leave it off.",
+      "x-advanced": true,
+      "$comment": "Emit CUDA or VideoToolbox frames, and software frames when hwaccel is none, as descriptors valid only during the on_frame call."
     }
   },
   "x-not-config": [

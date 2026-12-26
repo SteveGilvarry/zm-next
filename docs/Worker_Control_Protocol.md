@@ -204,6 +204,8 @@ For an editor that builds its forms from the schemas (zm-web's pipeline configur
 | `x-events` | plugin | `out`: event types it publishes. `in`: event types it acts on; unless another stage publishes at least one of them, it does nothing. Events reach every stage wherever it sits, so this is worth a warning, not an error. A plugin that acts on any event, or can work without one, has an empty `in`. |
 | `x-frames.pixels` | plugin | Pixel formats it reads. The decoder above must have one of them as `output_format` (`gray8` is `gray`). `configure` doesn't check this. |
 | `title` | setting | Short label. |
+| `description` | setting | Help line for someone who runs cameras: short, and other settings go by their title. Developer detail goes in `$comment`. |
+| `x-auto` | setting | The value that lets zm-next choose, always the default. Show it as "Automatic", not as a number. |
 | `x-advanced` | setting | Most people should leave it alone. |
 | `x-unit` | setting | Unit to show, such as `s`, `px` or `fps`. |
 | `x-server` | setting | zm-api sets it. Never offer it, and refuse it from a client. `frame_width` and `frame_height` are the size of the pictures the stage gets; many stages do nothing while they are 0. |

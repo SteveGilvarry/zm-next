@@ -28,18 +28,19 @@
     "codec": {
       "type": "string",
       "title": "Video codec",
-      "description": "Output codec; \"h265\" or \"hevc\" selects H.265, any other value selects H.264.",
+      "description": "h265 takes less space, h264 plays in more places.",
       "default": "h264",
       "enum": [
         "h264",
         "h265",
         "hevc"
-      ]
+      ],
+      "$comment": "Output codec; \"h265\" or \"hevc\" selects H.265, any other value selects H.264."
     },
     "hwaccel": {
       "type": "string",
       "title": "Hardware encoding",
-      "description": "Hardware encoder family; unknown values fall back to the software encoder.",
+      "description": "Use the graphics hardware to encode. none uses the processor.",
       "default": "none",
       "enum": [
         "none",
@@ -49,19 +50,21 @@
         "qsv",
         "amf"
       ],
-      "x-advanced": true
+      "x-advanced": true,
+      "$comment": "Hardware encoder family; unknown values fall back to the software encoder."
     },
     "encoder": {
       "type": "string",
       "title": "FFmpeg encoder",
-      "description": "Explicit FFmpeg encoder name that overrides codec and hwaccel; empty means resolve from them.",
+      "description": "FFmpeg encoder to use. Leave empty to have it follow \"Video codec\" and \"Hardware encoding\".",
       "default": "",
-      "x-advanced": true
+      "x-advanced": true,
+      "$comment": "Explicit FFmpeg encoder name that overrides codec and hwaccel; empty means resolve from them."
     },
     "bitrate": {
       "type": "integer",
       "title": "Bit rate",
-      "description": "Target bitrate in bits per second.",
+      "description": "Higher looks better and takes more space.",
       "default": 4000000,
       "minimum": 1,
       "x-unit": "bit/s"
@@ -69,7 +72,7 @@
     "gop": {
       "type": "integer",
       "title": "Frames between keyframes",
-      "description": "Keyframe interval in frames.",
+      "description": "Fewer makes jumping around in a recording quicker, but takes more space.",
       "default": 50,
       "minimum": 0,
       "x-advanced": true,
@@ -78,7 +81,7 @@
     "fps": {
       "type": "integer",
       "title": "Frame rate",
-      "description": "Encoder frame rate; 0 uses a microsecond time base instead.",
+      "description": "The camera's frame rate. 0 goes by the time of each picture.",
       "default": 0,
       "minimum": 0,
       "x-advanced": true,
@@ -87,14 +90,14 @@
     "preset": {
       "type": "string",
       "title": "Preset",
-      "description": "Encoder preset option; empty skips setting it.",
+      "description": "Speed against quality, as named by the encoder, such as veryfast.",
       "default": "veryfast",
       "x-advanced": true
     },
     "tune": {
       "type": "string",
       "title": "Tune",
-      "description": "Encoder tune option; empty skips setting it.",
+      "description": "What the encoder optimises for, such as zerolatency for live view.",
       "default": "zerolatency",
       "x-advanced": true
     },
@@ -119,18 +122,20 @@
     "stream_filter": {
       "type": "integer",
       "title": "Stream",
-      "description": "Only this stream id is encoded and other streams pass through; -1 encodes all streams.",
+      "description": "Number of the one stream to encode. -1 encodes all.",
       "default": -1,
       "minimum": -1,
-      "x-advanced": true
+      "x-advanced": true,
+      "$comment": "Only this stream id is encoded and other streams pass through; -1 encodes all streams."
     },
     "output_stream_id": {
       "type": "integer",
       "title": "Number of the new stream",
-      "description": "Stream id given to the encoded packets and their StreamMetadata. Pick one the capture does not use, then name it in a store's stream_filter below this node and in worker_stream on the input node to record and view the encoded picture. -1 keeps the input stream's id, which the camera's own stream also has.",
+      "description": "A number no camera stream has, so that recording and live view can be told to use this video. -1 keeps the original number.",
       "default": -1,
       "minimum": -1,
-      "x-advanced": true
+      "x-advanced": true,
+      "$comment": "Stream id given to the encoded packets and their StreamMetadata. Pick one the capture does not use, then name it in a store's stream_filter below this node and in worker_stream on the input node to record and view the encoded picture. -1 keeps the input stream's id, which the camera's own stream also has."
     }
   },
   "x-not-config": [

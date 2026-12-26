@@ -30,28 +30,30 @@
       "type": "boolean",
       "title": "Hold back still pictures",
       "default": true,
-      "description": "false passes every frame on and only publishes motion events."
+      "description": "Turn off to let every picture through and only report motion.",
+      "$comment": "false passes every frame on and only publishes motion events."
     },
     "pixel_threshold": {
       "type": "integer",
       "title": "Brightness change that counts",
       "default": 20,
       "minimum": 0,
-      "description": "Brightness difference between frames above which a sampled pixel counts as changed."
+      "description": "How much brighter or darker a point must get. Lower is more sensitive.",
+      "$comment": "Brightness difference between frames above which a sampled pixel counts as changed."
     },
     "min_changed_pixels": {
       "type": "integer",
       "title": "Changed pixels needed",
       "default": 50,
       "minimum": 0,
-      "description": "Changed sampled pixels needed to count as motion."
+      "description": "How many points must change. Lower notices smaller things."
     },
     "cooldown_frames": {
       "type": "integer",
       "title": "Keep passing for",
       "default": 15,
       "minimum": 0,
-      "description": "Frames still passed on after the motion stops.",
+      "description": "Pictures still let through after the movement stops.",
       "x-unit": "frames"
     },
     "downscale": {
@@ -59,7 +61,7 @@
       "title": "Check every nth pixel",
       "default": 4,
       "minimum": 1,
-      "description": "Compare every nth pixel in each direction.",
+      "description": "Higher is less work but misses smaller things.",
       "x-advanced": true
     },
     "frame_width": {
@@ -88,7 +90,7 @@
         "minimum": 0
       },
       "default": [],
-      "description": "Stream ids to check; empty checks every stream.",
+      "description": "Numbers of the camera streams to use. Leave empty for all.",
       "x-advanced": true
     }
   },

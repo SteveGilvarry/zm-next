@@ -46,27 +46,29 @@
     "mode": {
       "type": "string",
       "title": "How it is hidden",
-      "description": "How masked areas are drawn; unrecognised values fall back to black.",
+      "description": "black covers it. blur and pixelate leave shapes visible.",
       "default": "black",
       "enum": [
         "black",
         "blur",
         "pixelate"
-      ]
+      ],
+      "$comment": "How masked areas are drawn; unrecognised values fall back to black."
     },
     "blur_size": {
       "type": "integer",
       "title": "Blur size",
-      "description": "Blur radius or pixelate block size in pixels; values below 1 are raised to 1.",
+      "description": "Larger hides more. Used by blur and pixelate.",
       "default": 16,
       "minimum": 1,
       "x-advanced": true,
-      "x-unit": "px"
+      "x-unit": "px",
+      "$comment": "Blur radius or pixelate block size in pixels; values below 1 are raised to 1."
     },
     "stream_filter": {
       "type": "array",
       "title": "Streams",
-      "description": "Stream ids to mask; empty or absent means all streams.",
+      "description": "Numbers of the camera streams to use. Leave empty for all.",
       "default": [],
       "items": {
         "type": "integer",
@@ -82,8 +84,9 @@
         "percent"
       ],
       "default": "pixels",
-      "description": "Whether region points are pixels of the frame or 0-100 percent of it. Percent lands in the same place on any stream or resolution.",
-      "x-advanced": true
+      "description": "What the corners of the areas are measured in. percent fits any picture size.",
+      "x-advanced": true,
+      "$comment": "Whether region points are pixels of the frame or 0-100 percent of it. Percent lands in the same place on any stream or resolution."
     },
     "on_size_mismatch": {
       "type": "string",
@@ -93,13 +96,14 @@
         "pass"
       ],
       "default": "black",
-      "description": "What to do with a frame that cannot be masked. One whose size matches neither the decoder's announcement nor frame_width and frame_height is blacked out whole; one whose pixels are not in host memory (a GPU surface) is dropped. \"pass\" forwards both unmasked.",
-      "x-advanced": true
+      "description": "black hides the whole picture, or leaves it out. pass lets it through without a mask.",
+      "x-advanced": true,
+      "$comment": "What to do with a frame that cannot be masked. One whose size matches neither the decoder's announcement nor frame_width and frame_height is blacked out whole; one whose pixels are not in host memory (a GPU surface) is dropped. \"pass\" forwards both unmasked."
     },
     "regions": {
       "type": "array",
       "title": "Areas",
-      "description": "Fixed polygons to mask on every frame; polygons with fewer than three points are ignored.",
+      "description": "Each area needs at least three corners.",
       "default": [],
       "items": {
         "type": "array",
@@ -112,24 +116,25 @@
             "description": "Coordinate in pixels or percent."
           }
         }
-      }
+      },
+      "$comment": "Fixed polygons to mask on every frame; polygons with fewer than three points are ignored."
     },
     "dynamic": {
       "type": "object",
       "title": "Hide what is detected",
-      "description": "Masks boxes reported by upstream detector events; absent means dynamic masking is off.",
+      "description": "Hide people, faces or plates wherever they are. Needs a stage that finds them.",
       "additionalProperties": false,
       "properties": {
         "enabled": {
           "type": "boolean",
           "title": "On",
-          "description": "Turn dynamic masking on when the dynamic object is present.",
+          "description": "Turn off to hide only the fixed areas.",
           "default": true
         },
         "sources": {
           "type": "array",
           "title": "Events to take boxes from",
-          "description": "Event types whose boxes are masked.",
+          "description": "Such as detection, face or lpr.",
           "default": [
             "detection",
             "tracked_detection",
@@ -151,60 +156,67 @@
         "classes": {
           "type": "array",
           "title": "Objects to hide",
-          "description": "Detection labels to mask for detection and tracked_detection events; empty means all labels.",
+          "description": "Such as person. Leave empty for everything found. Faces and plates are always hidden.",
           "default": [
             "person"
           ],
           "items": {
             "type": "string",
             "description": "A detection label."
-          }
+          },
+          "$comment": "Detection labels to mask for detection and tracked_detection events; empty means all labels."
         },
         "min_confidence": {
           "type": "number",
           "title": "Minimum confidence",
-          "description": "Minimum detection confidence to mask; face and plate boxes are always masked.",
+          "description": "Hide things the detector is at least this sure of. Lower is safer.",
           "default": 0.25,
           "minimum": 0,
-          "maximum": 1
+          "maximum": 1,
+          "$comment": "Minimum detection confidence to mask; face and plate boxes are always masked."
         },
         "padding": {
           "type": "number",
           "title": "Margin around the object",
-          "description": "Extra margin added on each side of a box, as a fraction of its size; negative values become 0.",
+          "description": "Extra space hidden on each side, as a share of the object's size.",
           "default": 0.15,
           "minimum": 0,
-          "x-advanced": true
+          "x-advanced": true,
+          "$comment": "Extra margin added on each side of a box, as a fraction of its size; negative values become 0."
         },
         "hold_ms": {
           "type": "number",
           "title": "Keep hiding for",
-          "description": "Reuse boxes from frames up to this many milliseconds away; negative values become 0.",
+          "description": "Keep hiding a place this long when the detector misses a picture.",
           "default": 400,
           "minimum": 0,
           "x-advanced": true,
-          "x-unit": "ms"
+          "x-unit": "ms",
+          "$comment": "Reuse boxes from frames up to this many milliseconds away; negative values become 0."
         },
         "person_region": {
           "type": "string",
           "title": "Part of a person to hide",
-          "description": "Mask the whole person box or only its top part; any value other than head means body.",
+          "description": "The whole body, or only the head.",
           "default": "body",
           "enum": [
             "body",
             "head"
-          ]
+          ],
+          "$comment": "Mask the whole person box or only its top part; any value other than head means body."
         },
         "head_fraction": {
           "type": "number",
           "title": "Share of the box that is head",
-          "description": "Top fraction of a person box masked when person_region is head.",
+          "description": "With head chosen, how much of a person's box is hidden, from the top.",
           "default": 0.3,
           "exclusiveMinimum": 0,
           "maximum": 1,
-          "x-advanced": true
+          "x-advanced": true,
+          "$comment": "Top fraction of a person box masked when person_region is head."
         }
-      }
+      },
+      "$comment": "Masks boxes reported by upstream detector events; absent means dynamic masking is off."
     }
   },
   "x-not-config": [

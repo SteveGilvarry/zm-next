@@ -24,7 +24,7 @@
     "model_path": {
       "type": "string",
       "title": "Model",
-      "description": "Path to the ONNX sound classification model.",
+      "description": "The model that recognises sounds.",
       "x-choices": "models"
     },
     "conf_threshold": {
@@ -33,7 +33,7 @@
       "default": 0.4,
       "minimum": 0,
       "maximum": 1,
-      "description": "Minimum score for a sound to be reported."
+      "description": "How sure the model must be before a sound is reported."
     },
     "labels": {
       "type": "array",
@@ -49,7 +49,7 @@
       "title": "Most sounds per event",
       "default": 3,
       "minimum": 1,
-      "description": "Most sounds reported at once.",
+      "description": "The most sounds reported at one time.",
       "x-advanced": true
     },
     "window_sec": {
@@ -57,7 +57,7 @@
       "title": "Length listened to",
       "default": 1.0,
       "exclusiveMinimum": 0,
-      "description": "Seconds of sound given to the model each time.",
+      "description": "How much sound the model hears each time.",
       "x-advanced": true,
       "x-unit": "s"
     },
@@ -66,7 +66,7 @@
       "title": "Time between checks",
       "default": 0.5,
       "exclusiveMinimum": 0,
-      "description": "Seconds between checks.",
+      "description": "How often the model listens.",
       "x-advanced": true,
       "x-unit": "s"
     },
@@ -75,7 +75,7 @@
       "title": "Stream",
       "default": -1,
       "minimum": -1,
-      "description": "The one audio stream to listen to; -1 takes any.",
+      "description": "Number of the sound stream to use. -1 takes any.",
       "x-advanced": true
     },
     "codec": {
@@ -87,7 +87,7 @@
         "pcm",
         "pcm_s16le"
       ],
-      "description": "Overrides the codec the camera announces.",
+      "description": "Only needed if the camera announces the wrong one.",
       "x-advanced": true
     },
     "sample_rate": {
@@ -95,7 +95,7 @@
       "title": "Sample rate",
       "default": 16000,
       "exclusiveMinimum": 0,
-      "description": "Sample rate the model expects.",
+      "description": "The rate the model expects.",
       "x-advanced": true,
       "x-unit": "Hz"
     },
@@ -107,8 +107,9 @@
         "waveform",
         "logmel"
       ],
-      "description": "waveform for models such as YAMNet, logmel for CED or EfficientAT.",
-      "x-advanced": true
+      "description": "What the model takes: waveform for models such as YAMNet, logmel for CED or EfficientAT.",
+      "x-advanced": true,
+      "$comment": "waveform for models such as YAMNet, logmel for CED or EfficientAT."
     },
     "n_fft": {
       "type": "integer",

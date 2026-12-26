@@ -27,7 +27,8 @@
         "type": "string"
       },
       "default": [],
-      "description": "Detection labels to alert on, such as person; empty alerts on all."
+      "description": "Only alert on these, such as person. Leave empty for everything.",
+      "$comment": "Detection labels to alert on, such as person; empty alerts on all."
     },
     "stationary_sec": {
       "type": "number",
@@ -41,23 +42,25 @@
       "type": "boolean",
       "title": "Alert again when it moves off",
       "default": true,
-      "description": "Alert again when an object that stood still moves."
+      "description": "Send another alert when something that stood still moves off."
     },
     "move_frac": {
       "type": "number",
       "title": "Movement that counts",
       "default": 0.3,
       "minimum": 0,
-      "description": "How far an object must move to count as moving, as a fraction of its box size.",
-      "x-advanced": true
+      "description": "How far something must move to count as moving, as a share of its own size.",
+      "x-advanced": true,
+      "$comment": "How far an object must move to count as moving, as a fraction of its box size."
     },
     "cooldown_sec": {
       "type": "number",
       "title": "Time between alerts for one object",
       "default": 0.0,
       "minimum": 0,
-      "description": "Least time between two alerts for the same object; 0 sets no limit.",
-      "x-unit": "s"
+      "description": "The least time between two alerts for the same object. 0 sets no limit.",
+      "x-unit": "s",
+      "$comment": "Least time between two alerts for the same object; 0 sets no limit."
     },
     "stream_filter": {
       "type": "array",
@@ -67,7 +70,7 @@
         "minimum": 0
       },
       "default": [],
-      "description": "Stream ids to alert on; empty alerts on every stream.",
+      "description": "Numbers of the camera streams to use. Leave empty for all.",
       "x-advanced": true
     }
   },

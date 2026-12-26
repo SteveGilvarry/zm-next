@@ -27,7 +27,7 @@
     "model_path": {
       "type": "string",
       "title": "Model",
-      "description": "Path to the open-vocabulary ONNX model.",
+      "description": "A model exported with its own list of things to look for.",
       "x-choices": "models"
     },
     "prompts": {
@@ -37,14 +37,15 @@
         "type": "string"
       },
       "default": [],
-      "description": "The names built into the model when it was exported, in the same order. They label the results; changing them here does not change what is found."
+      "description": "The names built into the model, in the same order. They only label what is found: changing them doesn't change what the model looks for.",
+      "$comment": "The names built into the model when it was exported, in the same order. They label the results; changing them here does not change what is found."
     },
     "input_size": {
       "type": "integer",
       "title": "Model input size",
       "default": 640,
       "exclusiveMinimum": 0,
-      "description": "Square network input size in pixels.",
+      "description": "The picture is resized to this before the model sees it. It must match the model.",
       "x-advanced": true,
       "x-unit": "px"
     },
@@ -54,7 +55,7 @@
       "default": 0.25,
       "minimum": 0,
       "maximum": 1,
-      "description": "Minimum confidence for a detection to be reported."
+      "description": "How sure the model must be before something counts."
     },
     "frame_width": {
       "type": "integer",
@@ -82,8 +83,9 @@
         "cpu",
         "coreml"
       ],
-      "description": "Where the model runs. coreml is for Apple; it falls back to the CPU when it is not available.",
-      "x-advanced": true
+      "description": "Where the model runs. coreml is for Apple computers. The processor is used if your choice isn't available.",
+      "x-advanced": true,
+      "$comment": "Where the model runs. coreml is for Apple; it falls back to the CPU when it is not available."
     },
     "stream_filter": {
       "type": "array",
@@ -93,7 +95,7 @@
         "minimum": 0
       },
       "default": [],
-      "description": "Stream ids to process; empty processes every stream.",
+      "description": "Numbers of the camera streams to use. Leave empty for all.",
       "x-advanced": true
     }
   },
