@@ -99,6 +99,10 @@ public:
     // (the events analogue of the cached keyframe). Caching only; no broadcast.
     void setSnapshotJson(const std::string& raw_event_json);
 
+    // Forget what the old pipeline left for late joiners: its latest health event
+    // and keyframe. Call when replacing a pipeline, once its plugins are stopped.
+    void forgetPipeline();
+
     // --- media (wired in the media+Hello task) --------------------------------
     // Set/replace the codec parameters for a stream; caches and broadcasts a
     // Hello, bumping generation if they changed. Plain values so core stays

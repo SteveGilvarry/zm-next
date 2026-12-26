@@ -314,6 +314,8 @@ struct Worker {
         auto resolved = worker::resolve_secrets(cmd["pipeline"], secrets);
         setState("configuring", "configure");
         stop();
+        // Not in stop(): a pipeline that fails to start leaves the reason for late clients.
+        if (link) link->forgetPipeline();
         pipeline = std::move(resolved.pipeline);
         secretPaths = std::move(resolved.secret_paths);
         salt = cmd.value("secrets_salt", std::string());

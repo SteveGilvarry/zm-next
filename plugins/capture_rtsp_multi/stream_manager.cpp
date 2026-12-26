@@ -215,6 +215,8 @@ void StreamManager::capture_loop(uint32_t stream_id) {
                 state->retry_count = 0;
                 for (const auto& ev : state->policy.on_connected()) publish_health(stream_id, ev);
                 log_stream(stream_id, ZM_LOG_INFO, "Connected successfully");
+            } else if (!state->running) {
+                break;   // stop() interrupted the connect; the camera didn't fail
             } else {
                 // A 401/403 from the camera goes on the slow auth track so a wrong
                 // password doesn't lock the camera account (reconnect_policy.hpp).
