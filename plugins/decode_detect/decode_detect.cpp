@@ -20,6 +20,7 @@
 #include "hw_backend.hpp"
 #include "zone_filter.hpp"
 #include "gate_tuner.hpp"
+#include "still_objects.hpp"
 #include "stream_choice.hpp"
 #include "zm/platform.hpp"
 #include <nlohmann/json.hpp>
@@ -64,6 +65,8 @@ struct Announced {
     std::map<uint32_t, Stream> streams;
 };
 
+constexpr double kStillAfter = 30;   // seconds
+
 struct Ctx {
     Announced* announced = nullptr; void* announcedSub = nullptr;   // set while "auto" waits
     std::string hw = "auto", decPath, codec, inferEndpoint;
@@ -89,6 +92,7 @@ struct Ctx {
     // tuner's scale: the configured value, or the backend default once the
     // frame size is known.
     zm::gate::Tuner tuner;
+    zm::gate::StillObjects still{kStillAfter};   // parked cars and the like
     zm::hw::FaultPolicy faults;
     int cfgCells = 0, cfgDownsample = 0, baseCells = 0;
     bool multiRegion = false;
@@ -119,14 +123,26 @@ bool streamAllowed(Ctx* c, uint32_t sid) {
     return false;
 }
 
+std::vector<zm::gate::Box> tunerBoxes(const std::vector<zm::hw::Detection>& dets) {
+    std::vector<zm::gate::Box> out;
+    out.reserve(dets.size());
+    for (const auto& d : dets) out.push_back({d.class_id, d.confidence, d.x, d.y, d.w, d.h});
+    return out;
+}
+
 // Boxes and regions are in the decoded surface's pixels (`w`x`h`), published as
 // frame_w/frame_h so a consumer can scale them onto another stream.
 void publish(Ctx* c, const zm_frame_hdr_t* hdr, const std::vector<zm::hw::Detection>& dets, int w, int h) {
     if (dets.empty() || !c->host || !c->host->publish_evt) return;
+    std::vector<std::string> labels;
+    for (const auto& d : dets) labels.push_back(className(c, d.class_id));
+    const auto still = c->still.seen(static_cast<double>(hdr->pts_usec) / 1e6, tunerBoxes(dets), labels);
     json arr = json::array();
-    for (const auto& d : dets) {
-        json o = {{"label", className(c, d.class_id)}, {"confidence", d.confidence},
+    for (size_t i = 0; i < dets.size(); ++i) {
+        const auto& d = dets[i];
+        json o = {{"label", labels[i]}, {"confidence", d.confidence},
                   {"bbox", {d.x, d.y, d.w, d.h}}, {"class_id", d.class_id}};
+        if (still[i]) o["still"] = true;
         if (!c->zones.empty()) o["zones"] = c->zones.names({d.x, d.y, d.w, d.h});
         arr.push_back(std::move(o));
     }
@@ -169,13 +185,6 @@ void dumpGate(Ctx* c, const zm_frame_hdr_t* hdr, const std::vector<zm::hw::Detec
                  {"hist", std::vector<unsigned int>(st.hist, st.hist + zm::hw::MotionStats::kBins)},
                  {"dets", std::move(d)}};
     std::fprintf(c->gateDump, "%s\n", line.dump().c_str());
-}
-
-std::vector<zm::gate::Box> tunerBoxes(const std::vector<zm::hw::Detection>& dets) {
-    std::vector<zm::gate::Box> out;
-    out.reserve(dets.size());
-    for (const auto& d : dets) out.push_back({d.class_id, d.confidence, d.x, d.y, d.w, d.h});
-    return out;
 }
 
 // The tuner changed its scale: give the gate its new changed-cell count.
@@ -448,6 +457,7 @@ int start(zm_plugin_t* plugin, zm_host_api_t* host, void* host_ctx, const char* 
         c->conf = j.value("conf_threshold", 0.25f);
         c->roiMotion = j.value("roi_motion", false);
         c->motionEvents = j.value("motion_events", false);
+        c->still = zm::gate::StillObjects(j.value("still_after", kStillAfter));
         if (j.contains("motion") && j["motion"].is_object()) {
             const auto& m = j["motion"];
             mp.downsample      = m.value("downsample", 0);

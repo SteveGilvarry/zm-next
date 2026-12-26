@@ -189,6 +189,18 @@ TEST_F(DecodeDetect, AutoUsesTheCpuForASmallStreamWithTheSharedDetector) {
     EXPECT_EQ(host.analysed, 12);   // the main stream's pictures don't count
 }
 
+// The stand-in finds the same "car" in the same place for as long as the block jumps about.
+TEST_F(DecodeDetect, MarksWhatStaysPut) {
+    start({{"hw", "cpu"}, {"infer_endpoint", sock}, {"roi_motion", true}, {"still_after", 1}});
+    metadata(0, 640, 360, 1);
+    const auto video = clip(640, 360, 40, 1);
+    for (size_t i = 0; i < video.size(); ++i) feed(0, video[i], 100000 * i);
+    const auto dets = host.of("detection");
+    ASSERT_GE(dets.size(), 35u) << host.log;
+    EXPECT_FALSE(dets.front()["detections"][0].contains("still"));
+    EXPECT_EQ(dets.back()["detections"][0].value("still", false), true) << dets.back();
+}
+
 TEST_F(DecodeDetect, AutoKeepsTheGpuForALargeStream) {
     start({{"infer_endpoint", sock}, {"roi_motion", true}});
     metadata(0, 3840, 2160, 1);

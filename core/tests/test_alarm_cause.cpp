@@ -55,3 +55,23 @@ TEST(AlarmCause, ClearStartsOver) {
     s.clear();
     EXPECT_TRUE(s.empty());
 }
+
+TEST(AlarmCause, StillObjectsAreNotATrigger) {
+    const auto ev = [](const char* s) { return json::parse(s); };
+    EXPECT_TRUE(zm::nothing_moved(ev(R"({"type":"detection","detections":[{"label":"car","still":true}]})")));
+    EXPECT_FALSE(zm::nothing_moved(ev(R"({"type":"detection","detections":[{"label":"car","still":true},{"label":"person"}]})")));
+    EXPECT_FALSE(zm::nothing_moved(ev(R"({"type":"detection","detections":[{"label":"car"}]})")));
+    EXPECT_FALSE(zm::nothing_moved(ev(R"({"type":"detection","detections":[]})")));
+    EXPECT_FALSE(zm::nothing_moved(ev(R"({"type":"detection"})")));
+    EXPECT_FALSE(zm::nothing_moved(ev(R"({"type":"motion","detections":[{"label":"car","still":true}]})")));
+    EXPECT_FALSE(zm::nothing_moved(ev(R"({"type":"detection","detections":[{"label":"car","still":"yes"},3]})")));
+}
+
+TEST(AlarmCause, StillObjectsAreLeftOutOfTheCause) {
+    CauseSummary s;
+    s.add(json::parse(R"({"type":"detection","detections":[{"label":"car","confidence":0.9,"still":true,"zones":["road"]},
+                         {"label":"person","confidence":0.6}]})"));
+    EXPECT_EQ(s.cause(), "Object:person");
+    EXPECT_EQ(s.max_score(), 60);
+    EXPECT_TRUE(s.zones().empty());
+}

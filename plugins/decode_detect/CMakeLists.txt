@@ -83,6 +83,13 @@ target_link_libraries(test_gate_tuner PRIVATE GTest::gtest_main)
 set_target_properties(test_gate_tuner PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 add_test(NAME DecodeDetectGateTunerTest COMMAND $<TARGET_FILE:test_gate_tuner>)
 
+# Which detections stay put (header-only as well).
+add_executable(test_still_objects tests/test_still_objects.cpp)
+target_include_directories(test_still_objects PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(test_still_objects PRIVATE GTest::gtest_main)
+set_target_properties(test_still_objects PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+add_test(NAME DecodeDetectStillObjectsTest COMMAND $<TARGET_FILE:test_still_objects>)
+
 # The whole plugin on the CPU backend, with a zm-infer stand-in.
 add_executable(test_decode_detect tests/test_decode_detect.cpp)
 target_compile_definitions(test_decode_detect PRIVATE

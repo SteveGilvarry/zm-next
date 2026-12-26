@@ -17,6 +17,20 @@
 
 namespace zm {
 
+// A detection event in which nothing moved: every object is marked `still` (a
+// parked car, seen because something else moved nearby). It isn't a trigger.
+inline bool is_still(const nlohmann::json& object) {
+    const auto it = object.is_object() ? object.find("still") : object.end();
+    return object.is_object() && it != object.end() && it->is_boolean() && it->get<bool>();
+}
+inline bool nothing_moved(const nlohmann::json& ev) {
+    if (!ev.is_object()) return false;
+    const auto type = ev.find("type"), objects = ev.find("detections");
+    if (type == ev.end() || (*type != "detection" && *type != "tracked_detection")) return false;
+    return objects != ev.end() && objects->is_array() && !objects->empty() &&
+           std::all_of(objects->begin(), objects->end(), is_still);
+}
+
 class CauseSummary {
 public:
     // Fold in one trigger event (a plugin event with a "type").
@@ -35,7 +49,7 @@ public:
             bool any = false;
             if (ev.contains("detections") && ev["detections"].is_array()) {
                 for (const auto& d : ev["detections"]) {
-                    if (!d.is_object()) continue;
+                    if (!d.is_object() || is_still(d)) continue;
                     const std::string label = d.value("label", std::string());
                     if (label.empty()) continue;
                     any = true;

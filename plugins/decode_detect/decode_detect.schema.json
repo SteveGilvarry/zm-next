@@ -34,6 +34,12 @@
       "default": false,
       "description": "With roi_motion, publish a motion event (regions and zone names) for each frame the gate fires on, so motion alone raises the alarm and triggers recording like a ZoneMinder Modect monitor."
     },
+    "still_after": {
+      "type": "number",
+      "default": 30,
+      "minimum": 0,
+      "description": "Seconds an object, such as a parked car, must be seen in one place before its detections are marked still. A detection event in which everything is still raises no alarm and starts no recording. 0 marks nothing."
+    },
     "motion": {
       "type": "object",
       "additionalProperties": false,
@@ -227,6 +233,7 @@
     "pts_usec",
     "regions",
     "scale",
+    "still",
     "stream_id",
     "streams",
     "threads",
