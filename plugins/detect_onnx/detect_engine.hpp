@@ -79,10 +79,11 @@ public:
                                 const std::vector<int>& allow);
 
     // Process-wide singleton per (model path, net), shared across all threads/plugins.
-    // maxBatch/maxWaitUs apply when the engine is first created. Throws when the
+    // Batches of changing size run far slower than single tensors (docs/Performance.md),
+    // so the default is one. maxBatch/maxWaitUs apply when the engine is first created. Throws when the
     // model can't be loaded, needs a fixed batch size, or kMaxModels are loaded.
     static InferenceEngine& get(const std::string& model, int net,
-                                int maxBatch = 8, int maxWaitUs = 2000);
+                                int maxBatch = 1, int maxWaitUs = 0);
 
     // Each engine is a session and CUDA arena that is never freed (see get()), so
     // a process holds at most this many: real deployments use one or two.

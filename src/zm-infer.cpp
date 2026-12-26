@@ -44,7 +44,8 @@ bool numeric(const std::string& s) { return !s.empty() && s.find_first_not_of("0
 void usage(const char* prog) {
     std::cout << "Usage: " << prog << " --gpu <n> --socket <path> [options]\n"
                  "  --allow-uid <uid>    Also serve this uid (repeatable). Default: this process's uid only.\n"
-                 "  --max-batch <n>      Tensors per batched run (default 8).\n"
+                 "  --max-batch <n>      Tensors per batched run (default 1). More only pays when batches stay\n"
+                 "                       full: runs are slow while the batch size keeps changing.\n"
                  "  --max-wait-us <n>    Wait this long for a batch to fill (default 0: run what is queued).\n"
                  "  --watchdog-sec <n>   Exit when inference has been in flight this long with nothing\n"
                  "                       finishing (default 20; 0 turns it off).\n";
@@ -53,7 +54,7 @@ void usage(const char* prog) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    int gpu = -1, maxBatch = 8, maxWaitUs = 0, watchdogSec = 20;
+    int gpu = -1, maxBatch = 1, maxWaitUs = 0, watchdogSec = 20;
     std::string socketPath;
     std::vector<uint32_t> uids;
     for (int i = 1; i < argc; ++i) {
