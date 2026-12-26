@@ -77,6 +77,14 @@ TEST(StillObjects, AClockThatRestartsStartsAgain) {
     EXPECT_FALSE(watch(still, 0, 5, parked));
 }
 
+// At one look every two seconds, the time between looks is not an absence.
+TEST(StillObjects, WorksAtALowAnalysisRate) {
+    StillObjects still(30, 2);
+    bool last = false;
+    for (int i = 0; i < 20; ++i) last = still.seen(i * 2.0, {parked(0)}, {"car"})[0];
+    EXPECT_TRUE(last);
+}
+
 TEST(StillObjects, ZeroMarksNothing) {
     StillObjects still(0);
     EXPECT_FALSE(watch(still, 0, 100, parked));

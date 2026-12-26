@@ -189,6 +189,17 @@ TEST_F(DecodeDetect, AutoUsesTheCpuForASmallStreamWithTheSharedDetector) {
     EXPECT_EQ(host.analysed, 12);   // the main stream's pictures don't count
 }
 
+// 40 pictures over 4 s, looked at twice a second; every one is still decoded.
+TEST_F(DecodeDetect, LooksNoFasterThanTheLimit) {
+    start({{"hw", "cpu"}, {"infer_endpoint", sock}, {"max_fps", 2}});
+    metadata(0, 640, 360, 1);
+    const auto video = clip(640, 360, 40, 1);
+    for (size_t i = 0; i < video.size(); ++i) feed(0, video[i], 100000 * i);
+    EXPECT_NEAR(host.analysed, 8, 1);
+    EXPECT_EQ(infers, host.analysed);
+    EXPECT_EQ(host.log.find("rror"), std::string::npos) << host.log;
+}
+
 // The stand-in finds the same "car" in the same place for as long as the block jumps about.
 TEST_F(DecodeDetect, MarksWhatStaysPut) {
     start({{"hw", "cpu"}, {"infer_endpoint", sock}, {"roi_motion", true}, {"still_after", 1}});
