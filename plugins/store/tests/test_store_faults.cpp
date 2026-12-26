@@ -152,6 +152,44 @@ TEST(StoreFaults, IgnoresBadlyTypedCommands) {
     EXPECT_NO_THROW(store.event({{"event", 3}, {"type", "motion"}}));
 }
 
+#if !defined(_WIN32)   // Windows can't rename an open file, so the clip stays where it is
+// zm-api names the file; the directory store used until then goes.
+TEST(StoreFaults, LeavesNoEmptyDirectoryWhenTheClipMoves) {
+    const Clip clip = encode_clip(96, 64, 48);
+    TempRoot root("moved");
+    StoreNode store(continuous(root, 300));
+    store.event(metadata(0, clip));
+    for (int n = 0; n < 48; ++n) {
+        store.packet(0, clip.packets[n], n * kFrame);
+        if (n == 12)
+            store.event({{"cmd", "assign_recording"}, {"clip_token", store.named("RecordingOpening").at(0)["clip_token"]},
+                         {"event_id", 5}, {"dir", (root.path / "7" / "5").string()}, {"video_name", "5.mkv"}});
+    }
+    store.stop();
+    const auto clips = clips_under(root.path);
+    ASSERT_EQ(clips.size(), 1u);
+    EXPECT_EQ(clips[0].path.filename(), "5.mkv");
+    EXPECT_EQ(clips[0].packets, 48);
+    for (const auto& e : fs::recursive_directory_iterator(root.path))
+        EXPECT_FALSE(e.is_directory() && fs::is_empty(e.path())) << e.path();
+}
+#endif
+
+// A parked car seen because something else moved is no reason to record.
+TEST(StoreFaults, StillObjectsDoNotStartAClip) {
+    const Clip clip = encode_clip(96, 64, 48);
+    TempRoot root("still");
+    StoreNode store({{"mode", "event"}, {"root", root.path.generic_string()}, {"monitor_id", 7}});
+    store.event(metadata(0, clip));
+    for (int n = 0; n < 24; ++n) store.packet(0, clip.packets[n], n * kFrame);
+    json car = {{"label", "car"}, {"confidence", 0.9}, {"still", true}};
+    store.event({{"type", "detection"}, {"detections", {car}}});
+    EXPECT_TRUE(store.named("RecordingOpening").empty());
+    car.erase("still");
+    store.event({{"type", "detection"}, {"detections", {car}}});
+    EXPECT_EQ(store.named("RecordingOpening").size(), 1u);
+}
+
 // The media directory can't be created: say so, and don't retry on every keyframe.
 TEST(StoreFaults, UnwritableRootIsReported) {
     const Clip clip = encode_clip(96, 64, 48);

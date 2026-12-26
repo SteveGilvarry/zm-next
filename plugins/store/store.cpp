@@ -373,7 +373,13 @@ bool open_clip(StoreState* st, uint32_t stream_id, std::time_t t) {
     }
     st->fmt_ctx.reset(ctx);
 
-    if (avio_open(&ctx->pb, st->cur_path.c_str(), AVIO_FLAG_WRITE) < 0) {
+    int opened = avio_open(&ctx->pb, st->cur_path.c_str(), AVIO_FLAG_WRITE);
+    if (opened == AVERROR(ENOENT)) {
+        // Another worker moved its clip and removed the empty directory just now.
+        fs::create_directories(fs::path(st->cur_path).parent_path(), ec);
+        opened = avio_open(&ctx->pb, st->cur_path.c_str(), AVIO_FLAG_WRITE);
+    }
+    if (opened < 0) {
         slog(st, ZM_LOG_ERROR, "store: avio_open failed for %s",
              st->cur_path.c_str());
         st->fmt_ctx.reset();
@@ -757,6 +763,7 @@ void apply_pending_assignment(StoreState* st) {
     } else {
         slog(st, ZM_LOG_INFO, "store: assigned event_id=%ld, clip -> %s",
              a.event_id, target.c_str());
+        fs::remove(fs::path(st->cur_path).parent_path(), ec);   // only if it is empty now
         st->cur_path = target;
     }
 }
@@ -865,7 +872,7 @@ void handle_event(StoreState* st, const char* json_event) {
     if (st->mode == Mode::Continuous) return;
     // A forced alarm ("trigger") always records, whatever trigger_types says.
     const bool forced = type == "trigger";
-    if (!forced && !zm::storeevent::is_trigger(st->trigger_types, type)) return;
+    if (!forced && (!zm::storeevent::is_trigger(st->trigger_types, type) || zm::nothing_moved(j))) return;
     if (st->suppressed.load()) return;
     // The forced alarm names its own cause (ZoneMinder's "Forced Web" and so on).
     const json trigger_ev = j;

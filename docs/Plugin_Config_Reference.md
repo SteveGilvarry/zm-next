@@ -130,7 +130,10 @@ optional with the defaults shown. Common keys:
   hwaccel to match), `roi_motion` (false; true = run the gate and infer only on
   frames/regions that moved), `motion_events` (false; with `roi_motion`, publish
   a `motion` event with `regions` and `zones` for each frame the gate fires on,
-  so motion alone raises the alarm and triggers recording, as Modect does), `motion` (gate tunables, every key optional, omit to
+  so motion alone raises the alarm and triggers recording, as Modect does),
+  `still_after` (30; seconds an object must be seen in one place, such as a parked
+  car, before its detections carry `"still": true`; a detection event in which
+  everything is still raises no alarm and starts no recording; 0 = off), `motion` (gate tunables, every key optional, omit to
   keep the backend default): `downsample` (cell size px, 8), `pixel_threshold`
   (per-cell luma diff, 25; Vulkan 18), `min_cells` (max(8, cells/400)),
   `luma_jump` (suppress whole-scene exposure jumps above this, off; Metal and CPU),

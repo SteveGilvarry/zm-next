@@ -152,7 +152,7 @@ struct Worker {
         if (!j.is_object() || !j.contains("type") || !j["type"].is_string()) return;
         const std::string type = j["type"].get<std::string>();
         std::lock_guard<std::mutex> lock(alarmMu);
-        if (!isTrigger(type)) return;
+        if (!isTrigger(type) || nothing_moved(j)) return;
         // ZoneMinder's cause and score: "Object:person, dog", best confidence 0-100.
         CauseSummary why;
         why.add(j);
