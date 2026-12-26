@@ -196,6 +196,23 @@ under **privacy_mask** in `docs/Plugin_Config_Reference.md`.
 `tools/check_plugin_schemas.py` (ctest `PluginSchemaCheck`) fails when a schema property isn't read
 by the source or the source reads a key the schema doesn't account for.
 
+For an editor that builds its forms from the schemas (zm-web's pipeline configurator), each one also has:
+
+| Keyword | On | Meaning |
+|---|---|---|
+| `x-ui` | plugin | `label`, one-line `summary`, and `group`: `source`, `video`, `motion`, `detect`, `track`, `understand`, `output` or `record`. A plugin without it (`hello`, `capture_file`) is not for users. |
+| `x-events` | plugin | `out`: event types it publishes. `in`: event types it acts on; unless another stage publishes at least one of them, it does nothing. Events reach every stage wherever it sits, so this is worth a warning, not an error. A plugin that acts on any event, or can work without one, has an empty `in`. |
+| `x-frames.pixels` | plugin | Pixel formats it reads. The decoder above must have one of them as `output_format` (`gray8` is `gray`). `configure` doesn't check this. |
+| `title` | setting | Short label. |
+| `x-advanced` | setting | Most people should leave it alone. |
+| `x-unit` | setting | Unit to show, such as `s`, `px` or `fps`. |
+| `x-server` | setting | zm-api sets it. Never offer it, and refuse it from a client. `frame_width` and `frame_height` are the size of the pictures the stage gets; many stages do nothing while they are 0. |
+| `x-choices` | setting | Values come from zm-api's model list: `models`, or `classes` for the chosen model's class ids. |
+| `deprecated` | setting | Read, but does nothing. |
+
+The same check fails when any of these is missing or an `in` event has no publisher, when a plugin has no
+schema, and when an example in `pipelines/` is one `configure` would refuse.
+
 `{"cmd":"describe_plugins","kinds":["tracker"]}` returns `data: {"tracker": {"version": "…",
 "schema": {…}}}`; omitting `kinds` returns every plugin with a schema, and a kind without one maps
 to `null`. zm-api caches by `schema_sha256` and replaces `KNOWN_KINDS` and its hand-written
@@ -204,7 +221,8 @@ validation with schema validation.
 *Implemented 2026-09-14:* schemas for the 16 kinds zm-api's generator emits: `analytics_rules`,
 `capture_rtsp_multi`, `decode_detect`, `decode_ffmpeg`, `detect_onnx`, `encode_ffmpeg`,
 `llm_event_review`, `motion_pixel_diff`, `output_mqtt`, `output_webhook`, `privacy_mask`,
-`review_export`, `store`, `store_snapshot`, `tracker`, `zones`.
+`review_export`, `store`, `store_snapshot`, `tracker`, `zones`. *2026-12-26:* every plugin except
+`hello` and `capture_file`.
 
 ### Configure
 

@@ -4,18 +4,37 @@
   "description": "Records compressed media to disk as continuous segments, event clips, or both, and registers each file as a ZoneMinder event with zm-api.",
   "x-plugin-kind": "store",
   "x-plugin-version": "1.0.0",
-  "x-frames": {"in": "compressed"},
+  "x-ui": {
+    "label": "Recording",
+    "group": "record",
+    "summary": "Records the video."
+  },
+  "x-events": {
+    "in": [
+      "motion",
+      "detection",
+      "audio_event",
+      "tracked_detection"
+    ],
+    "out": []
+  },
+  "x-frames": {
+    "in": "compressed"
+  },
   "x-privacy": "sink",
   "type": "object",
   "additionalProperties": false,
   "properties": {
     "allow_unmasked": {
       "type": "boolean",
+      "title": "Record unmasked video",
       "description": "Only matters in a pipeline that has a privacy_mask: configure rejects this node unless it sits below the mask or this is true. Set it to keep an unmasked copy on purpose.",
-      "default": false
+      "default": false,
+      "x-advanced": true
     },
     "mode": {
       "type": "string",
+      "title": "When to record",
       "enum": [
         "continuous",
         "event",
@@ -26,50 +45,67 @@
     },
     "root": {
       "type": "string",
-      "description": "Directory media is written under; defaults to /Shared/zm/media on macOS, C:/ZM/media on Windows and /lib/zm/media elsewhere."
+      "title": "Folder",
+      "description": "Directory media is written under; defaults to /Shared/zm/media on macOS, C:/ZM/media on Windows and /lib/zm/media elsewhere.",
+      "x-server": true
     },
     "monitor_id": {
       "type": "integer",
+      "title": "Monitor",
       "default": 0,
-      "description": "Monitor id used in file paths and clip tokens."
+      "description": "Monitor id used in file paths and clip tokens.",
+      "x-server": true
     },
     "max_secs": {
       "type": "integer",
+      "title": "Length of each file",
       "default": 300,
-      "description": "Continuous mode: segment length in seconds before rotating at the next keyframe."
+      "description": "Continuous mode: segment length in seconds before rotating at the next keyframe.",
+      "x-unit": "s"
     },
     "pre_roll_sec": {
       "type": "integer",
+      "title": "Seconds before",
       "default": 5,
-      "description": "Event mode: seconds of media kept before the trigger."
+      "description": "Event mode: seconds of media kept before the trigger.",
+      "x-unit": "s"
     },
     "post_roll_sec": {
       "type": "integer",
+      "title": "Seconds after",
       "default": 10,
-      "description": "Event mode: seconds recorded after the last trigger."
+      "description": "Event mode: seconds recorded after the last trigger.",
+      "x-unit": "s"
     },
     "max_buffer_sec": {
       "type": "integer",
+      "title": "Most video held in memory",
       "default": 15,
-      "description": "Event mode: rolling buffer cap in seconds; raised to pre_roll_sec + 2 if smaller than pre_roll_sec."
+      "description": "Event mode: rolling buffer cap in seconds; raised to pre_roll_sec + 2 if smaller than pre_roll_sec.",
+      "x-advanced": true,
+      "x-unit": "s"
     },
     "trigger_types": {
       "type": "array",
+      "title": "Events that start a recording",
       "items": {
         "type": "string"
       },
       "default": [],
-      "description": "Event types that start or extend a clip; empty means motion, detection, audio_event and tracked_detection. A forced alarm from the worker's trigger command always records."
+      "description": "Event types that start or extend a clip; empty means motion, detection, audio_event and tracked_detection. A forced alarm from the worker's trigger command always records.",
+      "x-advanced": true
     },
     "stream_filter": {
       "type": "array",
+      "title": "Stream",
       "maxItems": 1,
       "items": {
         "type": "integer",
         "minimum": 0
       },
       "default": [],
-      "description": "The one stream id to record; empty records the first stream seen. Triggers from any stream count, so motion found on the sub stream records the main stream."
+      "description": "The one stream id to record; empty records the first stream seen. Triggers from any stream count, so motion found on the sub stream records the main stream.",
+      "x-advanced": true
     }
   },
   "x-not-config": [

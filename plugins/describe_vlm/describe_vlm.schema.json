@@ -1,0 +1,148 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "describe_vlm",
+  "description": "Sends frames to an OpenAI-compatible vision language model and publishes its description of the scene.",
+  "x-plugin-kind": "describe_vlm",
+  "x-plugin-version": "1.0.0",
+  "x-ui": {
+    "label": "Scene description by an AI model",
+    "group": "understand",
+    "summary": "Asks a vision model what is happening, at an interval or after an event."
+  },
+  "x-events": {
+    "in": [],
+    "out": [
+      "description"
+    ]
+  },
+  "x-frames": {
+    "in": "decoded",
+    "pixels": [
+      "rgb24"
+    ]
+  },
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "server_url": {
+      "type": "string",
+      "title": "Server address",
+      "default": "http://localhost:8080/v1/chat/completions",
+      "description": "OpenAI-compatible chat completions endpoint."
+    },
+    "model": {
+      "type": "string",
+      "title": "Model name",
+      "default": "moondream",
+      "description": "Model name sent in each request."
+    },
+    "prompt": {
+      "type": "string",
+      "title": "Prompt",
+      "default": "Describe what is happening in this security camera image in one sentence.",
+      "description": "What to ask about the picture."
+    },
+    "trigger_types": {
+      "type": "array",
+      "title": "Events that ask for a description",
+      "items": {
+        "type": "string"
+      },
+      "default": [],
+      "description": "Describe only after one of these events, such as detection; empty describes at a fixed interval."
+    },
+    "interval_sec": {
+      "type": "number",
+      "title": "Time between descriptions",
+      "default": 10,
+      "minimum": 0,
+      "description": "Seconds between descriptions, or the least time between two when triggered; 0 means 10.",
+      "x-unit": "s"
+    },
+    "frames": {
+      "type": "integer",
+      "title": "Pictures sent",
+      "default": 1,
+      "minimum": 1,
+      "maximum": 8,
+      "description": "Recent pictures sent together so the model sees a sequence.",
+      "x-advanced": true
+    },
+    "frame_interval_ms": {
+      "type": "integer",
+      "title": "Time between those pictures",
+      "default": 700,
+      "minimum": 0,
+      "description": "Milliseconds between the pictures of a sequence.",
+      "x-advanced": true,
+      "x-unit": "ms"
+    },
+    "json_output": {
+      "type": "boolean",
+      "title": "Ask for a threat level",
+      "default": false,
+      "description": "Ask for structured output and add threat_level and scene_confidence to the event.",
+      "x-advanced": true
+    },
+    "max_tokens": {
+      "type": "integer",
+      "title": "Longest answer",
+      "default": 128,
+      "minimum": 1,
+      "description": "Most tokens the model may answer with.",
+      "x-advanced": true,
+      "x-unit": "tokens"
+    },
+    "frame_width": {
+      "type": "integer",
+      "title": "Frame width",
+      "default": 0,
+      "minimum": 0,
+      "description": "Width of incoming RGB24 frames.",
+      "x-server": true,
+      "x-unit": "px"
+    },
+    "frame_height": {
+      "type": "integer",
+      "title": "Frame height",
+      "default": 0,
+      "minimum": 0,
+      "description": "Height of incoming RGB24 frames.",
+      "x-server": true,
+      "x-unit": "px"
+    },
+    "stream_filter": {
+      "type": "array",
+      "title": "Streams",
+      "items": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "default": [],
+      "description": "Stream ids to process; empty processes every stream.",
+      "x-advanced": true
+    }
+  },
+  "x-not-config": [
+    "LOW",
+    "choices",
+    "confidence",
+    "content",
+    "description",
+    "detections",
+    "image_url",
+    "label",
+    "message",
+    "messages",
+    "pts_usec",
+    "response_format",
+    "role",
+    "scene_confidence",
+    "stream_id",
+    "text",
+    "threat_level",
+    "trigger_type",
+    "type",
+    "url"
+  ]
+}

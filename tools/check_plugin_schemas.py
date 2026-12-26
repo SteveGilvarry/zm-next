@@ -13,6 +13,13 @@ Each plugin that ships plugins/<kind>/<kind>.schema.json is checked both ways:
 The extraction is lexical, so "x-not-config" is where non-config keys are named
 explicitly. That list is the price of catching drift automatically.
 
+A pipeline editor builds its forms from these schemas, so each one must also say
+what the plugin is for (x-ui), title and describe every setting, and name the
+events it acts on by names some plugin really publishes (x-events). Every plugin
+the build makes needs a schema, bar the two in NO_SCHEMA. And the example
+pipelines must be ones `configure` would accept.
+docs/Worker_Control_Protocol.md explains the keywords.
+
 Usage:
   tools/check_plugin_schemas.py              check every plugin with a schema (exit 1 on drift)
   tools/check_plugin_schemas.py --dump KIND  print each key the source reads, with file:line
@@ -33,6 +40,12 @@ SOURCE_SUFFIXES = {".cpp", ".cc", ".hpp", ".h", ".mm"}
 KEY_RE = re.compile(
     r"""(?:\.(?:value|contains|at|find|count)\s*\(\s*|\[\s*)"([A-Za-z_][A-Za-z0-9_]*)"\s*[,)\]]"""
 )
+
+# hello is a test fixture; capture_file is for tests and demos, not offered to anyone.
+NO_SCHEMA = {"hello", "capture_file"}
+GROUPS = {"source", "video", "motion", "detect", "track", "understand", "output", "record"}
+CHOICES = {"models", "classes"}
+PIXELS = {"rgb24", "gray", "yuv420p"}
 
 
 def plugin_sources(kind: str) -> list[pathlib.Path]:
@@ -99,6 +112,77 @@ def check(kind: str) -> list[str]:
     return problems
 
 
+def check_for_editor(kind: str, schema: dict) -> list[str]:
+    problems = []
+    ui = schema.get("x-ui") or {}
+    if not ui.get("label") or not ui.get("summary"):
+        problems.append(f"{kind}: x-ui needs a label and a summary")
+    if ui.get("group") not in GROUPS:
+        problems.append(f"{kind}: x-ui group {ui.get('group')!r} is not one of {sorted(GROUPS)}")
+    ev = schema.get("x-events")
+    if not isinstance(ev, dict) or any(not isinstance(ev.get(side), list) for side in ("in", "out")):
+        problems.append(f"{kind}: x-events needs the lists in and out")
+    for f in (schema.get("x-frames") or {}).get("pixels", []):
+        if f not in PIXELS:
+            problems.append(f"{kind}: x-frames pixels {f!r} is not one of {sorted(PIXELS)}")
+
+    def walk(node: dict, path: str) -> None:
+        for name, sub in (node.get("properties") or {}).items():
+            at = f"{path}{name}"
+            for want in ("title", "description"):
+                if not sub.get(want):
+                    problems.append(f"{kind}: {at} has no {want}")
+            if "x-choices" in sub and sub["x-choices"] not in CHOICES:
+                problems.append(f"{kind}: {at} x-choices {sub['x-choices']!r} is not one of {sorted(CHOICES)}")
+            walk(sub, at + ".")
+            if isinstance(sub.get("items"), dict):
+                walk(sub["items"], at + "[].")
+    walk(schema, "")
+    return problems
+
+
+def check_together(schemas: dict[str, dict]) -> list[str]:
+    built = set(re.findall(r"^\s*zm_add_plugin\((\w+)\)", (PLUGINS / "CMakeLists.txt").read_text(), re.M))
+    problems = [f"{k}: has no schema" for k in sorted(built - NO_SCHEMA - set(schemas))]
+    published = {e for s in schemas.values() for e in (s.get("x-events") or {}).get("out") or []}
+    for kind, s in schemas.items():
+        for e in (s.get("x-events") or {}).get("in") or []:
+            if e not in published:
+                problems.append(f"{kind}: acts on '{e}', which no plugin publishes")
+    return problems
+
+
+def check_template(path: pathlib.Path, schemas: dict[str, dict]) -> list[str]:
+    problems = []
+
+    def keys(cfg: dict, schema: dict, at: str) -> None:
+        props = schema.get("properties") or {}
+        for name, value in cfg.items():
+            if name not in props:
+                if schema.get("additionalProperties") is False:
+                    problems.append(f"{path.name}: {at} has no setting '{name}'")
+                continue
+            if isinstance(value, dict):
+                keys(value, props[name], f"{at}.{name}")
+            for item in value if isinstance(value, list) else []:
+                if isinstance(item, dict) and isinstance(props[name].get("items"), dict):
+                    keys(item, props[name]["items"], f"{at}.{name}[]")
+
+    def walk(node: dict, incoming: str) -> None:
+        kind = node.get("kind", "?")
+        schema = schemas.get(kind) or {}
+        frames = schema.get("x-frames") or {}
+        if incoming and frames.get("in", incoming) != incoming:
+            problems.append(f"{path.name}: {kind} takes {frames['in']} video but gets {incoming}")
+        keys(node.get("cfg") or node.get("config") or {}, schema, kind)
+        for child in node.get("children") or []:
+            walk(child, frames.get("out", incoming))
+
+    for node in json.loads(path.read_text()).get("plugins", []):
+        walk(node, "compressed")
+    return problems
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--dump", metavar="KIND")
@@ -117,6 +201,17 @@ def main() -> int:
         wanted = set(args.kinds.split(","))
         kinds = [k for k in kinds if k in wanted]
     problems = [p for k in kinds for p in check(k)]
+    schemas = {}
+    for k in kinds:
+        try:
+            schemas[k] = json.loads((PLUGINS / k / f"{k}.schema.json").read_text())
+        except json.JSONDecodeError:
+            continue   # check() reported it
+        problems += check_for_editor(k, schemas[k])
+    if not args.kinds:
+        problems += check_together(schemas)
+        for t in sorted((ROOT / "pipelines").glob("*.template.json")):
+            problems += check_template(t, schemas)
     for p in problems:
         print(p)
     print(f"checked {len(kinds)} plugin schema(s): {'OK' if not problems else f'{len(problems)} problem(s)'}")

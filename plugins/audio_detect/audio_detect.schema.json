@@ -1,0 +1,193 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "audio_detect",
+  "description": "Decodes the camera's sound and runs an ONNX sound classification model on it, publishing audio events.",
+  "x-plugin-kind": "audio_detect",
+  "x-plugin-version": "1.0.0",
+  "x-ui": {
+    "label": "Sound detection",
+    "group": "detect",
+    "summary": "Recognises sounds such as breaking glass, a dog or a car horn."
+  },
+  "x-events": {
+    "in": [],
+    "out": [
+      "audio_event"
+    ]
+  },
+  "x-frames": {
+    "in": "compressed"
+  },
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "model_path": {
+      "type": "string",
+      "title": "Model",
+      "description": "Path to the ONNX sound classification model.",
+      "x-choices": "models"
+    },
+    "conf_threshold": {
+      "type": "number",
+      "title": "Minimum confidence",
+      "default": 0.4,
+      "minimum": 0,
+      "maximum": 1,
+      "description": "Minimum score for a sound to be reported."
+    },
+    "labels": {
+      "type": "array",
+      "title": "Sound names",
+      "items": {
+        "type": "string"
+      },
+      "default": [],
+      "description": "Names of the model's classes, in order."
+    },
+    "top_k": {
+      "type": "integer",
+      "title": "Most sounds per event",
+      "default": 3,
+      "minimum": 1,
+      "description": "Most sounds reported at once.",
+      "x-advanced": true
+    },
+    "window_sec": {
+      "type": "number",
+      "title": "Length listened to",
+      "default": 1.0,
+      "exclusiveMinimum": 0,
+      "description": "Seconds of sound given to the model each time.",
+      "x-advanced": true,
+      "x-unit": "s"
+    },
+    "hop_sec": {
+      "type": "number",
+      "title": "Time between checks",
+      "default": 0.5,
+      "exclusiveMinimum": 0,
+      "description": "Seconds between checks.",
+      "x-advanced": true,
+      "x-unit": "s"
+    },
+    "audio_stream_id": {
+      "type": "integer",
+      "title": "Stream",
+      "default": -1,
+      "minimum": -1,
+      "description": "The one audio stream to listen to; -1 takes any.",
+      "x-advanced": true
+    },
+    "codec": {
+      "type": "string",
+      "title": "Sound codec",
+      "enum": [
+        "aac",
+        "opus",
+        "pcm",
+        "pcm_s16le"
+      ],
+      "description": "Overrides the codec the camera announces.",
+      "x-advanced": true
+    },
+    "sample_rate": {
+      "type": "integer",
+      "title": "Sample rate",
+      "default": 16000,
+      "exclusiveMinimum": 0,
+      "description": "Sample rate the model expects.",
+      "x-advanced": true,
+      "x-unit": "Hz"
+    },
+    "input_type": {
+      "type": "string",
+      "title": "Model input",
+      "default": "waveform",
+      "enum": [
+        "waveform",
+        "logmel"
+      ],
+      "description": "waveform for models such as YAMNet, logmel for CED or EfficientAT.",
+      "x-advanced": true
+    },
+    "n_fft": {
+      "type": "integer",
+      "title": "FFT size",
+      "default": 512,
+      "minimum": 2,
+      "description": "logmel: FFT size, a power of two.",
+      "x-advanced": true
+    },
+    "hop_length": {
+      "type": "integer",
+      "title": "FFT step",
+      "default": 160,
+      "minimum": 1,
+      "description": "logmel: samples between spectra.",
+      "x-advanced": true
+    },
+    "n_mels": {
+      "type": "integer",
+      "title": "Mel bands",
+      "default": 64,
+      "minimum": 1,
+      "description": "logmel: number of bands.",
+      "x-advanced": true
+    },
+    "fmin": {
+      "type": "number",
+      "title": "Lowest frequency",
+      "default": 0,
+      "minimum": 0,
+      "description": "logmel: lowest frequency.",
+      "x-advanced": true,
+      "x-unit": "Hz"
+    },
+    "fmax": {
+      "type": "number",
+      "title": "Highest frequency",
+      "default": 0,
+      "minimum": 0,
+      "description": "logmel: highest frequency; 0 uses half the sample rate.",
+      "x-advanced": true,
+      "x-unit": "Hz"
+    },
+    "mel_log_offset": {
+      "type": "number",
+      "title": "Log offset",
+      "default": 1e-06,
+      "minimum": 0,
+      "description": "logmel: added before taking the logarithm.",
+      "x-advanced": true
+    },
+    "mel_log10": {
+      "type": "boolean",
+      "title": "Base 10 logarithm",
+      "default": false,
+      "description": "logmel: use base 10 instead of the natural logarithm.",
+      "x-advanced": true
+    },
+    "mel_slaney": {
+      "type": "boolean",
+      "title": "Slaney mel scale",
+      "default": false,
+      "description": "logmel: use the Slaney mel scale instead of HTK.",
+      "x-advanced": true
+    }
+  },
+  "required": [
+    "model_path"
+  ],
+  "x-not-config": [
+    "codec_id",
+    "confidence",
+    "event",
+    "events",
+    "extradata",
+    "label",
+    "media",
+    "pts_usec",
+    "stream_id",
+    "type"
+  ]
+}

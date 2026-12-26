@@ -4,11 +4,21 @@
   "description": "Captures one or more RTSP camera streams with FFmpeg and forwards compressed video and audio packets downstream.",
   "x-plugin-kind": "capture_rtsp_multi",
   "x-plugin-version": "1.0.0",
+  "x-ui": {
+    "label": "Camera",
+    "group": "source",
+    "summary": "Reads the camera."
+  },
+  "x-events": {
+    "in": [],
+    "out": []
+  },
   "type": "object",
   "additionalProperties": false,
   "properties": {
     "streams": {
       "type": "array",
+      "title": "Streams",
       "description": "Streams to capture; when absent the top-level object is read as a single stream.",
       "items": {
         "type": "object",
@@ -19,15 +29,19 @@
         "properties": {
           "url": {
             "type": "string",
+            "title": "Address",
             "description": "RTSP URL of the camera stream; credentials may be given separately."
           },
           "stream_id": {
             "type": "integer",
+            "title": "Stream number",
             "minimum": 0,
-            "description": "Stream id stamped on frames; defaults to the entry's position in the list."
+            "description": "Stream id stamped on frames; defaults to the entry's position in the list.",
+            "x-advanced": true
           },
           "transport": {
             "type": "string",
+            "title": "Transport",
             "enum": [
               "tcp",
               "udp"
@@ -37,38 +51,52 @@
           },
           "hw_decode": {
             "type": "boolean",
+            "title": "Set up hardware decoding",
             "default": false,
-            "description": "Set up a hardware device for this stream when the platform has one."
+            "description": "Set up a hardware device for this stream when the platform has one.",
+            "x-advanced": true
           },
           "max_retry_attempts": {
             "type": "integer",
+            "title": "Attempts before giving up",
             "default": -1,
-            "description": "Consecutive failed connects before giving up; 0 or negative retries forever."
+            "description": "Consecutive failed connects before giving up; 0 or negative retries forever.",
+            "x-advanced": true
           },
           "read_timeout_ms": {
             "type": "integer",
+            "title": "Reconnect after silence of",
             "minimum": 100,
             "default": 10000,
-            "description": "Reconnect when the camera hasn't answered, or has sent no video, for this long."
+            "description": "Reconnect when the camera hasn't answered, or has sent no video, for this long.",
+            "x-advanced": true,
+            "x-unit": "ms"
           },
           "retry_delay_ms": {
             "type": "integer",
+            "title": "Retry delay",
             "default": 2000,
-            "description": "Parsed but unused; the built-in reconnect backoff sets retry timing."
+            "description": "Parsed but unused; the built-in reconnect backoff sets retry timing.",
+            "x-advanced": true,
+            "deprecated": true,
+            "x-unit": "ms"
           },
           "forward_audio": {
             "type": "boolean",
+            "title": "Pass on sound",
             "default": true,
             "description": "Forward compressed audio packets downstream."
           },
           "username": {
             "type": "string",
+            "title": "User name",
             "default": "",
             "x-secret": true,
             "description": "Camera username, joined to the URL only when the stream is opened."
           },
           "password": {
             "type": "string",
+            "title": "Password",
             "default": "",
             "x-secret": true,
             "description": "Camera password, joined to the URL only when the stream is opened."
@@ -78,15 +106,19 @@
     },
     "url": {
       "type": "string",
+      "title": "Address",
       "description": "RTSP URL for the single-stream form, used when streams is absent."
     },
     "stream_id": {
       "type": "integer",
+      "title": "Stream number",
       "minimum": 0,
-      "description": "Stream id stamped on frames; defaults to the entry's position in the list."
+      "description": "Stream id stamped on frames; defaults to the entry's position in the list.",
+      "x-advanced": true
     },
     "transport": {
       "type": "string",
+      "title": "Transport",
       "enum": [
         "tcp",
         "udp"
@@ -96,38 +128,52 @@
     },
     "hw_decode": {
       "type": "boolean",
+      "title": "Set up hardware decoding",
       "default": false,
-      "description": "Set up a hardware device for this stream when the platform has one."
+      "description": "Set up a hardware device for this stream when the platform has one.",
+      "x-advanced": true
     },
     "max_retry_attempts": {
       "type": "integer",
+      "title": "Attempts before giving up",
       "default": -1,
-      "description": "Consecutive failed connects before giving up; 0 or negative retries forever."
+      "description": "Consecutive failed connects before giving up; 0 or negative retries forever.",
+      "x-advanced": true
     },
     "read_timeout_ms": {
       "type": "integer",
+      "title": "Reconnect after silence of",
       "minimum": 100,
       "default": 10000,
-      "description": "Reconnect when the camera hasn't answered, or has sent no video, for this long."
+      "description": "Reconnect when the camera hasn't answered, or has sent no video, for this long.",
+      "x-advanced": true,
+      "x-unit": "ms"
     },
     "retry_delay_ms": {
       "type": "integer",
+      "title": "Retry delay",
       "default": 2000,
-      "description": "Parsed but unused; the built-in reconnect backoff sets retry timing."
+      "description": "Parsed but unused; the built-in reconnect backoff sets retry timing.",
+      "x-advanced": true,
+      "deprecated": true,
+      "x-unit": "ms"
     },
     "forward_audio": {
       "type": "boolean",
+      "title": "Pass on sound",
       "default": true,
       "description": "Forward compressed audio packets downstream."
     },
     "username": {
       "type": "string",
+      "title": "User name",
       "default": "",
       "x-secret": true,
       "description": "Camera username, joined to the URL only when the stream is opened."
     },
     "password": {
       "type": "string",
+      "title": "Password",
       "default": "",
       "x-secret": true,
       "description": "Camera password, joined to the URL only when the stream is opened."

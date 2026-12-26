@@ -4,65 +4,109 @@
   "description": "Collects per-track cutouts and background plates during a recording and publishes a review_assets manifest when the event clip closes.",
   "x-plugin-kind": "review_export",
   "x-plugin-version": "1.0.0",
+  "x-ui": {
+    "label": "Motion synopsis export",
+    "group": "understand",
+    "summary": "Cuts out each moving object for the motion synopsis. Set up by the synopsis option."
+  },
+  "x-events": {
+    "in": [
+      "tracked_detection"
+    ],
+    "out": [
+      "review_assets"
+    ]
+  },
+  "x-frames": {
+    "in": "decoded",
+    "pixels": [
+      "rgb24"
+    ]
+  },
   "type": "object",
   "additionalProperties": false,
-  "required": ["frame_width", "frame_height"],
+  "required": [
+    "frame_width",
+    "frame_height"
+  ],
   "properties": {
     "monitor_id": {
       "type": "integer",
+      "title": "Monitor",
       "description": "Monitor id written into the manifest.",
-      "default": 0
+      "default": 0,
+      "x-server": true
     },
     "frame_width": {
       "type": "integer",
+      "title": "Frame width",
       "description": "Width in pixels of the decoded RGB24 frames; no frames are buffered while this is 0.",
       "default": 0,
-      "minimum": 0
+      "minimum": 0,
+      "x-server": true,
+      "x-unit": "px"
     },
     "frame_height": {
       "type": "integer",
+      "title": "Frame height",
       "description": "Height in pixels of the decoded RGB24 frames; no frames are buffered while this is 0.",
       "default": 0,
-      "minimum": 0
+      "minimum": 0,
+      "x-server": true,
+      "x-unit": "px"
     },
     "sample_fps": {
       "type": "integer",
+      "title": "Cutouts per second",
       "description": "Maximum cutout samples per second; 0 or less samples every detection.",
-      "default": 4
+      "default": 4,
+      "x-advanced": true,
+      "x-unit": "fps"
     },
     "cutout_max_edge": {
       "type": "integer",
+      "title": "Largest cutout",
       "description": "Longest edge in pixels of each saved cutout.",
       "default": 256,
-      "minimum": 1
+      "minimum": 1,
+      "x-advanced": true,
+      "x-unit": "px"
     },
     "feather": {
       "type": "integer",
+      "title": "Edge blur",
       "description": "Number of blur passes applied to the cutout mask edge.",
       "default": 1,
-      "minimum": 0
+      "minimum": 0,
+      "x-advanced": true
     },
     "ring_size": {
       "type": "integer",
+      "title": "Recent pictures kept",
       "description": "Number of recent frames kept for matching detections to pixels; clamped to 1 through 64.",
       "default": 8,
       "minimum": 1,
-      "maximum": 64
+      "maximum": 64,
+      "x-advanced": true
     },
     "max_samples": {
       "type": "integer",
+      "title": "Most cutouts per recording",
       "description": "Cap on buffered cutout samples per recording; values below 1 become 1.",
       "default": 2000,
-      "minimum": 1
+      "minimum": 1,
+      "x-advanced": true
     },
     "stream_filter": {
       "type": "array",
+      "title": "Streams",
       "description": "Stream ids to take detections from; empty or absent means all streams.",
       "default": [],
       "items": {
         "type": "integer",
         "description": "A stream id."
-      }
+      },
+      "x-advanced": true
     }
   },
   "x-not-config": [

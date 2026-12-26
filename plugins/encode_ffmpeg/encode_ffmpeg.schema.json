@@ -4,12 +4,30 @@
   "description": "Encodes raw RGB24, grayscale or YUV420P frames to H.264 or H.265 with FFmpeg and forwards the compressed packets downstream.",
   "x-plugin-kind": "encode_ffmpeg",
   "x-plugin-version": "1.0.0",
-  "x-frames": {"in": "decoded", "out": "compressed"},
+  "x-ui": {
+    "label": "Encode video",
+    "group": "video",
+    "summary": "Turns pictures back into video, for recording a masked or annotated picture."
+  },
+  "x-events": {
+    "in": [],
+    "out": []
+  },
+  "x-frames": {
+    "in": "decoded",
+    "out": "compressed",
+    "pixels": [
+      "rgb24",
+      "gray",
+      "yuv420p"
+    ]
+  },
   "type": "object",
   "additionalProperties": false,
   "properties": {
     "codec": {
       "type": "string",
+      "title": "Video codec",
       "description": "Output codec; \"h265\" or \"hevc\" selects H.265, any other value selects H.264.",
       "default": "h264",
       "enum": [
@@ -20,6 +38,7 @@
     },
     "hwaccel": {
       "type": "string",
+      "title": "Hardware encoding",
       "description": "Hardware encoder family; unknown values fall back to the software encoder.",
       "default": "none",
       "enum": [
@@ -29,64 +48,89 @@
         "vaapi",
         "qsv",
         "amf"
-      ]
+      ],
+      "x-advanced": true
     },
     "encoder": {
       "type": "string",
+      "title": "FFmpeg encoder",
       "description": "Explicit FFmpeg encoder name that overrides codec and hwaccel; empty means resolve from them.",
-      "default": ""
+      "default": "",
+      "x-advanced": true
     },
     "bitrate": {
       "type": "integer",
+      "title": "Bit rate",
       "description": "Target bitrate in bits per second.",
       "default": 4000000,
-      "minimum": 1
+      "minimum": 1,
+      "x-unit": "bit/s"
     },
     "gop": {
       "type": "integer",
+      "title": "Frames between keyframes",
       "description": "Keyframe interval in frames.",
       "default": 50,
-      "minimum": 0
+      "minimum": 0,
+      "x-advanced": true,
+      "x-unit": "frames"
     },
     "fps": {
       "type": "integer",
+      "title": "Frame rate",
       "description": "Encoder frame rate; 0 uses a microsecond time base instead.",
       "default": 0,
-      "minimum": 0
+      "minimum": 0,
+      "x-advanced": true,
+      "x-unit": "fps"
     },
     "preset": {
       "type": "string",
+      "title": "Preset",
       "description": "Encoder preset option; empty skips setting it.",
-      "default": "veryfast"
+      "default": "veryfast",
+      "x-advanced": true
     },
     "tune": {
       "type": "string",
+      "title": "Tune",
       "description": "Encoder tune option; empty skips setting it.",
-      "default": "zerolatency"
+      "default": "zerolatency",
+      "x-advanced": true
     },
     "frame_width": {
       "type": "integer",
+      "title": "Frame width",
       "description": "Width of incoming frames; frames pass through unencoded while this is 0.",
       "default": 0,
-      "minimum": 0
+      "minimum": 0,
+      "x-server": true,
+      "x-unit": "px"
     },
     "frame_height": {
       "type": "integer",
+      "title": "Frame height",
       "description": "Height of incoming frames; frames pass through unencoded while this is 0.",
       "default": 0,
-      "minimum": 0
+      "minimum": 0,
+      "x-server": true,
+      "x-unit": "px"
     },
     "stream_filter": {
       "type": "integer",
+      "title": "Stream",
       "description": "Only this stream id is encoded and other streams pass through; -1 encodes all streams.",
       "default": -1,
-      "minimum": -1
+      "minimum": -1,
+      "x-advanced": true
     },
     "output_stream_id": {
       "type": "integer",
+      "title": "Number of the new stream",
       "description": "Stream id given to the encoded packets and their StreamMetadata. Pick one the capture does not use, then name it in a store's stream_filter below this node and in worker_stream on the input node to record and view the encoded picture. -1 keeps the input stream's id, which the camera's own stream also has.",
       "default": -1,
-      "minimum": -1
+      "minimum": -1,
+      "x-advanced": true
     }
   },
   "x-not-config": [

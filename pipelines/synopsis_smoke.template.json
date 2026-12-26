@@ -25,7 +25,7 @@
                    "pre_roll_sec": 3, "post_roll_sec": 5 },
           "queue_depth": 120 },
         { "id": "decode", "kind": "decode_ffmpeg",
-          "cfg": { "output_format": "rgb24", "frame_width": 1280, "frame_height": 720 },
+          "cfg": { "output_format": "rgb24" },
           "queue_depth": 4,
           "children": [
             { "id": "seg", "kind": "detect_seg",
@@ -47,7 +47,7 @@
               "queue_depth": 4 }
           ] },
         { "id": "decode_gray", "kind": "decode_ffmpeg",
-          "cfg": { "output_format": "grayscale", "frame_width": 1280, "frame_height": 720 },
+          "cfg": { "output_format": "grayscale" },
           "queue_depth": 4,
           "children": [
             { "id": "motion", "kind": "motion_pixel_diff",

@@ -4,16 +4,27 @@
   "description": "Publishes every pipeline event as JSON to an MQTT broker, on a topic derived from the event type.",
   "x-plugin-kind": "output_mqtt",
   "x-plugin-version": "1.0.0",
+  "x-ui": {
+    "label": "MQTT",
+    "group": "output",
+    "summary": "Sends every event to an MQTT broker, for Home Assistant and the like."
+  },
+  "x-events": {
+    "in": [],
+    "out": []
+  },
   "type": "object",
   "additionalProperties": false,
   "properties": {
     "host": {
       "type": "string",
+      "title": "Broker address",
       "description": "MQTT broker hostname or IP address.",
       "default": "localhost"
     },
     "port": {
       "type": "integer",
+      "title": "Port",
       "description": "MQTT broker TCP port.",
       "default": 1883,
       "minimum": 1,
@@ -21,30 +32,43 @@
     },
     "base_topic": {
       "type": "string",
+      "title": "Topic prefix",
       "description": "Topic prefix; the event type is appended to it.",
       "default": "zm-next"
     },
     "client_id": {
       "type": "string",
+      "title": "Client name",
       "description": "MQTT client id used when connecting.",
-      "default": "zm-next"
+      "default": "zm-next",
+      "x-advanced": true
     },
     "username": {
       "type": "string",
+      "title": "User name",
       "description": "Broker username; no authentication is sent when absent.",
       "x-secret": true
     },
     "password": {
       "type": "string",
+      "title": "Password",
       "description": "Broker password; only used when username is also set.",
       "x-secret": true
     },
     "qos": {
       "type": "integer",
+      "title": "Delivery guarantee (QoS)",
       "description": "MQTT quality-of-service level for published messages.",
       "default": 0,
-      "enum": [0, 1, 2]
+      "enum": [
+        0,
+        1,
+        2
+      ],
+      "x-advanced": true
     }
   },
-  "x-not-config": ["type"]
+  "x-not-config": [
+    "type"
+  ]
 }

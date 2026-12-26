@@ -1,0 +1,101 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "motion_gate",
+  "description": "Passes decoded frames on only while something moves, and publishes motion events.",
+  "x-plugin-kind": "motion_gate",
+  "x-plugin-version": "1.0.0",
+  "x-ui": {
+    "label": "Motion gate",
+    "group": "motion",
+    "summary": "Stops still pictures from reaching the stages below it, to save work."
+  },
+  "x-events": {
+    "in": [],
+    "out": [
+      "motion"
+    ]
+  },
+  "x-frames": {
+    "in": "decoded",
+    "pixels": [
+      "rgb24",
+      "gray",
+      "yuv420p"
+    ]
+  },
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "gate": {
+      "type": "boolean",
+      "title": "Hold back still pictures",
+      "default": true,
+      "description": "false passes every frame on and only publishes motion events."
+    },
+    "pixel_threshold": {
+      "type": "integer",
+      "title": "Brightness change that counts",
+      "default": 20,
+      "minimum": 0,
+      "description": "Brightness difference between frames above which a sampled pixel counts as changed."
+    },
+    "min_changed_pixels": {
+      "type": "integer",
+      "title": "Changed pixels needed",
+      "default": 50,
+      "minimum": 0,
+      "description": "Changed sampled pixels needed to count as motion."
+    },
+    "cooldown_frames": {
+      "type": "integer",
+      "title": "Keep passing for",
+      "default": 15,
+      "minimum": 0,
+      "description": "Frames still passed on after the motion stops.",
+      "x-unit": "frames"
+    },
+    "downscale": {
+      "type": "integer",
+      "title": "Check every nth pixel",
+      "default": 4,
+      "minimum": 1,
+      "description": "Compare every nth pixel in each direction.",
+      "x-advanced": true
+    },
+    "frame_width": {
+      "type": "integer",
+      "title": "Frame width",
+      "default": 0,
+      "minimum": 0,
+      "description": "Width of incoming frames; motion is not checked while 0.",
+      "x-server": true,
+      "x-unit": "px"
+    },
+    "frame_height": {
+      "type": "integer",
+      "title": "Frame height",
+      "default": 0,
+      "minimum": 0,
+      "description": "Height of incoming frames; motion is not checked while 0.",
+      "x-server": true,
+      "x-unit": "px"
+    },
+    "stream_filter": {
+      "type": "array",
+      "title": "Streams",
+      "items": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "default": [],
+      "description": "Stream ids to check; empty checks every stream.",
+      "x-advanced": true
+    }
+  },
+  "x-not-config": [
+    "changed",
+    "pts_usec",
+    "stream_id",
+    "type"
+  ]
+}

@@ -4,41 +4,62 @@
   "description": "Loads ZoneMinder zone definitions into a spatial index and passes frames through unchanged.",
   "x-plugin-kind": "zones",
   "x-plugin-version": "1.0.0",
+  "x-ui": {
+    "label": "Zones",
+    "group": "motion",
+    "summary": "Loads zone definitions. No other stage reads them yet: object detection gets the monitor's zones directly."
+  },
+  "x-events": {
+    "in": [],
+    "out": []
+  },
   "type": "object",
   "additionalProperties": false,
   "properties": {
     "monitor_id": {
       "type": "integer",
+      "title": "Monitor",
       "description": "Monitor id recorded in the zone metadata.",
-      "default": 0
+      "default": 0,
+      "x-server": true
     },
     "frame_width": {
       "type": "integer",
+      "title": "Frame width",
       "description": "Frame width recorded in the zone metadata; 0 means take it from the frame header.",
       "default": 0,
-      "minimum": 0
+      "minimum": 0,
+      "x-server": true,
+      "x-unit": "px"
     },
     "frame_height": {
       "type": "integer",
+      "title": "Frame height",
       "description": "Frame height recorded in the zone metadata; 0 means take it from the frame header.",
       "default": 0,
-      "minimum": 0
+      "minimum": 0,
+      "x-server": true,
+      "x-unit": "px"
     },
     "zones": {
       "type": "object",
+      "title": "Zones",
       "description": "Wrapper object holding the zone list; the plugin looks for a zones array inside this value, so a bare array loads nothing.",
       "additionalProperties": false,
       "properties": {
         "zones": {
           "type": "array",
+          "title": "Zones",
           "description": "ZoneMinder Zones table rows.",
           "items": {
             "type": "object",
             "description": "One ZoneMinder zone row with PascalCase keys: Id, Name, Type, CheckMethod, Coords (\"x,y x,y ...\"), MinPixelThreshold (25), MaxPixelThreshold (255), MinAlarmPixels, MaxAlarmPixels, FilterX (3), FilterY (3), MinFilterPixels, MaxFilterPixels, MinBlobPixels, MaxBlobPixels, MinBlobs (1), MaxBlobs, AlarmRGB (16711680). Coords must have at least one point.",
             "additionalProperties": true
-          }
+          },
+          "x-server": true
         }
-      }
+      },
+      "x-server": true
     }
   },
   "x-not-config": [

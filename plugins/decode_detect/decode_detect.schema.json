@@ -4,21 +4,42 @@
   "description": "Decodes video on the GPU, or on the CPU for a small stream with zm-infer, applies an optional motion gate and runs object detection in a single stage, publishing detection events.",
   "x-plugin-kind": "decode_detect",
   "x-plugin-version": "1.0.0",
+  "x-ui": {
+    "label": "Object detection",
+    "group": "detect",
+    "summary": "Finds people, vehicles and other objects, looking only when something moves if you want. The usual choice."
+  },
+  "x-events": {
+    "in": [],
+    "out": [
+      "detection",
+      "motion"
+    ]
+  },
+  "x-frames": {
+    "in": "compressed"
+  },
   "type": "object",
   "additionalProperties": false,
   "properties": {
     "model_path": {
       "type": "string",
-      "description": "Path to the detection model loaded by the hardware backend."
+      "title": "Model",
+      "description": "Path to the detection model loaded by the hardware backend.",
+      "x-choices": "models"
     },
     "input_size": {
       "type": "integer",
+      "title": "Model input size",
       "exclusiveMinimum": 0,
       "default": 640,
-      "description": "Square network input size in pixels."
+      "description": "Square network input size in pixels.",
+      "x-advanced": true,
+      "x-unit": "px"
     },
     "conf_threshold": {
       "type": "number",
+      "title": "Minimum confidence",
       "minimum": 0,
       "maximum": 1,
       "default": 0.25,
@@ -26,87 +47,114 @@
     },
     "roi_motion": {
       "type": "boolean",
+      "title": "Only look when something moves",
       "default": false,
       "description": "Run the motion gate and infer only on frames or regions that moved."
     },
     "motion_events": {
       "type": "boolean",
+      "title": "Motion alone raises the alarm",
       "default": false,
       "description": "With roi_motion, publish a motion event (regions and zone names) for each frame the gate fires on, so motion alone raises the alarm and triggers recording like a ZoneMinder Modect monitor."
     },
     "max_fps": {
       "type": "number",
+      "title": "Pictures checked per second",
       "default": 0,
       "minimum": 0,
-      "description": "Most frames per second to check for motion and objects; 0 checks every frame. Every frame is still decoded, so this saves the motion gate and the inference. ZoneMinder's AnalysisFPSLimit."
+      "description": "Most frames per second to check for motion and objects; 0 checks every frame. Every frame is still decoded, so this saves the motion gate and the inference. ZoneMinder's AnalysisFPSLimit.",
+      "x-unit": "fps"
     },
     "still_after": {
       "type": "number",
+      "title": "Ignore parked objects after",
       "default": 30,
       "minimum": 0,
-      "description": "Seconds an object, such as a parked car, must be seen in one place before its detections are marked still. A detection event in which everything is still raises no alarm and starts no recording. 0 marks nothing."
+      "description": "Seconds an object, such as a parked car, must be seen in one place before its detections are marked still. A detection event in which everything is still raises no alarm and starts no recording. 0 marks nothing.",
+      "x-unit": "s"
     },
     "motion": {
       "type": "object",
+      "title": "Motion sensitivity",
       "additionalProperties": false,
       "description": "Motion gate tunables; 0 or absent keeps the backend default.",
       "properties": {
         "downsample": {
           "type": "integer",
+          "title": "Grid cell size",
           "minimum": 0,
           "default": 0,
-          "description": "Motion grid cell size in pixels."
+          "description": "Motion grid cell size in pixels.",
+          "x-advanced": true,
+          "x-unit": "px"
         },
         "pixel_threshold": {
           "type": "integer",
+          "title": "Brightness change that counts",
           "minimum": 0,
           "default": 0,
           "description": "Per-cell luma difference that counts as changed."
         },
         "min_cells": {
           "type": "integer",
+          "title": "Changed cells needed",
           "minimum": 0,
           "default": 0,
           "description": "Changed cells needed to count as motion."
         },
         "luma_jump": {
           "type": "integer",
+          "title": "Ignore lighting changes above",
           "minimum": 0,
           "default": 0,
-          "description": "Suppress whole-scene brightness jumps above this value."
+          "description": "Suppress whole-scene brightness jumps above this value.",
+          "x-advanced": true
         },
         "max_regions": {
           "type": "integer",
+          "title": "Most regions per picture",
           "minimum": 0,
           "default": 0,
-          "description": "Maximum motion regions inferred per frame."
+          "description": "Maximum motion regions inferred per frame.",
+          "x-advanced": true
         },
         "multi_region": {
           "type": "boolean",
+          "title": "Look at each mover separately",
           "default": false,
-          "description": "CUDA: report one region per mover instead of one box around everything that changed, so zones and inference see each mover separately. min_cells then applies to each mover on its own and defaults to max(2, cells/8000)."
+          "description": "CUDA: report one region per mover instead of one box around everything that changed, so zones and inference see each mover separately. min_cells then applies to each mover on its own and defaults to max(2, cells/8000).",
+          "x-advanced": true
         },
         "persist_frames": {
           "type": "integer",
+          "title": "Pictures in a row before it counts",
           "minimum": 1,
           "default": 1,
-          "description": "Consecutive frames the gate must fire on before it counts. 3 drops the single-frame pulses at H.264 keyframes and is the default when self_tune is on."
+          "description": "Consecutive frames the gate must fire on before it counts. 3 drops the single-frame pulses at H.264 keyframes and is the default when self_tune is on.",
+          "x-advanced": true,
+          "x-unit": "frames"
         },
         "self_tune": {
           "type": "boolean",
+          "title": "Tune itself",
           "default": false,
-          "description": "Let the detector adjust the gate: min_cells goes up while the gate fires and inference finds nothing that moved, and comes down when a periodic full-frame inference finds something the gate missed."
+          "description": "Let the detector adjust the gate: min_cells goes up while the gate fires and inference finds nothing that moved, and comes down when a periodic full-frame inference finds something the gate missed.",
+          "x-advanced": true
         },
         "probe_interval": {
           "type": "number",
+          "title": "Time between full checks",
           "minimum": 0.5,
           "default": 5,
-          "description": "With self_tune, seconds between full-frame inferences while the gate is quiet."
+          "description": "With self_tune, seconds between full-frame inferences while the gate is quiet.",
+          "x-advanced": true,
+          "x-unit": "s"
         }
       }
     },
     "zones": {
       "type": "array",
+      "title": "Zones",
       "default": [],
       "description": "ZoneMinder zones. Motion and detections count only where they overlap an Active, Inclusive or Exclusive zone (the whole frame when there is none); Inactive zones drop what is centred inside them; motion touching a Preclusive zone suppresses the frame; Privacy zones are ignored here.",
       "items": {
@@ -115,10 +163,12 @@
         "properties": {
           "name": {
             "type": "string",
+            "title": "Name",
             "description": "Zone name, reported in each detection's zones list."
           },
           "type": {
             "type": "string",
+            "title": "Type",
             "enum": [
               "Active",
               "Inclusive",
@@ -132,6 +182,7 @@
           },
           "points": {
             "type": "array",
+            "title": "Corners",
             "minItems": 3,
             "description": "Polygon as [x, y] pairs.",
             "items": {
@@ -145,6 +196,7 @@
           },
           "units": {
             "type": "string",
+            "title": "Units",
             "enum": [
               "pixels",
               "percent"
@@ -154,6 +206,7 @@
           },
           "min_pixel_threshold": {
             "type": "integer",
+            "title": "Minimum pixel threshold",
             "minimum": 0,
             "description": "ZoneMinder MinPixelThreshold. The lowest value among the counting zones becomes the gate's pixel_threshold when motion.pixel_threshold is not set."
           }
@@ -162,37 +215,45 @@
           "points"
         ],
         "description": "Other ZoneMinder zone keys (max_pixel_threshold and so on) are accepted and ignored."
-      }
+      },
+      "x-server": true
     },
     "class_names": {
       "type": "array",
+      "title": "Class names",
       "items": {
         "type": "string"
       },
       "default": [],
-      "description": "Labels indexed by class id; empty uses the COCO-80 names. Set it for any model that is not trained on COCO."
+      "description": "Labels indexed by class id; empty uses the COCO-80 names. Set it for any model that is not trained on COCO.",
+      "x-advanced": true
     },
     "class_filter": {
       "type": "array",
+      "title": "Objects to look for",
       "items": {
         "type": "integer",
         "minimum": 0
       },
       "default": [],
-      "description": "Class ids to report; empty reports all classes."
+      "description": "Class ids to report; empty reports all classes.",
+      "x-choices": "classes"
     },
     "stream_filter": {
       "type": "array",
+      "title": "Stream",
       "maxItems": 1,
       "items": {
         "type": "integer",
         "minimum": 0
       },
       "default": [],
-      "description": "The one stream id to decode and detect on; empty uses the camera's lowest-resolution stream. Add a node per stream to analyse several."
+      "description": "The one stream id to decode and detect on; empty uses the camera's lowest-resolution stream. Add a node per stream to analyse several.",
+      "x-advanced": true
     },
     "hw": {
       "type": "string",
+      "title": "Hardware",
       "enum": [
         "auto",
         "cpu",
@@ -203,26 +264,35 @@
         "openvino"
       ],
       "default": "auto",
-      "description": "Backend. cpu decodes in software and needs infer_endpoint; it suits small streams and holds no GPU memory. auto picks cpu when infer_endpoint is set and the stream is 1280x720 or smaller; otherwise metal on Apple and the first of cuda, vaapi, vulkan, openvino elsewhere."
+      "description": "Backend. cpu decodes in software and needs infer_endpoint; it suits small streams and holds no GPU memory. auto picks cpu when infer_endpoint is set and the stream is 1280x720 or smaller; otherwise metal on Apple and the first of cuda, vaapi, vulkan, openvino elsewhere.",
+      "x-advanced": true
     },
     "decode_path": {
       "type": "string",
-      "description": "Path to the inner decode_ffmpeg library; defaults to decode_ffmpeg in the plugins folder beside zm-core."
+      "title": "Decoder library",
+      "description": "Path to the inner decode_ffmpeg library; defaults to decode_ffmpeg in the plugins folder beside zm-core.",
+      "x-server": true
     },
     "codec": {
       "type": "string",
-      "description": "Codec override passed to the inner decoder."
+      "title": "Video codec",
+      "description": "Codec override passed to the inner decoder.",
+      "x-advanced": true
     },
     "infer_endpoint": {
       "type": "string",
+      "title": "Shared detector socket",
       "description": "Unix socket of the per-GPU zm-infer daemon. When set, inference runs there and this worker loads no detection session; while the daemon is unreachable detections are dropped and worker_degraded is published. Injected by zm-api, not stored in a graph.",
-      "default": ""
+      "default": "",
+      "x-server": true
     },
     "gpu_id": {
       "type": "integer",
+      "title": "Shared detector GPU",
       "description": "GPU index of the zm-infer daemon named by infer_endpoint (informational).",
       "default": 0,
-      "minimum": 0
+      "minimum": 0,
+      "x-server": true
     }
   },
   "required": [

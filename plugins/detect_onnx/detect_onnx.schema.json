@@ -4,21 +4,44 @@
   "description": "Runs a YOLO-style ONNX detection model on decoded frames and publishes detection events, with optional ReID embeddings.",
   "x-plugin-kind": "detect_onnx",
   "x-plugin-version": "1.0.0",
+  "x-ui": {
+    "label": "Object detection on decoded video",
+    "group": "detect",
+    "summary": "Finds objects in pictures another stage has decoded. Use Object detection instead unless the pictures are needed for something else too."
+  },
+  "x-events": {
+    "in": [],
+    "out": [
+      "detection"
+    ]
+  },
+  "x-frames": {
+    "in": "decoded",
+    "pixels": [
+      "rgb24"
+    ]
+  },
   "type": "object",
   "additionalProperties": false,
   "properties": {
     "model_path": {
       "type": "string",
-      "description": "Path to the ONNX detection model."
+      "title": "Model",
+      "description": "Path to the ONNX detection model.",
+      "x-choices": "models"
     },
     "input_size": {
       "type": "integer",
+      "title": "Model input size",
       "exclusiveMinimum": 0,
       "default": 640,
-      "description": "Square network input size in pixels."
+      "description": "Square network input size in pixels.",
+      "x-advanced": true,
+      "x-unit": "px"
     },
     "conf_threshold": {
       "type": "number",
+      "title": "Minimum confidence",
       "minimum": 0,
       "maximum": 1,
       "default": 0.25,
@@ -26,40 +49,58 @@
     },
     "frame_width": {
       "type": "integer",
+      "title": "Frame width",
       "minimum": 0,
       "default": 0,
-      "description": "Width of incoming RGB24 CPU frames; CPU frames are skipped while 0."
+      "description": "Width of incoming RGB24 CPU frames; CPU frames are skipped while 0.",
+      "x-server": true,
+      "x-unit": "px"
     },
     "frame_height": {
       "type": "integer",
+      "title": "Frame height",
       "minimum": 0,
       "default": 0,
-      "description": "Height of incoming RGB24 CPU frames; CPU frames are skipped while 0."
+      "description": "Height of incoming RGB24 CPU frames; CPU frames are skipped while 0.",
+      "x-server": true,
+      "x-unit": "px"
     },
     "reid": {
       "type": "boolean",
+      "title": "Remember what objects look like",
       "default": false,
-      "description": "Attach an appearance embedding to each detection."
+      "description": "Attach an appearance embedding to each detection.",
+      "x-advanced": true
     },
     "reid_model_path": {
       "type": "string",
+      "title": "Appearance model",
       "default": "",
-      "description": "Optional ReID ONNX model; without it the embedding is an HSV colour histogram."
+      "description": "Optional ReID ONNX model; without it the embedding is an HSV colour histogram.",
+      "x-advanced": true,
+      "x-choices": "models"
     },
     "reid_input_w": {
       "type": "integer",
+      "title": "Appearance model width",
       "exclusiveMinimum": 0,
       "default": 128,
-      "description": "ReID model input width in pixels."
+      "description": "ReID model input width in pixels.",
+      "x-advanced": true,
+      "x-unit": "px"
     },
     "reid_input_h": {
       "type": "integer",
+      "title": "Appearance model height",
       "exclusiveMinimum": 0,
       "default": 256,
-      "description": "ReID model input height in pixels."
+      "description": "ReID model input height in pixels.",
+      "x-advanced": true,
+      "x-unit": "px"
     },
     "ep": {
       "type": "string",
+      "title": "Hardware",
       "enum": [
         "cpu",
         "coreml",
@@ -69,106 +110,140 @@
         "openvino"
       ],
       "default": "cpu",
-      "description": "ONNX Runtime execution provider; cuda needs a CUDA build, dml/directml a Windows ZM_WITH_DIRECTML build, openvino an ORT with the OpenVINO EP (Windows builds from fetch-onnxruntime.ps1 -OpenVINO). Unavailable providers fall back to CPU."
+      "description": "ONNX Runtime execution provider; cuda needs a CUDA build, dml/directml a Windows ZM_WITH_DIRECTML build, openvino an ORT with the OpenVINO EP (Windows builds from fetch-onnxruntime.ps1 -OpenVINO). Unavailable providers fall back to CPU.",
+      "x-advanced": true
     },
     "openvino_device": {
       "type": "string",
+      "title": "OpenVINO device",
       "enum": [
         "GPU",
         "NPU",
         "CPU"
       ],
       "default": "GPU",
-      "description": "Device for ep openvino: an Intel GPU (Arc/Xe), the NPU, or the CPU."
+      "description": "Device for ep openvino: an Intel GPU (Arc/Xe), the NPU, or the CPU.",
+      "x-advanced": true
     },
     "class_filter": {
       "type": "array",
+      "title": "Objects to look for",
       "items": {
         "type": "integer",
         "minimum": 0
       },
       "default": [],
-      "description": "Class ids to report; empty reports all classes."
+      "description": "Class ids to report; empty reports all classes.",
+      "x-choices": "classes"
     },
     "stream_filter": {
       "type": "array",
+      "title": "Streams",
       "items": {
         "type": "integer",
         "minimum": 0
       },
       "default": [],
-      "description": "Stream ids to process; empty processes every stream."
+      "description": "Stream ids to process; empty processes every stream.",
+      "x-advanced": true
     },
     "class_names": {
       "type": "array",
+      "title": "Class names",
       "items": {
         "type": "string"
       },
       "default": [],
-      "description": "Labels indexed by class id; empty uses the COCO-80 names."
+      "description": "Labels indexed by class id; empty uses the COCO-80 names.",
+      "x-advanced": true
     },
     "roi_motion": {
       "type": "boolean",
+      "title": "Only look when something moves",
       "default": false,
-      "description": "CUDA path: infer only on regions that moved, with a periodic full-frame sweep."
+      "description": "CUDA path: infer only on regions that moved, with a periodic full-frame sweep.",
+      "x-advanced": true
     },
     "motion_downscale": {
       "type": "integer",
+      "title": "Grid cell size",
       "exclusiveMinimum": 0,
       "default": 8,
-      "description": "CUDA motion gate cell size in pixels."
+      "description": "CUDA motion gate cell size in pixels.",
+      "x-advanced": true,
+      "x-unit": "px"
     },
     "motion_threshold": {
       "type": "integer",
+      "title": "Brightness change that counts",
       "minimum": 0,
       "default": 25,
-      "description": "CUDA motion gate per-cell luma difference threshold."
+      "description": "CUDA motion gate per-cell luma difference threshold.",
+      "x-advanced": true
     },
     "motion_min_changed": {
       "type": "integer",
+      "title": "Changed cells needed",
       "minimum": 0,
       "default": 0,
-      "description": "Changed cells needed per region; 0 means max(8, cells/400)."
+      "description": "Changed cells needed per region; 0 means max(8, cells/400).",
+      "x-advanced": true
     },
     "max_regions": {
       "type": "integer",
+      "title": "Most regions per picture",
       "minimum": 0,
       "default": 8,
-      "description": "Maximum motion regions inferred per frame."
+      "description": "Maximum motion regions inferred per frame.",
+      "x-advanced": true
     },
     "full_sweep_sec": {
       "type": "number",
+      "title": "Time between full checks",
       "minimum": 0,
       "default": 2.0,
-      "description": "Seconds between full-frame sweeps when roi_motion is on."
+      "description": "Seconds between full-frame sweeps when roi_motion is on.",
+      "x-advanced": true,
+      "x-unit": "s"
     },
     "shared_engine": {
       "type": "boolean",
+      "title": "Share one model in this worker",
       "default": false,
-      "description": "With ep cuda, use the process-wide batched inference engine; disables roi_motion."
+      "description": "With ep cuda, use the process-wide batched inference engine; disables roi_motion.",
+      "x-advanced": true
     },
     "shared_max_batch": {
       "type": "integer",
+      "title": "Most pictures per run",
       "exclusiveMinimum": 0,
       "default": 8,
-      "description": "Maximum requests batched into one shared-engine run."
+      "description": "Maximum requests batched into one shared-engine run.",
+      "x-advanced": true
     },
     "shared_max_wait_us": {
       "type": "integer",
+      "title": "Wait for more pictures",
       "minimum": 0,
       "default": 2000,
-      "description": "Microseconds the shared engine waits for a batch to fill."
+      "description": "Microseconds the shared engine waits for a batch to fill.",
+      "x-advanced": true,
+      "x-unit": "us"
     },
     "infer_endpoint": {
       "type": "string",
+      "title": "Shared detector socket",
       "description": "Unix socket of the per-GPU zm-infer daemon. When set, inference runs there and this worker loads no detection session; roi_motion still gates which frames are sent. While the daemon is unreachable detections are dropped and worker_degraded is published. Injected by zm-api, not stored in a graph.",
-      "default": ""
+      "default": "",
+      "x-server": true
     },
     "gpu_id": {
       "type": "integer",
+      "title": "Shared detector GPU",
       "description": "GPU index of the zm-infer daemon named by infer_endpoint (informational).",
       "default": 0,
-      "minimum": 0
+      "minimum": 0,
+      "x-server": true
     }
   },
   "required": [
