@@ -19,12 +19,13 @@
     "url": {
       "type": "string",
       "title": "Address",
-      "description": "Webhook URL that receives the POSTs; nothing is sent when empty."
+      "description": "Where events are sent.",
+      "$comment": "Webhook URL that receives the POSTs; nothing is sent when empty."
     },
     "timeout_ms": {
       "type": "integer",
       "title": "Give up after",
-      "description": "Timeout for each POST in milliseconds.",
+      "description": "How long to wait for an answer.",
       "default": 2000,
       "minimum": 0,
       "x-advanced": true,
@@ -33,13 +34,14 @@
     "auth_header": {
       "type": "string",
       "title": "Authorization header",
-      "description": "Full extra header line added to each request, for example \"Authorization: Bearer X\".",
-      "x-secret": true
+      "description": "A whole header line, such as \"Authorization: Bearer X\", if the address needs one.",
+      "x-secret": true,
+      "$comment": "Full extra header line added to each request, for example \"Authorization: Bearer X\"."
     },
     "event_types": {
       "type": "array",
       "title": "Events to send",
-      "description": "Event types to forward; empty forwards every event.",
+      "description": "Such as detection or alert. Leave empty to send everything.",
       "items": {
         "type": "string"
       },

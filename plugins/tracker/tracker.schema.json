@@ -23,81 +23,88 @@
     "iou_threshold": {
       "type": "number",
       "title": "Overlap that counts as the same object",
-      "description": "Minimum box overlap (IoU) to match a detection to an existing track.",
+      "description": "How much a box must overlap the last one to be the same object. Lower helps with fast objects.",
       "default": 0.3,
       "minimum": 0,
       "maximum": 1,
-      "x-advanced": true
+      "x-advanced": true,
+      "$comment": "Minimum box overlap (IoU) to match a detection to an existing track."
     },
     "max_age": {
       "type": "integer",
       "title": "Keep a lost object for",
-      "description": "Frames a track survives without a matching detection before it is dropped. One that stood still is kept for as long as it stood, up to 15000 frames.",
+      "description": "An object out of sight for longer gets a new number when it comes back. One that stood still is remembered longer.",
       "default": 30,
       "minimum": 0,
-      "x-unit": "frames"
+      "x-unit": "frames",
+      "$comment": "Frames a track survives without a matching detection before it is dropped. One that stood still is kept for as long as it stood, up to 15000 frames."
     },
     "min_hits": {
       "type": "integer",
       "title": "Detections before it counts",
-      "description": "Matched detections a track needs before its id is reported.",
+      "description": "How often something must be seen before it is followed. Raise it if false detections are followed.",
       "default": 3,
       "minimum": 0
     },
     "class_gated": {
       "type": "boolean",
       "title": "Never change an object's type",
-      "description": "Only match detections to tracks of the same class.",
+      "description": "Turn off for vehicles: a car briefly taken for a truck then stays the same object.",
       "default": true
     },
     "appearance_threshold": {
       "type": "number",
       "title": "Appearance match needed",
-      "description": "Minimum embedding similarity for an appearance match; 0 turns appearance matching off.",
+      "description": "How alike an object must look to be recognised again. 0 turns this off. Needs \"Remember what objects look like\" in the detector.",
       "default": 0,
       "minimum": 0,
-      "x-advanced": true
+      "x-advanced": true,
+      "$comment": "Minimum embedding similarity for an appearance match; 0 turns appearance matching off."
     },
     "appearance_weight": {
       "type": "number",
       "title": "Weight of appearance",
-      "description": "Weight of appearance similarity in the match cost when appearance matching is on.",
+      "description": "How much looks count, compared with position.",
       "default": 0.3,
       "minimum": 0,
       "maximum": 1,
-      "x-advanced": true
+      "x-advanced": true,
+      "$comment": "Weight of appearance similarity in the match cost when appearance matching is on."
     },
     "embed_alpha": {
       "type": "number",
       "title": "How fast appearance is updated",
-      "description": "Smoothing factor for updating a track's stored appearance embedding.",
+      "description": "Higher follows changes in how an object looks sooner.",
       "default": 0.1,
       "minimum": 0,
       "maximum": 1,
-      "x-advanced": true
+      "x-advanced": true,
+      "$comment": "Smoothing factor for updating a track's stored appearance embedding."
     },
     "det_high_thresh": {
       "type": "number",
       "title": "Confidence of a strong detection",
-      "description": "Confidence splitting high and low detections for two-stage matching; 0 uses a single stage.",
+      "description": "Detections less sure than this can only continue an object, not start one. 0 treats all the same.",
       "default": 0.5,
       "minimum": 0,
       "maximum": 1,
-      "x-advanced": true
+      "x-advanced": true,
+      "$comment": "Confidence splitting high and low detections for two-stage matching; 0 uses a single stage."
     },
     "low_iou_threshold": {
       "type": "number",
       "title": "Overlap needed for weak detections",
-      "description": "Minimum IoU for matching low-confidence detections in the second stage.",
+      "description": "How much an unsure detection must overlap the last box to count.",
       "default": 0.2,
       "minimum": 0,
       "maximum": 1,
-      "x-advanced": true
+      "x-advanced": true,
+      "$comment": "Minimum IoU for matching low-confidence detections in the second stage."
     },
     "ocm_weight": {
       "type": "number",
       "title": "Weight of direction",
-      "description": "Weight of the direction-consistency term in the match cost.",
+      "description": "How much it counts that an object keeps its direction.",
       "default": 0.2,
       "minimum": 0,
       "x-advanced": true

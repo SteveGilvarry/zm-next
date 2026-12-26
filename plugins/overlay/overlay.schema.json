@@ -43,13 +43,14 @@
         "lpr",
         "segmentation"
       ],
-      "description": "Event types whose boxes are drawn; an empty list keeps the default."
+      "description": "Such as detection, face or lpr.",
+      "$comment": "Event types whose boxes are drawn; an empty list keeps the default."
     },
     "draw_labels": {
       "type": "boolean",
       "title": "Draw names",
       "default": true,
-      "description": "Write each object's label by its box."
+      "description": "Write what each thing is beside its box."
     },
     "color": {
       "type": "array",
@@ -64,14 +65,14 @@
         255,
         0
       ],
-      "description": "Colour as red, green and blue, each 0 to 255."
+      "description": "Red, green and blue, each from 0 to 255."
     },
     "thickness": {
       "type": "integer",
       "title": "Line thickness",
       "default": 2,
       "minimum": 1,
-      "description": "Line thickness in pixels.",
+      "description": "How thick the lines are.",
       "x-unit": "px"
     },
     "label_scale": {
@@ -79,14 +80,14 @@
       "title": "Text size",
       "default": 1,
       "minimum": 1,
-      "description": "Size of the text, as a multiple of the smallest."
+      "description": "1 is the smallest."
     },
     "ttl_ms": {
       "type": "integer",
       "title": "Keep a box for",
       "default": 1000,
       "minimum": 0,
-      "description": "Milliseconds a box stays on the picture after its event.",
+      "description": "How long a box stays after it was last reported.",
       "x-advanced": true,
       "x-unit": "ms"
     },
@@ -116,7 +117,7 @@
         "minimum": 0
       },
       "default": [],
-      "description": "Stream ids to draw on; empty draws on every stream.",
+      "description": "Numbers of the camera streams to use. Leave empty for all.",
       "x-advanced": true
     }
   },

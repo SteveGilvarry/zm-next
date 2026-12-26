@@ -27,13 +27,13 @@
     "detector_model_path": {
       "type": "string",
       "title": "Face finding model",
-      "description": "Path to the ONNX model that finds faces.",
+      "description": "The model that finds faces.",
       "x-choices": "models"
     },
     "embedder_model_path": {
       "type": "string",
       "title": "Face comparing model",
-      "description": "Path to the ONNX model that turns a face into an embedding.",
+      "description": "The model that tells faces apart.",
       "x-choices": "models"
     },
     "gallery": {
@@ -54,7 +54,7 @@
               "type": "number"
             },
             "title": "Embedding",
-            "description": "The face as the comparing model's output."
+            "description": "The face as numbers, made with the same face comparing model."
           },
           "image_path": {
             "type": "string",
@@ -67,7 +67,8 @@
           "name"
         ]
       },
-      "description": "People to recognise, each with an embedding made with the same model."
+      "description": "The people to recognise.",
+      "$comment": "People to recognise, each with an embedding made with the same model."
     },
     "match_threshold": {
       "type": "number",
@@ -75,7 +76,7 @@
       "default": 0.5,
       "minimum": -1,
       "maximum": 1,
-      "description": "Lowest similarity at which a face is given a name."
+      "description": "How alike two faces must be. Raise it if people are mixed up, lower it if they aren't recognised."
     },
     "conf_threshold": {
       "type": "number",
@@ -83,14 +84,14 @@
       "default": 0.5,
       "minimum": 0,
       "maximum": 1,
-      "description": "Minimum confidence for something to count as a face."
+      "description": "How sure the model must be that it sees a face."
     },
     "input_size": {
       "type": "integer",
       "title": "Model input size",
       "default": 640,
       "exclusiveMinimum": 0,
-      "description": "Square network input size in pixels.",
+      "description": "The picture is resized to this before the model sees it. It must match the model.",
       "x-advanced": true,
       "x-unit": "px"
     },
@@ -99,7 +100,7 @@
       "title": "Comparing model input size",
       "default": 112,
       "exclusiveMinimum": 0,
-      "description": "Square input size of the comparing model.",
+      "description": "Must match the face comparing model.",
       "x-advanced": true,
       "x-unit": "px"
     },
@@ -107,7 +108,7 @@
       "type": "number",
       "title": "Pixel mean",
       "default": 127.5,
-      "description": "Subtracted from each pixel before the comparing model.",
+      "description": "Must match the face comparing model.",
       "x-advanced": true
     },
     "embed_scale": {
@@ -115,7 +116,7 @@
       "title": "Pixel scale",
       "default": 128.0,
       "exclusiveMinimum": 0,
-      "description": "Each pixel is divided by this before the comparing model.",
+      "description": "Must match the face comparing model.",
       "x-advanced": true
     },
     "frame_width": {
@@ -144,8 +145,9 @@
         "cpu",
         "coreml"
       ],
-      "description": "Where the model runs. coreml is for Apple; it falls back to the CPU when it is not available.",
-      "x-advanced": true
+      "description": "Where the model runs. coreml is for Apple computers. The processor is used if your choice isn't available.",
+      "x-advanced": true,
+      "$comment": "Where the model runs. coreml is for Apple; it falls back to the CPU when it is not available."
     },
     "stream_filter": {
       "type": "array",
@@ -155,7 +157,7 @@
         "minimum": 0
       },
       "default": [],
-      "description": "Stream ids to process; empty processes every stream.",
+      "description": "Numbers of the camera streams to use. Leave empty for all.",
       "x-advanced": true
     }
   },

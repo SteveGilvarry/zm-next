@@ -28,7 +28,7 @@
     "model_path": {
       "type": "string",
       "title": "Model",
-      "description": "Path to the YOLO segmentation ONNX model.",
+      "description": "A model that finds outlines, such as YOLO-seg.",
       "x-choices": "models"
     },
     "input_size": {
@@ -36,7 +36,7 @@
       "title": "Model input size",
       "default": 640,
       "exclusiveMinimum": 0,
-      "description": "Square network input size in pixels.",
+      "description": "The picture is resized to this before the model sees it. It must match the model.",
       "x-advanced": true,
       "x-unit": "px"
     },
@@ -46,7 +46,7 @@
       "default": 0.25,
       "minimum": 0,
       "maximum": 1,
-      "description": "Minimum confidence for a detection to be reported."
+      "description": "How sure the model must be before an object counts."
     },
     "iou_threshold": {
       "type": "number",
@@ -54,8 +54,9 @@
       "default": 0.45,
       "minimum": 0,
       "maximum": 1,
-      "description": "Box overlap (IoU) above which two boxes are taken as one object and the weaker is dropped.",
-      "x-advanced": true
+      "description": "When two boxes overlap by more than this, only the surer one is kept.",
+      "x-advanced": true,
+      "$comment": "Box overlap (IoU) above which two boxes are taken as one object and the weaker is dropped."
     },
     "class_filter": {
       "type": "array",
@@ -65,7 +66,7 @@
         "minimum": 0
       },
       "default": [],
-      "description": "Class ids to report; empty reports all classes.",
+      "description": "Only report these. Leave empty for everything the model knows.",
       "x-choices": "classes"
     },
     "class_names": {
@@ -75,7 +76,7 @@
         "type": "string"
       },
       "default": [],
-      "description": "Labels indexed by class id; empty uses the COCO-80 names.",
+      "description": "Names for the model's classes, in order. Leave empty for models trained on the usual 80 COCO objects.",
       "x-advanced": true
     },
     "num_classes": {
@@ -83,15 +84,17 @@
       "title": "Classes in the model",
       "default": 0,
       "minimum": 0,
-      "description": "Number of classes the model has; 0 works it out from the model's output.",
-      "x-advanced": true
+      "description": "How many kinds of object the model knows. 0 works it out.",
+      "x-advanced": true,
+      "$comment": "Number of classes the model has; 0 works it out from the model's output.",
+      "x-auto": 0
     },
     "mask_dim": {
       "type": "integer",
       "title": "Mask coefficients",
       "default": 32,
       "exclusiveMinimum": 0,
-      "description": "Mask coefficients per box in the model's output.",
+      "description": "Must match the model. 32 for the usual ones.",
       "x-advanced": true
     },
     "mask_format": {
@@ -102,8 +105,9 @@
         "polygon",
         "none"
       ],
-      "description": "polygon adds each object's outline to the event; none sends boxes only.",
-      "x-advanced": true
+      "description": "polygon reports each object's outline, none only its box.",
+      "x-advanced": true,
+      "$comment": "polygon adds each object's outline to the event; none sends boxes only."
     },
     "event_type": {
       "type": "string",
@@ -113,14 +117,15 @@
         "segmentation",
         "detection"
       ],
-      "description": "segmentation, or detection so that a tracker or a recording acts on it.",
-      "x-advanced": true
+      "description": "Choose detection if a tracker or a recording has to act on what is found.",
+      "x-advanced": true,
+      "$comment": "segmentation, or detection so that a tracker or a recording acts on it."
     },
     "emit_soft_mask": {
       "type": "boolean",
       "title": "Send a soft mask",
       "default": false,
-      "description": "Send a small alpha mask per object in place of its outline.",
+      "description": "Report a small picture of each object's shape instead of its outline.",
       "x-advanced": true
     },
     "soft_mask_max_edge": {
@@ -128,7 +133,7 @@
       "title": "Largest soft mask",
       "default": 64,
       "exclusiveMinimum": 0,
-      "description": "Longest edge in pixels of the soft mask.",
+      "description": "Longest side of that small picture.",
       "x-advanced": true,
       "x-unit": "px"
     },
@@ -158,8 +163,9 @@
         "cpu",
         "coreml"
       ],
-      "description": "Where the model runs. coreml is for Apple; it falls back to the CPU when it is not available.",
-      "x-advanced": true
+      "description": "Where the model runs. coreml is for Apple computers. The processor is used if your choice isn't available.",
+      "x-advanced": true,
+      "$comment": "Where the model runs. coreml is for Apple; it falls back to the CPU when it is not available."
     },
     "stream_filter": {
       "type": "array",
@@ -169,7 +175,7 @@
         "minimum": 0
       },
       "default": [],
-      "description": "Stream ids to process; empty processes every stream.",
+      "description": "Numbers of the camera streams to use. Leave empty for all.",
       "x-advanced": true
     }
   },

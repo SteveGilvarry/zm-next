@@ -14,7 +14,8 @@ The extraction is lexical, so "x-not-config" is where non-config keys are named
 explicitly. That list is the price of catching drift automatically.
 
 A pipeline editor builds its forms from these schemas, so each one must also say
-what the plugin is for (x-ui), title and describe every setting, and name the
+what the plugin is for (x-ui), title and describe every setting in words for
+someone who runs cameras (developer detail goes in "$comment"), and name the
 events it acts on by names some plugin really publishes (x-events). Every plugin
 the build makes needs a schema, bar the two in NO_SCHEMA. And the example
 pipelines must be ones `configure` would accept.
@@ -126,17 +127,31 @@ def check_for_editor(kind: str, schema: dict) -> list[str]:
         if f not in PIXELS:
             problems.append(f"{kind}: x-frames pixels {f!r} is not one of {sorted(PIXELS)}")
 
-    def walk(node: dict, path: str) -> None:
+    all_names = schema_properties(schema)
+    if ui.get("group") in ("source", "record"):
+        all_names = set()   # zm-api makes these stages; nobody fills in their form
+
+    def walk(node: dict, path: str, shown: bool = True) -> None:
         for name, sub in (node.get("properties") or {}).items():
+            seen = shown and not sub.get("x-server") and not sub.get("deprecated")
             at = f"{path}{name}"
             for want in ("title", "description"):
                 if not sub.get(want):
                     problems.append(f"{kind}: {at} has no {want}")
             if "x-choices" in sub and sub["x-choices"] not in CHOICES:
                 problems.append(f"{kind}: {at} x-choices {sub['x-choices']!r} is not one of {sorted(CHOICES)}")
-            walk(sub, at + ".")
+            if "x-auto" in sub and sub["x-auto"] != sub.get("default"):
+                problems.append(f"{kind}: {at} x-auto is not its default")
+            if seen:
+                help_text = sub.get("description", "")
+                named = sorted(n for n in all_names if "_" in n and re.search(rf"\b{n}\b", help_text))
+                if named:
+                    problems.append(f"{kind}: {at} description names the key {named[0]}; use its title")
+                if len(help_text) > 220:
+                    problems.append(f"{kind}: {at} description is long for a help line; move detail to $comment")
+            walk(sub, at + ".", seen)
             if isinstance(sub.get("items"), dict):
-                walk(sub["items"], at + "[].")
+                walk(sub["items"], at + "[].", seen)
     walk(schema, "")
     return problems
 

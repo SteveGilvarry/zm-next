@@ -27,7 +27,7 @@
     "model_path": {
       "type": "string",
       "title": "Model",
-      "description": "Path to the YOLO-pose ONNX model.",
+      "description": "A model that finds body points, such as YOLO-pose.",
       "x-choices": "models"
     },
     "input_size": {
@@ -35,7 +35,7 @@
       "title": "Model input size",
       "default": 640,
       "exclusiveMinimum": 0,
-      "description": "Square network input size in pixels.",
+      "description": "The picture is resized to this before the model sees it. It must match the model.",
       "x-advanced": true,
       "x-unit": "px"
     },
@@ -45,7 +45,7 @@
       "default": 0.25,
       "minimum": 0,
       "maximum": 1,
-      "description": "Minimum confidence for a person to be reported."
+      "description": "How sure the model must be that it sees a person."
     },
     "iou_threshold": {
       "type": "number",
@@ -53,8 +53,9 @@
       "default": 0.45,
       "minimum": 0,
       "maximum": 1,
-      "description": "Box overlap (IoU) above which two boxes are taken as one object and the weaker is dropped.",
-      "x-advanced": true
+      "description": "When two boxes overlap by more than this, only the surer one is kept.",
+      "x-advanced": true,
+      "$comment": "Box overlap (IoU) above which two boxes are taken as one object and the weaker is dropped."
     },
     "keypoint_names": {
       "type": "array",
@@ -63,8 +64,9 @@
         "type": "string"
       },
       "default": [],
-      "description": "Names for the model's keypoints, in order; empty uses the 17 COCO names.",
-      "x-advanced": true
+      "description": "Names for the model's body points, in order. Leave empty for the usual 17.",
+      "x-advanced": true,
+      "$comment": "Names for the model's keypoints, in order; empty uses the 17 COCO names."
     },
     "frame_width": {
       "type": "integer",
@@ -92,8 +94,9 @@
         "cpu",
         "coreml"
       ],
-      "description": "Where the model runs. coreml is for Apple; it falls back to the CPU when it is not available.",
-      "x-advanced": true
+      "description": "Where the model runs. coreml is for Apple computers. The processor is used if your choice isn't available.",
+      "x-advanced": true,
+      "$comment": "Where the model runs. coreml is for Apple; it falls back to the CPU when it is not available."
     },
     "stream_filter": {
       "type": "array",
@@ -103,7 +106,7 @@
         "minimum": 0
       },
       "default": [],
-      "description": "Stream ids to process; empty processes every stream.",
+      "description": "Numbers of the camera streams to use. Leave empty for all.",
       "x-advanced": true
     }
   },

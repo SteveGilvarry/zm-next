@@ -38,14 +38,16 @@
     "detector_model_path": {
       "type": "string",
       "title": "Plate finding model",
-      "description": "ONNX model that finds plates: float RGB [1,3,N,N] in, [n,7] out.",
-      "x-choices": "models"
+      "description": "The model that finds plates in the picture.",
+      "x-choices": "models",
+      "$comment": "ONNX model that finds plates: float RGB [1,3,N,N] in, [n,7] out."
     },
     "ocr_model_path": {
       "type": "string",
       "title": "Plate reading model",
-      "description": "ONNX model that reads a plate: uint8 RGB [n,H,W,3] in, an output named plate of [n,10,37] out.",
-      "x-choices": "models"
+      "description": "The model that reads the characters.",
+      "x-choices": "models",
+      "$comment": "ONNX model that reads a plate: uint8 RGB [n,H,W,3] in, an output named plate of [n,10,37] out."
     },
     "ep": {
       "type": "string",
@@ -56,8 +58,9 @@
         "cuda"
       ],
       "default": "cpu",
-      "description": "Where the models run; falls back to the CPU when the provider is not available.",
-      "x-advanced": true
+      "description": "Where the models run. cuda is for NVIDIA, coreml for Apple. The processor is used if your choice isn't available.",
+      "x-advanced": true,
+      "$comment": "Where the models run; falls back to the CPU when the provider is not available."
     },
     "find_in": {
       "type": "string",
@@ -67,7 +70,8 @@
         "frame"
       ],
       "default": "vehicles",
-      "description": "vehicles looks inside each tracked vehicle; frame searches the whole picture, for a camera zoomed in so far that it never sees a whole vehicle."
+      "description": "vehicles looks inside each vehicle the tracker follows. frame searches the whole picture, for a camera zoomed in so far that it never sees a whole vehicle.",
+      "$comment": "vehicles looks inside each tracked vehicle; frame searches the whole picture, for a camera zoomed in so far that it never sees a whole vehicle."
     },
     "line": {
       "type": "array",
@@ -84,7 +88,8 @@
       },
       "maxItems": 2,
       "default": [],
-      "description": "A line across the road, [[x, y], [x, y]] in percent of the picture. A vehicle is recorded when its middle crosses it, or when its plate is certain. Empty records every vehicle seen."
+      "description": "Two points, in percent of the picture. A vehicle is counted when it crosses the line. Helps on a busy road. Leave empty to count every vehicle seen.",
+      "$comment": "A line across the road, [[x, y], [x, y]] in percent of the picture. A vehicle is recorded when its middle crosses it, or when its plate is certain. Empty records every vehicle seen."
     },
     "formats": {
       "type": "array",
@@ -93,7 +98,8 @@
         "type": "string"
       },
       "default": [],
-      "description": "Plate layouts to expect, 9 for a digit and A for a letter (9AA9AA), or a named set (au-vic). A plate that fits none is reported as doubtful. Empty allows any."
+      "description": "9 for a digit and A for a letter, such as 9AA9AA, or a named set such as au-vic. Other plates are reported as doubtful. Leave empty to allow any.",
+      "$comment": "Plate layouts to expect, 9 for a digit and A for a letter (9AA9AA), or a named set (au-vic). A plate that fits none is reported as doubtful. Empty allows any."
     },
     "watchlist": {
       "type": "array",
@@ -102,7 +108,8 @@
         "type": "string"
       },
       "default": [],
-      "description": "Plates to mark as watchlisted in plate_read and plate_pass; case, spaces and dashes don't matter."
+      "description": "These plates are marked in the events. Capitals, spaces and dashes don't matter.",
+      "$comment": "Plates to mark as watchlisted in plate_read and plate_pass; case, spaces and dashes don't matter."
     },
     "conf_threshold": {
       "type": "number",
@@ -110,29 +117,31 @@
       "minimum": 0,
       "maximum": 1,
       "default": 0.4,
-      "description": "Lowest score for something to count as a plate."
+      "description": "How sure the model must be that something is a plate."
     },
     "log_dir": {
       "type": "string",
       "title": "Log folder",
       "default": "",
-      "description": "Folder for a daily log of passes with a picture of the plate and the vehicle; empty keeps no log.",
-      "x-advanced": true
+      "description": "Keeps a daily list of vehicles with pictures of the plate. Leave empty for no log. Check your local rules before you store other people's plates.",
+      "x-advanced": true,
+      "$comment": "Folder for a daily log of passes with a picture of the plate and the vehicle; empty keeps no log."
     },
     "keep_days": {
       "type": "integer",
       "title": "Keep the log for",
       "minimum": 1,
       "default": 30,
-      "description": "Days of log to keep.",
+      "description": "Older days are deleted.",
       "x-unit": "days"
     },
     "allow_unmasked": {
       "type": "boolean",
       "title": "Log unmasked pictures",
       "default": false,
-      "description": "Only matters with log_dir in a pipeline that has a privacy_mask: configure rejects this node unless it sits below the mask or this is true.",
-      "x-advanced": true
+      "description": "With a privacy mask in the pipeline, allow the log's pictures to be taken without it.",
+      "x-advanced": true,
+      "$comment": "Only matters with log_dir in a pipeline that has a privacy_mask: configure rejects this node unless it sits below the mask or this is true."
     },
     "frame_width": {
       "type": "integer",
@@ -160,7 +169,7 @@
         "minimum": 0
       },
       "default": [],
-      "description": "Stream ids to read plates on; empty accepts all.",
+      "description": "Numbers of the camera streams to use. Leave empty for all.",
       "x-advanced": true
     }
   },

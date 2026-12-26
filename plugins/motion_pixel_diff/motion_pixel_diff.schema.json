@@ -46,35 +46,38 @@
     "threshold": {
       "type": "integer",
       "title": "Brightness change that counts",
-      "description": "Per-pixel absolute difference from the background above which a pixel counts as changed.",
+      "description": "How much brighter or darker than the background a point must be, from 0 to 255. Lower is more sensitive.",
       "default": 25,
       "minimum": 0,
-      "maximum": 255
+      "maximum": 255,
+      "$comment": "Per-pixel absolute difference from the background above which a pixel counts as changed."
     },
     "min_pixels": {
       "type": "integer",
       "title": "Changed pixels needed",
-      "description": "Number of changed pixels at or above which a global motion event is published.",
+      "description": "How many points must differ. Lower notices smaller things.",
       "default": 800,
       "minimum": 0,
-      "x-unit": "px"
+      "x-unit": "px",
+      "$comment": "Number of changed pixels at or above which a global motion event is published."
     },
     "downscale": {
       "type": "integer",
       "title": "Analysis size",
-      "description": "Analysis resolution: 1 keeps the source size, 2 halves it, 0 uses out_width and out_height.",
+      "description": "1 compares at full size, 2 at half size, 0 at the size given below.",
       "default": 1,
       "enum": [
         0,
         1,
         2
       ],
-      "x-advanced": true
+      "x-advanced": true,
+      "$comment": "Analysis resolution: 1 keeps the source size, 2 halves it, 0 uses out_width and out_height."
     },
     "out_width": {
       "type": "integer",
       "title": "Analysis width",
-      "description": "Analysis width when downscale is 0.",
+      "description": "Used when \"Analysis size\" is 0.",
       "default": 0,
       "minimum": 0,
       "x-advanced": true,
@@ -83,7 +86,7 @@
     "out_height": {
       "type": "integer",
       "title": "Analysis height",
-      "description": "Analysis height when downscale is 0.",
+      "description": "Used when \"Analysis size\" is 0.",
       "default": 0,
       "minimum": 0,
       "x-advanced": true,
@@ -100,14 +103,14 @@
     "enable_background_update": {
       "type": "boolean",
       "title": "Learn the background",
-      "description": "Blend each frame into the background model.",
+      "description": "Slowly take in changes, such as moving shadows.",
       "default": true,
       "x-advanced": true
     },
     "background_learning_rate": {
       "type": "number",
       "title": "How fast it learns the background",
-      "description": "Weight of the new frame when updating the background model.",
+      "description": "Higher takes in changes sooner, but also things that stop moving.",
       "default": 0.03125,
       "minimum": 0,
       "maximum": 1,
@@ -116,7 +119,7 @@
     "enable_motion_map": {
       "type": "boolean",
       "title": "Draw a motion map",
-      "description": "Build a motion visualization map for each frame.",
+      "description": "For testing.",
       "default": false,
       "x-advanced": true
     },
@@ -131,14 +134,15 @@
     "plate_export": {
       "type": "boolean",
       "title": "Save background pictures",
-      "description": "Write the background model to disk as a JPEG plate and publish a background_plate event.",
+      "description": "Save a picture of the scene with nothing moving in it, for the motion synopsis.",
       "default": false,
-      "x-advanced": true
+      "x-advanced": true,
+      "$comment": "Write the background model to disk as a JPEG plate and publish a background_plate event."
     },
     "plate_refresh_secs": {
       "type": "integer",
       "title": "Time between background pictures",
-      "description": "Minimum seconds between plate writes.",
+      "description": "The least time between two of these pictures.",
       "default": 120,
       "minimum": 0,
       "x-advanced": true,
@@ -154,9 +158,10 @@
     "plate_on_illum_change": {
       "type": "boolean",
       "title": "Save one when the light changes",
-      "description": "Also write a plate when the mean brightness shifts noticeably.",
+      "description": "Also save one when it gets lighter or darker.",
       "default": true,
-      "x-advanced": true
+      "x-advanced": true,
+      "$comment": "Also write a plate when the mean brightness shifts noticeably."
     },
     "monitor_id": {
       "type": "integer",

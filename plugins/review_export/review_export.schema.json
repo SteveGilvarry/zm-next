@@ -58,15 +58,16 @@
     "sample_fps": {
       "type": "integer",
       "title": "Cutouts per second",
-      "description": "Maximum cutout samples per second; 0 or less samples every detection.",
+      "description": "How many cutouts of each object are saved a second. 0 saves one each time it is detected.",
       "default": 4,
       "x-advanced": true,
-      "x-unit": "fps"
+      "x-unit": "fps",
+      "$comment": "Maximum cutout samples per second; 0 or less samples every detection."
     },
     "cutout_max_edge": {
       "type": "integer",
       "title": "Largest cutout",
-      "description": "Longest edge in pixels of each saved cutout.",
+      "description": "Longest side of each cutout.",
       "default": 256,
       "minimum": 1,
       "x-advanced": true,
@@ -75,7 +76,7 @@
     "feather": {
       "type": "integer",
       "title": "Edge blur",
-      "description": "Number of blur passes applied to the cutout mask edge.",
+      "description": "How softly the edges of a cutout fade.",
       "default": 1,
       "minimum": 0,
       "x-advanced": true
@@ -83,30 +84,33 @@
     "ring_size": {
       "type": "integer",
       "title": "Recent pictures kept",
-      "description": "Number of recent frames kept for matching detections to pixels; clamped to 1 through 64.",
+      "description": "More helps when detection is slow, but needs more memory.",
       "default": 8,
       "minimum": 1,
       "maximum": 64,
-      "x-advanced": true
+      "x-advanced": true,
+      "$comment": "Number of recent frames kept for matching detections to pixels; clamped to 1 through 64."
     },
     "max_samples": {
       "type": "integer",
       "title": "Most cutouts per recording",
-      "description": "Cap on buffered cutout samples per recording; values below 1 become 1.",
+      "description": "Stops a long recording from using too much memory.",
       "default": 2000,
       "minimum": 1,
-      "x-advanced": true
+      "x-advanced": true,
+      "$comment": "Cap on buffered cutout samples per recording; values below 1 become 1."
     },
     "stream_filter": {
       "type": "array",
       "title": "Streams",
-      "description": "Stream ids to take detections from; empty or absent means all streams.",
+      "description": "Numbers of the camera streams to use. Leave empty for all.",
       "default": [],
       "items": {
         "type": "integer",
         "description": "A stream id."
       },
-      "x-advanced": true
+      "x-advanced": true,
+      "$comment": "Stream ids to take detections from; empty or absent means all streams."
     }
   },
   "x-not-config": [

@@ -27,7 +27,7 @@
     "model_path": {
       "type": "string",
       "title": "Model",
-      "description": "Path to the ONNX detection model.",
+      "description": "The model that finds the objects.",
       "x-choices": "models"
     },
     "input_size": {
@@ -35,7 +35,7 @@
       "title": "Model input size",
       "exclusiveMinimum": 0,
       "default": 640,
-      "description": "Square network input size in pixels.",
+      "description": "The picture is resized to this before the model sees it. It must match the model.",
       "x-advanced": true,
       "x-unit": "px"
     },
@@ -45,7 +45,7 @@
       "minimum": 0,
       "maximum": 1,
       "default": 0.25,
-      "description": "Minimum confidence for a detection to be reported."
+      "description": "How sure the model must be before an object counts. Raise it if you get false alarms, lower it if things are missed."
     },
     "frame_width": {
       "type": "integer",
@@ -69,23 +69,24 @@
       "type": "boolean",
       "title": "Remember what objects look like",
       "default": false,
-      "description": "Attach an appearance embedding to each detection.",
+      "description": "Note each object's look, so the tracker can recognise it again after losing sight of it.",
       "x-advanced": true
     },
     "reid_model_path": {
       "type": "string",
       "title": "Appearance model",
       "default": "",
-      "description": "Optional ReID ONNX model; without it the embedding is an HSV colour histogram.",
+      "description": "Model that describes how things look. Without one, only colours are compared.",
       "x-advanced": true,
-      "x-choices": "models"
+      "x-choices": "models",
+      "$comment": "Optional ReID ONNX model; without it the embedding is an HSV colour histogram."
     },
     "reid_input_w": {
       "type": "integer",
       "title": "Appearance model width",
       "exclusiveMinimum": 0,
       "default": 128,
-      "description": "ReID model input width in pixels.",
+      "description": "Must match the appearance model.",
       "x-advanced": true,
       "x-unit": "px"
     },
@@ -94,7 +95,7 @@
       "title": "Appearance model height",
       "exclusiveMinimum": 0,
       "default": 256,
-      "description": "ReID model input height in pixels.",
+      "description": "Must match the appearance model.",
       "x-advanced": true,
       "x-unit": "px"
     },
@@ -110,8 +111,9 @@
         "openvino"
       ],
       "default": "cpu",
-      "description": "ONNX Runtime execution provider; cuda needs a CUDA build, dml/directml a Windows ZM_WITH_DIRECTML build, openvino an ORT with the OpenVINO EP (Windows builds from fetch-onnxruntime.ps1 -OpenVINO). Unavailable providers fall back to CPU.",
-      "x-advanced": true
+      "description": "Where the model runs. cuda is for NVIDIA, coreml for Apple, dml for Windows and openvino for Intel. The processor is used if your choice isn't available.",
+      "x-advanced": true,
+      "$comment": "ONNX Runtime execution provider; cuda needs a CUDA build, dml/directml a Windows ZM_WITH_DIRECTML build, openvino an ORT with the OpenVINO EP (Windows builds from fetch-onnxruntime.ps1 -OpenVINO). Unavailable providers fall back to CPU."
     },
     "openvino_device": {
       "type": "string",
@@ -122,8 +124,9 @@
         "CPU"
       ],
       "default": "GPU",
-      "description": "Device for ep openvino: an Intel GPU (Arc/Xe), the NPU, or the CPU.",
-      "x-advanced": true
+      "description": "Which Intel device to use when \"Hardware\" is openvino.",
+      "x-advanced": true,
+      "$comment": "Device for ep openvino: an Intel GPU (Arc/Xe), the NPU, or the CPU."
     },
     "class_filter": {
       "type": "array",
@@ -133,7 +136,7 @@
         "minimum": 0
       },
       "default": [],
-      "description": "Class ids to report; empty reports all classes.",
+      "description": "Only report these. Leave empty for everything the model knows.",
       "x-choices": "classes"
     },
     "stream_filter": {
@@ -144,7 +147,7 @@
         "minimum": 0
       },
       "default": [],
-      "description": "Stream ids to process; empty processes every stream.",
+      "description": "Numbers of the camera streams to use. Leave empty for all.",
       "x-advanced": true
     },
     "class_names": {
@@ -154,22 +157,23 @@
         "type": "string"
       },
       "default": [],
-      "description": "Labels indexed by class id; empty uses the COCO-80 names.",
+      "description": "Names for the model's classes, in order. Leave empty for models trained on the usual 80 COCO objects.",
       "x-advanced": true
     },
     "roi_motion": {
       "type": "boolean",
       "title": "Only look when something moves",
       "default": false,
-      "description": "CUDA path: infer only on regions that moved, with a periodic full-frame sweep.",
-      "x-advanced": true
+      "description": "Check for objects only where something moves. NVIDIA only.",
+      "x-advanced": true,
+      "$comment": "CUDA path: infer only on regions that moved, with a periodic full-frame sweep."
     },
     "motion_downscale": {
       "type": "integer",
       "title": "Grid cell size",
       "exclusiveMinimum": 0,
       "default": 8,
-      "description": "CUDA motion gate cell size in pixels.",
+      "description": "The picture is compared in squares of this size. NVIDIA only.",
       "x-advanced": true,
       "x-unit": "px"
     },
@@ -178,7 +182,7 @@
       "title": "Brightness change that counts",
       "minimum": 0,
       "default": 25,
-      "description": "CUDA motion gate per-cell luma difference threshold.",
+      "description": "How much brighter or darker a square must get. Lower is more sensitive. NVIDIA only.",
       "x-advanced": true
     },
     "motion_min_changed": {
@@ -186,15 +190,16 @@
       "title": "Changed cells needed",
       "minimum": 0,
       "default": 0,
-      "description": "Changed cells needed per region; 0 means max(8, cells/400).",
-      "x-advanced": true
+      "description": "How many squares must change. Lower notices smaller things. 0 lets zm-next choose. NVIDIA only.",
+      "x-advanced": true,
+      "x-auto": 0
     },
     "max_regions": {
       "type": "integer",
       "title": "Most regions per picture",
       "minimum": 0,
       "default": 8,
-      "description": "Maximum motion regions inferred per frame.",
+      "description": "The most separate places checked for objects in one picture.",
       "x-advanced": true
     },
     "full_sweep_sec": {
@@ -202,7 +207,7 @@
       "title": "Time between full checks",
       "minimum": 0,
       "default": 2.0,
-      "description": "Seconds between full-frame sweeps when roi_motion is on.",
+      "description": "With \"Only look when something moves\" on, how often the whole picture is checked anyway.",
       "x-advanced": true,
       "x-unit": "s"
     },
@@ -210,15 +215,16 @@
       "type": "boolean",
       "title": "Share one model in this worker",
       "default": false,
-      "description": "With ep cuda, use the process-wide batched inference engine; disables roi_motion.",
-      "x-advanced": true
+      "description": "Use one copy of the model for all detection stages of this monitor. NVIDIA only. Turns off \"Only look when something moves\".",
+      "x-advanced": true,
+      "$comment": "With ep cuda, use the process-wide batched inference engine; disables roi_motion."
     },
     "shared_max_batch": {
       "type": "integer",
       "title": "Most pictures per run",
       "exclusiveMinimum": 0,
       "default": 8,
-      "description": "Maximum requests batched into one shared-engine run.",
+      "description": "With one shared model, the most pictures it takes at once.",
       "x-advanced": true
     },
     "shared_max_wait_us": {
@@ -226,7 +232,7 @@
       "title": "Wait for more pictures",
       "minimum": 0,
       "default": 2000,
-      "description": "Microseconds the shared engine waits for a batch to fill.",
+      "description": "With one shared model, how long it waits for more pictures before starting.",
       "x-advanced": true,
       "x-unit": "us"
     },

@@ -25,7 +25,7 @@
     "model_path": {
       "type": "string",
       "title": "Model",
-      "description": "Path to the detection model loaded by the hardware backend.",
+      "description": "The model that finds the objects.",
       "x-choices": "models"
     },
     "input_size": {
@@ -33,7 +33,7 @@
       "title": "Model input size",
       "exclusiveMinimum": 0,
       "default": 640,
-      "description": "Square network input size in pixels.",
+      "description": "The picture is resized to this before the model sees it. It must match the model.",
       "x-advanced": true,
       "x-unit": "px"
     },
@@ -43,71 +43,78 @@
       "minimum": 0,
       "maximum": 1,
       "default": 0.25,
-      "description": "Minimum confidence for a detection to be reported."
+      "description": "How sure the model must be before an object counts. Raise it if you get false alarms, lower it if things are missed."
     },
     "roi_motion": {
       "type": "boolean",
       "title": "Only look when something moves",
       "default": false,
-      "description": "Run the motion gate and infer only on frames or regions that moved."
+      "description": "Check for objects only when and where something moves. Saves a lot of work.",
+      "$comment": "Run the motion gate and infer only on frames or regions that moved."
     },
     "motion_events": {
       "type": "boolean",
       "title": "Motion alone raises the alarm",
       "default": false,
-      "description": "With roi_motion, publish a motion event (regions and zone names) for each frame the gate fires on, so motion alone raises the alarm and triggers recording like a ZoneMinder Modect monitor."
+      "description": "Any movement raises the alarm and starts a recording, like Modect in ZoneMinder. Only works with \"Only look when something moves\" on.",
+      "$comment": "With roi_motion, publish a motion event (regions and zone names) for each frame the gate fires on, so motion alone raises the alarm and triggers recording like a ZoneMinder Modect monitor."
     },
     "max_fps": {
       "type": "number",
       "title": "Pictures checked per second",
       "default": 0,
       "minimum": 0,
-      "description": "Most frames per second to check for motion and objects; 0 checks every frame. Every frame is still decoded, so this saves the motion gate and the inference. ZoneMinder's AnalysisFPSLimit.",
-      "x-unit": "fps"
+      "description": "The most pictures checked each second. Lower means less work. 0 checks every picture.",
+      "x-unit": "fps",
+      "$comment": "Most frames per second to check for motion and objects; 0 checks every frame. Every frame is still decoded, so this saves the motion gate and the inference. ZoneMinder's AnalysisFPSLimit."
     },
     "still_after": {
       "type": "number",
       "title": "Ignore parked objects after",
       "default": 30,
       "minimum": 0,
-      "description": "Seconds an object, such as a parked car, must be seen in one place before its detections are marked still. A detection event in which everything is still raises no alarm and starts no recording. 0 marks nothing.",
-      "x-unit": "s"
+      "description": "Something seen in one place for this long, such as a parked car, no longer raises an alarm or starts a recording. 0 never ignores anything.",
+      "x-unit": "s",
+      "$comment": "Seconds an object, such as a parked car, must be seen in one place before its detections are marked still. A detection event in which everything is still raises no alarm and starts no recording. 0 marks nothing."
     },
     "motion": {
       "type": "object",
       "title": "Motion sensitivity",
       "additionalProperties": false,
-      "description": "Motion gate tunables; 0 or absent keeps the backend default.",
+      "description": "How much has to change before it counts as movement.",
       "properties": {
         "downsample": {
           "type": "integer",
           "title": "Grid cell size",
           "minimum": 0,
           "default": 0,
-          "description": "Motion grid cell size in pixels.",
+          "description": "The picture is compared in squares of this size. 0 lets zm-next choose.",
           "x-advanced": true,
-          "x-unit": "px"
+          "x-unit": "px",
+          "x-auto": 0
         },
         "pixel_threshold": {
           "type": "integer",
           "title": "Brightness change that counts",
           "minimum": 0,
           "default": 0,
-          "description": "Per-cell luma difference that counts as changed."
+          "description": "How much brighter or darker a square must get, from 1 to 255. Lower is more sensitive. 0 lets zm-next choose.",
+          "x-auto": 0
         },
         "min_cells": {
           "type": "integer",
           "title": "Changed cells needed",
           "minimum": 0,
           "default": 0,
-          "description": "Changed cells needed to count as motion."
+          "description": "How many squares must change. Lower notices smaller things. 0 lets zm-next choose.",
+          "x-auto": 0
         },
         "luma_jump": {
           "type": "integer",
           "title": "Ignore lighting changes above",
           "minimum": 0,
           "default": 0,
-          "description": "Suppress whole-scene brightness jumps above this value.",
+          "description": "Ignore a picture when its overall brightness jumps by more than this, as when lights come on. 0 turns this off.",
           "x-advanced": true
         },
         "max_regions": {
@@ -115,40 +122,45 @@
           "title": "Most regions per picture",
           "minimum": 0,
           "default": 0,
-          "description": "Maximum motion regions inferred per frame.",
-          "x-advanced": true
+          "description": "The most separate places checked for objects in one picture. 0 lets zm-next choose.",
+          "x-advanced": true,
+          "x-auto": 0
         },
         "multi_region": {
           "type": "boolean",
           "title": "Look at each mover separately",
           "default": false,
-          "description": "CUDA: report one region per mover instead of one box around everything that changed, so zones and inference see each mover separately. min_cells then applies to each mover on its own and defaults to max(2, cells/8000).",
-          "x-advanced": true
+          "description": "Check each moving thing separately instead of one area around them all. Finds more in a busy picture, for more work.",
+          "x-advanced": true,
+          "$comment": "CUDA: report one region per mover instead of one box around everything that changed, so zones and inference see each mover separately. min_cells then applies to each mover on its own and defaults to max(2, cells/8000)."
         },
         "persist_frames": {
           "type": "integer",
           "title": "Pictures in a row before it counts",
           "minimum": 1,
           "default": 1,
-          "description": "Consecutive frames the gate must fire on before it counts. 3 drops the single-frame pulses at H.264 keyframes and is the default when self_tune is on.",
+          "description": "Movement must last this many pictures in a row. Raise it if single flickers count as movement.",
           "x-advanced": true,
-          "x-unit": "frames"
+          "x-unit": "frames",
+          "$comment": "Consecutive frames the gate must fire on before it counts. 3 drops the single-frame pulses at H.264 keyframes and is the default when self_tune is on."
         },
         "self_tune": {
           "type": "boolean",
           "title": "Tune itself",
           "default": false,
-          "description": "Let the detector adjust the gate: min_cells goes up while the gate fires and inference finds nothing that moved, and comes down when a periodic full-frame inference finds something the gate missed.",
-          "x-advanced": true
+          "description": "Let zm-next adjust \"Changed cells needed\" by checking whether movement was a real object.",
+          "x-advanced": true,
+          "$comment": "Let the detector adjust the gate: min_cells goes up while the gate fires and inference finds nothing that moved, and comes down when a periodic full-frame inference finds something the gate missed."
         },
         "probe_interval": {
           "type": "number",
           "title": "Time between full checks",
           "minimum": 0.5,
           "default": 5,
-          "description": "With self_tune, seconds between full-frame inferences while the gate is quiet.",
+          "description": "With \"Tune itself\" on, how often the whole picture is checked while nothing moves.",
           "x-advanced": true,
-          "x-unit": "s"
+          "x-unit": "s",
+          "$comment": "With self_tune, seconds between full-frame inferences while the gate is quiet."
         }
       }
     },
@@ -225,8 +237,9 @@
         "type": "string"
       },
       "default": [],
-      "description": "Labels indexed by class id; empty uses the COCO-80 names. Set it for any model that is not trained on COCO.",
-      "x-advanced": true
+      "description": "Names for the model's classes, in order. Leave empty for models trained on the usual 80 COCO objects.",
+      "x-advanced": true,
+      "$comment": "Labels indexed by class id; empty uses the COCO-80 names. Set it for any model that is not trained on COCO."
     },
     "class_filter": {
       "type": "array",
@@ -236,7 +249,7 @@
         "minimum": 0
       },
       "default": [],
-      "description": "Class ids to report; empty reports all classes.",
+      "description": "Only report these. Leave empty for everything the model knows.",
       "x-choices": "classes"
     },
     "stream_filter": {
@@ -248,8 +261,9 @@
         "minimum": 0
       },
       "default": [],
-      "description": "The one stream id to decode and detect on; empty uses the camera's lowest-resolution stream. Add a node per stream to analyse several.",
-      "x-advanced": true
+      "description": "Number of the camera stream to look at. Leave empty for the smallest one, which is the least work.",
+      "x-advanced": true,
+      "$comment": "The one stream id to decode and detect on; empty uses the camera's lowest-resolution stream. Add a node per stream to analyse several."
     },
     "hw": {
       "type": "string",
@@ -264,8 +278,9 @@
         "openvino"
       ],
       "default": "auto",
-      "description": "Backend. cpu decodes in software and needs infer_endpoint; it suits small streams and holds no GPU memory. auto picks cpu when infer_endpoint is set and the stream is 1280x720 or smaller; otherwise metal on Apple and the first of cuda, vaapi, vulkan, openvino elsewhere.",
-      "x-advanced": true
+      "description": "Where the work is done. auto suits almost everyone.",
+      "x-advanced": true,
+      "$comment": "Backend. cpu decodes in software and needs infer_endpoint; it suits small streams and holds no GPU memory. auto picks cpu when infer_endpoint is set and the stream is 1280x720 or smaller; otherwise metal on Apple and the first of cuda, vaapi, vulkan, openvino elsewhere."
     },
     "decode_path": {
       "type": "string",
@@ -276,7 +291,7 @@
     "codec": {
       "type": "string",
       "title": "Video codec",
-      "description": "Codec override passed to the inner decoder.",
+      "description": "Only needed if the camera announces the wrong one.",
       "x-advanced": true
     },
     "infer_endpoint": {
