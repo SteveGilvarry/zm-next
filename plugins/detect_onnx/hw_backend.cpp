@@ -12,6 +12,7 @@
 //   ZM_WITH_VAAPI              -> make_vaapi_backend()
 //   __APPLE__ && ZM_WITH_METAL -> make_metal_backend()
 //   ZM_WITH_OPENVINO           -> make_openvino_backend()
+//   ZM_WITH_CPU_BACKEND        -> make_cpu_backend()       (software decode + zm-infer)
 
 #include "hw_backend.hpp"
 
@@ -35,6 +36,9 @@ std::unique_ptr<HwBackend> make_openvino_backend();
 #ifdef ZM_WITH_VULKAN
 std::unique_ptr<HwBackend> make_vulkan_backend();
 #endif
+#ifdef ZM_WITH_CPU_BACKEND
+std::unique_ptr<HwBackend> make_cpu_backend();
+#endif
 
 std::unique_ptr<HwBackend> make_backend(const std::string& kind) {
 #ifdef ZMP_WITH_CUDA
@@ -51,6 +55,9 @@ std::unique_ptr<HwBackend> make_backend(const std::string& kind) {
 #endif
 #ifdef ZM_WITH_VULKAN
     if (kind == "vulkan") return make_vulkan_backend();
+#endif
+#ifdef ZM_WITH_CPU_BACKEND
+    if (kind == "cpu") return make_cpu_backend();
 #endif
     (void)kind;
     return nullptr;   // unavailable backend -> caller falls back (e.g. to the CPU path)

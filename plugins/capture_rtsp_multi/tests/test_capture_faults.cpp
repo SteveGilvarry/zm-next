@@ -36,6 +36,7 @@ public:
             self->events_.push_back(e.value("type", std::string()));
             if (self->events_.back() == "capture_failed") self->longest_wait_before_loss_ = self->longest_wait_;
             if (e.value("event", std::string()) == "StreamConnected") self->next_is_first_ = true;
+            if (e.value("event", std::string()) == "StreamMetadata") self->streams_ = e.value("streams", 0);
         };
         host_.on_frame = [](void* c, const void* buf, size_t size) {
             auto* self = static_cast<Capture*>(c);
@@ -66,6 +67,8 @@ public:
     // Between two frames, in seconds, up to when the camera was reported lost. The
     // reconnect is immediate, so its frames may be here before a test looks.
     double longest_wait_before_loss() { std::lock_guard<std::mutex> lk(mtx_); return longest_wait_before_loss_; }
+    // How many streams the camera is said to send.
+    int streams() { std::lock_guard<std::mutex> lk(mtx_); return streams_; }
     std::string log() { std::lock_guard<std::mutex> lk(mtx_); return log_; }
     bool saw(const std::string& type) {
         std::lock_guard<std::mutex> lk(mtx_);
@@ -81,6 +84,7 @@ private:
     std::vector<std::string> events_;
     std::vector<int64_t> pts_;
     bool next_is_first_ = false;
+    int streams_ = 0;
     std::vector<std::vector<uint8_t>> first_frames_;
     Clock::time_point last_frame_;
     double longest_wait_ = 0;
@@ -122,6 +126,16 @@ TEST(CaptureFaults, EveryConnectionStartsWithTheCamerasFirstFrame) {
     Capture cap({{"url", cam.url()}});
     ASSERT_TRUE(wait_for(12, [&] { return cap.first_frames().size() == 2; }));
     for (const auto& first : cap.first_frames()) EXPECT_TRUE(first == cam.first_frame());
+}
+
+// Which stream to decode and record depends on it, so a stream that can't connect
+// counts too.
+TEST(CaptureFaults, MetadataSaysHowManyStreamsTheCameraSends) {
+    FakeCamera cam({{}}), silent({{/*answer=*/false}});
+    Capture cap({{"streams", {{{"stream_id", 0}, {"url", cam.url()}},
+                              {{"stream_id", 1}, {"url", silent.url()}, {"read_timeout_ms", 200}}}}});
+    ASSERT_TRUE(wait_for(8, [&] { return !cap.pts().empty(); }));
+    EXPECT_EQ(cap.streams(), 2);
 }
 
 TEST(CaptureFaults, TimeRunsOnAcrossAReconnect) {

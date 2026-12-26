@@ -29,7 +29,7 @@ set_target_properties(store PROPERTIES
     CXX_STANDARD 17
     CXX_STANDARD_REQUIRED ON
 )
-target_include_directories(store PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_include_directories(store PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/../common)
 target_compile_options(store PRIVATE "-fvisibility=hidden")
 target_link_libraries(store PRIVATE ${ZM_FFMPEG_LIBS} zmcore nlohmann_json::nlohmann_json)
 

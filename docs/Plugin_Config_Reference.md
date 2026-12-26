@@ -50,10 +50,14 @@ optional with the defaults shown. Common keys:
   encoder's video and none of the capture's (no audio yet in that case).
 - `allow_unmasked_live` (node-level, input node only): see **privacy_mask**.
 - `stream_filter`: array of stream ids; empty/absent = all streams. `decode_ffmpeg`,
-  `decode_detect` and `store` take one stream each (at most one id; empty = the
-  first stream seen), since a decoder or a recording holds one picture size.
+  `decode_detect` and `store` take one stream each (at most one id), since a
+  decoder or a recording holds one picture size. Without it the decoders take the
+  camera's smallest stream and `store` its largest. They wait up to 5 s for every
+  stream of the camera to connect before choosing, and move if a better one comes
+  later. `store` records what arrives during the wait; detection starts after it.
 - **Several streams from one camera.** The usual layout records the main stream
-  and analyses the sub stream, so only the small one is decoded:
+  and analyses the sub stream, so only the small one is decoded. This is what
+  happens without the `stream_filter`s too; set them to choose otherwise:
 
   ```
   capture_rtsp_multi   streams: 0 = main, 1 = sub
@@ -105,29 +109,31 @@ optional with the defaults shown. Common keys:
 ## Decode / Encode (codec + hardware configurable)
 - **decode_ffmpeg** — input codec is **auto-detected** from the capture plugin's
   StreamMetadata of the stream it decodes (so H264/HEVC/etc. cameras just work).
-  It decodes one stream: `stream_filter` names it (`[1]`), else the first stream
-  seen; others are skipped with a warning. `codec` is an OPTIONAL
+  It decodes one stream: `stream_filter` names it (`[1]`), else the camera's
+  smallest; others are skipped. `codec` is an OPTIONAL
   override ("h264" | "hevc"/"h265" | "mjpeg" | "av1" | "vp8"/"vp9", or any FFmpeg
   decoder name; only set it to force a codec). `output_format`
   ("yuv420p" | "rgb24" | "gray"), `scale` ("orig" | "720p" | "WxH"), `threads`
   (0), `hwaccel` ("none" | "auto" | "cuda" | "videotoolbox" | "vaapi" | "qsv" |
   "d3d11va"/"dxva2"): decode on the GPU, then download to CPU so every downstream
   plugin gets normal pixels; falls back to software if the device is unavailable.
-  `gpu_output` (false) emits CUDA / VideoToolbox frames as GPU descriptors
-  instead. Those are only valid inside the decoder's own `on_frame` call, so don't
+  `gpu_output` (false) emits CUDA / VideoToolbox frames, and software frames with
+  `hwaccel` "none", as descriptors instead. Those are only valid inside the decoder's own `on_frame` call, so don't
   set it in a pipeline (a queued child reads a freed frame); `decode_detect` sets
   it for its internal decoder. For zero-copy detection use `decode_detect`.
 - **decode_detect** — fused hardware decode + on-GPU motion gate + detect in one
   synchronous stage (see `docs/GPU_Pipeline.md`). `model_path`, `input_size` (640),
-  `conf_threshold` (0.25), `hw` ("auto" | "cuda" | "metal" | "vaapi" | "vulkan" |
-  "openvino"; auto picks the platform's backend and sets the inner decoder's
+  `conf_threshold` (0.25), `hw` ("auto" | "cpu" | "cuda" | "metal" | "vaapi" |
+  "vulkan" | "openvino"; `cpu` decodes in software and needs `infer_endpoint`;
+  auto picks `cpu` when `infer_endpoint` is set and the stream is 1280x720 or
+  smaller, otherwise the platform's GPU backend, and sets the inner decoder's
   hwaccel to match), `roi_motion` (false; true = run the gate and infer only on
   frames/regions that moved), `motion_events` (false; with `roi_motion`, publish
   a `motion` event with `regions` and `zones` for each frame the gate fires on,
   so motion alone raises the alarm and triggers recording, as Modect does), `motion` (gate tunables, every key optional, omit to
   keep the backend default): `downsample` (cell size px, 8), `pixel_threshold`
   (per-cell luma diff, 25; Vulkan 18), `min_cells` (max(8, cells/400)),
-  `luma_jump` (suppress whole-scene exposure jumps above this, off; Metal),
+  `luma_jump` (suppress whole-scene exposure jumps above this, off; Metal and CPU),
   `multi_region` (false; CUDA: one region per mover instead of one box around
   everything that changed; `min_cells` then applies to each mover and defaults to max(2, cells/8000)), `max_regions` (cap on those regions, 8), `persist_frames` (1; consecutive
   frames the gate must fire on before it counts; 3 drops the single-frame pulses
@@ -379,7 +385,7 @@ optional with the defaults shown. Common keys:
   removed on 2026-09-13.
 - **store** — unified recorder. `mode` (`continuous` | `event` | `both`, default
   `continuous`), `root`, `monitor_id`, `stream_filter` (the one stream recorded;
-  empty = the first seen; triggers from any stream count), `allow_unmasked`
+  empty = the largest; triggers from any stream count), `allow_unmasked`
   (false; see **privacy_mask**). Continuous: `max_secs` (300,
   segment rotation). Event/both: `pre_roll_sec` (5), `post_roll_sec` (10),
   `trigger_types` (["motion","detection","audio_event","tracked_detection"]; a forced alarm from the worker's `trigger` command always records),

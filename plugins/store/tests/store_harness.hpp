@@ -87,8 +87,9 @@ inline Clip encode_clip(int width, int height, int frames, int b_frames = 0) {
     return clip;
 }
 
-inline json metadata(uint32_t stream, const Clip& clip) {
-    return {{"event", "StreamMetadata"}, {"media", "video"},   {"stream_id", stream},
+// `streams`: how many the camera sends.
+inline json metadata(uint32_t stream, const Clip& clip, int streams = 1) {
+    return {{"event", "StreamMetadata"}, {"media", "video"},   {"stream_id", stream}, {"streams", streams},
             {"codec_id", (int)AV_CODEC_ID_MPEG4}, {"width", clip.width}, {"height", clip.height},
             {"pix_fmt", (int)AV_PIX_FMT_YUV420P}, {"extradata", clip.extradata_b64}};
 }

@@ -704,6 +704,7 @@ void StreamManager::publish_stream_metadata(uint32_t stream_id, const AVCodecPar
     const std::string metadata_json =
         std::string("{\"event\":\"StreamMetadata\",\"media\":\"") + (media ? media : "video") + "\","
         + "\"stream_id\":" + std::to_string(stream_id) + ","
+        + "\"streams\":" + std::to_string(stream_configs_.size()) + ","
         + "\"codec_id\":" + std::to_string(static_cast<int>(codecpar->codec_id)) + ","
         + "\"width\":" + std::to_string(codecpar->width) + ","
         + "\"height\":" + std::to_string(codecpar->height) + ","

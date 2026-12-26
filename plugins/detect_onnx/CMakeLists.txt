@@ -211,6 +211,24 @@ target_link_libraries(test_detect_run PRIVATE GTest::gtest_main)
 set_target_properties(test_detect_run PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 add_test(NAME DetectRunTest COMMAND $<TARGET_FILE:test_detect_run>)
 
+# The CPU gate and tensor conversion, and the CPU backend with a zm-infer stand-in.
+add_executable(test_cpu_picture tests/test_cpu_picture.cpp)
+target_include_directories(test_cpu_picture PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(test_cpu_picture PRIVATE GTest::gtest_main)
+set_target_properties(test_cpu_picture PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+add_test(NAME DetectCpuPictureTest COMMAND $<TARGET_FILE:test_cpu_picture>)
+if(NOT WIN32)
+    # Only the CPU backend, whatever else this build has.
+    add_executable(test_hw_backend_cpu tests/test_hw_backend_cpu.cpp hw_backend.cpp hw_backend_cpu.cpp)
+    target_compile_definitions(test_hw_backend_cpu PRIVATE ZM_WITH_CPU_BACKEND)
+    target_compile_options(test_hw_backend_cpu PRIVATE -UZMP_WITH_CUDA)
+    target_include_directories(test_hw_backend_cpu PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${ZM_FFMPEG_INCLUDES})
+    target_link_directories(test_hw_backend_cpu PRIVATE ${ZM_FFMPEG_LIBDIRS})
+    target_link_libraries(test_hw_backend_cpu PRIVATE zm_infer_remote GTest::gtest_main ${ZM_FFMPEG_LIBS})
+    set_target_properties(test_hw_backend_cpu PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+    add_test(NAME DetectCpuBackendTest COMMAND $<TARGET_FILE:test_hw_backend_cpu>)
+endif()
+
 # CUDA preprocessing vs ONNX Runtime ordering (needs an NVIDIA GPU; skips without one).
 if(ZM_WITH_CUDA)
     add_executable(test_cuda_sync tests/test_cuda_sync.cpp detect_cuda.cpp detect_cuda.cu detect_engine.cpp)

@@ -4,6 +4,7 @@
 // on a CUDA box. See docs/GPU_Pipeline.md.
 
 #include "detect_cuda.hpp"
+#include "grid_motion.hpp"
 
 #ifdef ZMP_WITH_CUDA
 
@@ -307,68 +308,14 @@ std::vector<MotionRoi> cuda_motion_regions_cpudiff(uint64_t y_ptr, int y_pitch, 
 
     if (prev_grid.size() != n) { prev_grid.swap(cur); return regions; }
 
-    // Binary changed-cell mask (0=unchanged, 1=changed, 2=visited).
+    // Changed-cell mask.
     std::vector<uint8_t> mask(n);
     for (size_t k = 0; k < n; ++k)
         mask[k] = (std::abs(static_cast<int>(cur[k]) - static_cast<int>(prev_grid[k])) > pix_thr) ? 1 : 0;
     prev_grid.swap(cur);
 
-    // Connected components (4-connectivity flood fill) -> per-component bbox.
-    std::vector<int> stack;
-    const int nb[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
-    for (int j = 0; j < sh; ++j) {
-        for (int i = 0; i < sw; ++i) {
-            if (mask[j * sw + i] != 1) continue;
-            int minx = i, miny = j, maxx = i, maxy = j, cnt = 0;
-            stack.clear(); stack.push_back(j * sw + i); mask[j * sw + i] = 2;
-            while (!stack.empty()) {
-                const int c = stack.back(); stack.pop_back(); ++cnt;
-                const int ci = c % sw, cj = c / sw;
-                minx = std::min(minx, ci); maxx = std::max(maxx, ci);
-                miny = std::min(miny, cj); maxy = std::max(maxy, cj);
-                for (auto& d : nb) {
-                    const int ni = ci + d[0], nj = cj + d[1];
-                    if (ni < 0 || nj < 0 || ni >= sw || nj >= sh) continue;
-                    if (mask[nj * sw + ni] == 1) { mask[nj * sw + ni] = 2; stack.push_back(nj * sw + ni); }
-                }
-            }
-            if (cnt < min_cells) continue;
-            int x0 = minx * ds, y0 = miny * ds, x1 = (maxx + 1) * ds, y1 = (maxy + 1) * ds;
-            const int mx = (x1 - x0) / 5, my = (y1 - y0) / 5;  // 20% margin
-            x0 = std::max(0, x0 - mx); y0 = std::max(0, y0 - my);
-            x1 = std::min(width, x1 + mx); y1 = std::min(height, y1 + my);
-            MotionRoi r; r.active = true; r.changed = cnt;
-            r.x = x0; r.y = y0; r.w = x1 - x0; r.h = y1 - y0;
-            regions.push_back(r);
-        }
-    }
-
-    // Merge overlapping boxes so a single object split across components is one ROI.
-    auto overlaps = [](const MotionRoi& a, const MotionRoi& b) {
-        return !(a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y);
-    };
-    for (bool merged = true; merged;) {
-        merged = false;
-        for (size_t i = 0; i < regions.size() && !merged; ++i)
-            for (size_t k = i + 1; k < regions.size(); ++k)
-                if (overlaps(regions[i], regions[k])) {
-                    const int x0 = std::min(regions[i].x, regions[k].x);
-                    const int y0 = std::min(regions[i].y, regions[k].y);
-                    const int x1 = std::max(regions[i].x + regions[i].w, regions[k].x + regions[k].w);
-                    const int y1 = std::max(regions[i].y + regions[i].h, regions[k].y + regions[k].h);
-                    regions[i].x = x0; regions[i].y = y0; regions[i].w = x1 - x0; regions[i].h = y1 - y0;
-                    regions[i].changed += regions[k].changed;
-                    regions.erase(regions.begin() + k); merged = true; break;
-                }
-    }
-
-    // Cap to the largest max_regions by area.
-    if (static_cast<int>(regions.size()) > max_regions) {
-        std::sort(regions.begin(), regions.end(), [](const MotionRoi& a, const MotionRoi& b) {
-            return static_cast<long>(a.w) * a.h > static_cast<long>(b.w) * b.h;
-        });
-        regions.resize(max_regions);
-    }
+    for (const auto& r : zm::hw::mover_regions(mask, sw, sh, ds, width, height, min_cells, max_regions))
+        regions.push_back({true, r.box.x, r.box.y, r.box.w, r.box.h, r.changed});
     return regions;
 }
 

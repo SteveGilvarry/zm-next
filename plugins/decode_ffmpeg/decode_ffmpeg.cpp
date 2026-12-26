@@ -1,4 +1,5 @@
 // decode_ffmpeg.cpp - ZM_PLUG_PROCESS plugin for FFmpeg decoding
+#include "stream_choice.hpp"
 #include <zm_plugin.h>
 #include <nlohmann/json.hpp>
 #include <cstring>
@@ -20,6 +21,7 @@ extern "C" {
 #include <libavutil/hwcontext.h>
 #include <libavutil/pixdesc.h>
 #include <libavutil/base64.h>
+#include <libavutil/time.h>
 }
 
 #ifdef ZMP_WITH_CUDA
@@ -85,7 +87,7 @@ struct StreamDecoder {
     AVPixelFormat sws_src_fmt = AV_PIX_FMT_NONE;
     int sws_dst_w = 0, sws_dst_h = 0;
     int announced_w = 0, announced_h = 0; // last DecodedFormat published
-    AVFrame* sw_frame = nullptr;         // for downloading non-CUDA hw frames
+    AVFrame* sw_frame = nullptr;         // for downloading or converting a frame
     int decode_errors = 0;
     int frames_decoded = 0;
     ~StreamDecoder() {
@@ -97,8 +99,7 @@ struct StreamDecoder {
 
 struct DecoderCtx {
     int threads = 0;
-    // The stream this node decodes: stream_filter[0], or -1 until the first
-    // compressed video frame claims it (empty stream_filter).
+    // The stream this node decodes, -1 until DecodeMeta::choice has settled.
     int64_t stream = -1;
     bool other_warned = false;           // logged once that other streams are skipped
     std::string scale = "orig";
@@ -114,8 +115,8 @@ struct DecoderCtx {
     enum AVHWDeviceType hw_type = AV_HWDEVICE_TYPE_NONE;
     enum AVPixelFormat hw_pix_fmt = AV_PIX_FMT_NONE;  // surface fmt for hw_type
     bool use_cuda = false;               // CUDA zero-copy surface path active
-    // Emit CUDA / VideoToolbox frames as zm_gpu_frame_t descriptors instead of
-    // downloading them. The descriptor holds a raw AVFrame* that is unref'd as
+    // Emit CUDA / VideoToolbox frames, and software ones with hwaccel "none", as
+    // zm_gpu_frame_t descriptors instead of downloading or copying them. The descriptor holds a raw AVFrame* that is unref'd as
     // soon as on_frame returns, so this is only safe when the consumer uses the
     // frame inside that call (decode_detect's internal decoder). In a normal
     // pipeline the host copies the descriptor into a child's queue and the child
@@ -161,6 +162,7 @@ struct DecodeMeta {
     std::map<uint32_t, StreamCodecInfo> by_stream;  // StreamMetadata with a stream_id; guarded by mtx
     StreamCodecInfo latest;                         // most recent, for metadata without one; guarded by mtx
     bool have_latest = false;
+    zm::StreamChoice choice{zm::StreamChoice::Prefer::Smallest};   // guarded by mtx
 
     // The codec info for `stream_id`: its own StreamMetadata. A capture whose
     // metadata carries no stream_id gets the latest seen. One that does never
@@ -200,8 +202,12 @@ static void decode_meta_cb(void* user, const char* json_event) {
             info.extradata.resize(n > 0 ? n : 0);
         }
         std::lock_guard<std::mutex> lk(meta->mtx);
-        if (j.contains("stream_id") && j["stream_id"].is_number_unsigned())
-            meta->by_stream[j["stream_id"].get<uint32_t>()] = info;
+        if (j.contains("stream_id") && j["stream_id"].is_number_unsigned()) {
+            const auto id = j["stream_id"].get<uint32_t>();
+            meta->by_stream[id] = info;
+            meta->choice.announced(id, j.value("width", 0), j.value("height", 0), j.value("streams", 0),
+                                   av_gettime_relative());
+        }
         meta->latest = std::move(info);
         meta->have_latest = true;
     } catch (...) {
@@ -344,6 +350,7 @@ static int process_start(zm_plugin_t* plugin, zm_host_api_t* host, void* host_ct
     // Subscribe (via the host) to learn the input codec from StreamMetadata. The
     // decoder is created lazily on the first frame (by then metadata has arrived).
     ctx->meta = new DecodeMeta();
+    if (ctx->stream >= 0) ctx->meta->choice.set(static_cast<uint32_t>(ctx->stream));
     if (host && host->subscribe_evt)
         ctx->meta_sub = host->subscribe_evt(host_ctx, &decode_meta_cb, ctx->meta);
 
@@ -398,6 +405,25 @@ static bool wait_for_cuda_surface(AVBufferRef* device_ref) {
 }
 #endif
 
+// The picture as 8-bit 4:2:0: itself when it is, else converted into dec->sw_frame
+// (a new buffer each time, as the consumer may keep a reference). Null on failure.
+static const AVFrame* as_yuv420(StreamDecoder* dec, const AVFrame* f) {
+    if (f->format == AV_PIX_FMT_YUV420P || f->format == AV_PIX_FMT_YUVJ420P) return f;
+    const auto fmt = static_cast<AVPixelFormat>(f->format);
+    dec->sws_ctx = sws_getCachedContext(dec->sws_ctx, f->width, f->height, fmt, f->width, f->height,
+                                        AV_PIX_FMT_YUV420P, SWS_BILINEAR, nullptr, nullptr, nullptr);
+    if (!dec->sw_frame) dec->sw_frame = av_frame_alloc();
+    if (!dec->sws_ctx || !dec->sw_frame) return nullptr;
+    av_frame_unref(dec->sw_frame);
+    dec->sw_frame->format = AV_PIX_FMT_YUV420P;
+    dec->sw_frame->width = f->width;
+    dec->sw_frame->height = f->height;
+    if (av_frame_get_buffer(dec->sw_frame, 0) < 0) return nullptr;
+    if (sws_scale(dec->sws_ctx, f->data, f->linesize, 0, f->height, dec->sw_frame->data, dec->sw_frame->linesize) < 0)
+        return nullptr;
+    return dec->sw_frame;
+}
+
 // Standardized single-buffer on_frame: buf = [zm_frame_hdr_t][payload]
 static void process_on_frame(zm_plugin_t* plugin, const void* buf, size_t size) {
     if (!plugin || !plugin->instance || !buf || size < sizeof(zm_frame_hdr_t)) return;
@@ -414,16 +440,23 @@ static void process_on_frame(zm_plugin_t* plugin, const void* buf, size_t size) 
     // Decode one stream. A capture may fan out several (e.g. a 4K record-only
     // stream + a 720p detect stream); drop the rest here so we never decode the
     // expensive one. Recording reads compressed frames directly. Without
-    // stream_filter the first stream seen is the one.
-    if (ctx->stream < 0) {
-        ctx->stream = hdr->stream_id;
-        log(ctx->host, ctx->host_ctx, 4, "decode_ffmpeg: decoding stream " +
-            std::to_string(ctx->stream) + " (first seen)");
+    // stream_filter the smallest is the one.
+    int64_t want;
+    {
+        std::lock_guard<std::mutex> lk(ctx->meta->mtx);
+        want = ctx->meta->choice.for_frame(hdr->stream_id, av_gettime_relative());
+    }
+    if (want < 0) return;   // another stream may be smaller; it is still connecting
+    if (want != ctx->stream) {
+        ctx->stream = want;
+        ctx->dec.reset();
+        ctx->other_warned = false;
+        log(ctx->host, ctx->host_ctx, 4, "decode_ffmpeg: decoding stream " + std::to_string(want));
     }
     if (static_cast<int64_t>(hdr->stream_id) != ctx->stream) {
         if (!ctx->other_warned) {
             ctx->other_warned = true;
-            log(ctx->host, ctx->host_ctx, 2, "decode_ffmpeg: skipping stream " +
+            log(ctx->host, ctx->host_ctx, 4, "decode_ffmpeg: skipping stream " +
                 std::to_string(hdr->stream_id) + "; this node decodes stream " +
                 std::to_string(ctx->stream) + ". Set stream_filter to choose, and add a decode node per stream.");
         }
@@ -568,6 +601,38 @@ static void process_on_frame(zm_plugin_t* plugin, const void* buf, size_t size) 
             av_frame_unref(avf);
             av_frame_move_ref(avf, dec->sw_frame);  // avf now holds the CPU frame
             avf->best_effort_timestamp = pts;
+        }
+
+        // Software picture, no copy (gpu_output with hwaccel none): a descriptor for
+        // the decoder's own frame, valid during this call like the GPU ones. Always
+        // 8-bit 4:2:0; a camera's other formats are converted first.
+        if (ctx->gpu_output && ctx->hwaccel == "none") {
+            const AVFrame* pic = as_yuv420(dec, avf);
+            if (pic) {
+                std::vector<uint8_t> out_buf(sizeof(zm_frame_hdr_t) + sizeof(zm_gpu_frame_t));
+                zm_gpu_frame_t g{};
+                g.hw_type = ZM_HW_CPU;
+                g.pix_fmt = static_cast<uint32_t>(pic->format);
+                g.width = pic->width;
+                g.height = pic->height;
+                for (int i = 0; i < 3; ++i) {
+                    g.plane_ptr[i] = reinterpret_cast<uint64_t>(pic->data[i]);
+                    g.linesize[i] = static_cast<uint32_t>(pic->linesize[i]);
+                }
+                g.av_frame = reinterpret_cast<uint64_t>(pic);
+                zm_frame_hdr_t out_hdr = *hdr;
+                out_hdr.hw_type = ZM_HW_CPU;
+                out_hdr.bytes = sizeof(zm_gpu_frame_t);
+                out_hdr.pts_usec = avf->best_effort_timestamp;
+                memcpy(out_buf.data(), &out_hdr, sizeof(zm_frame_hdr_t));
+                memcpy(out_buf.data() + sizeof(zm_frame_hdr_t), &g, sizeof(zm_gpu_frame_t));
+                if (ctx->host && ctx->host->on_frame)
+                    ctx->host->on_frame(ctx->host_ctx, out_buf.data(), out_buf.size());
+            } else if (dec->decode_errors++ % 100 == 0) {
+                log(ctx->host, ctx->host_ctx, 3, "decode_ffmpeg: converting the picture to yuv420p failed; frame dropped");
+            }
+            av_frame_unref(avf);
+            continue;
         }
 
         int w = avf->width, h = avf->height;
