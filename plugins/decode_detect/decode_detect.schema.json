@@ -34,6 +34,12 @@
       "default": false,
       "description": "With roi_motion, publish a motion event (regions and zone names) for each frame the gate fires on, so motion alone raises the alarm and triggers recording like a ZoneMinder Modect monitor."
     },
+    "max_fps": {
+      "type": "number",
+      "default": 0,
+      "minimum": 0,
+      "description": "Most frames per second to check for motion and objects; 0 checks every frame. Every frame is still decoded, so this saves the motion gate and the inference. ZoneMinder's AnalysisFPSLimit."
+    },
     "still_after": {
       "type": "number",
       "default": 30,

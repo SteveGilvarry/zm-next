@@ -18,7 +18,8 @@ namespace zm::gate {
 class StillObjects {
 public:
     // `after_s`: seconds something must have been seen at rest. 0 marks nothing.
-    explicit StillObjects(double after_s = 0) : after_(after_s) {}
+    // `period_s`: seconds between looks when the analysis rate is limited.
+    explicit StillObjects(double after_s = 0, double period_s = 0) : after_(after_s), sighting_(std::max(1.0, 2.5 * period_s)) {}
 
     // One inference at time `t` found `boxes`, `kinds[i]` naming boxes[i].
     // Returns which of them are still.
@@ -43,14 +44,14 @@ public:
                 continue;
             }
             const double since = t - best->last;
-            if (since > kSighting) best->start = t;
+            if (since > sighting_) best->start = t;
             // Traffic crosses the same spots all day, but each car only for a moment.
             else if (t - best->start >= kLinger) best->rested += best->rested_from(t, since);
             best->last = t;
             if (is_still(*best)) out[i] = true;
         }
         places_.erase(std::remove_if(places_.begin(), places_.end(), [&](const Place& p) {
-                          return t - p.last > (p.rested > 0 ? kForget : kSighting);
+                          return t - p.last > (p.rested > 0 ? kForget : sighting_);
                       }), places_.end());
         return out;
     }
@@ -67,7 +68,6 @@ private:
 
     static constexpr float kSame = 0.85f;     // overlap at which it hasn't moved
     static constexpr float kInside = 0.8f;    // share of a cut-off box inside the whole one
-    static constexpr double kSighting = 1;    // seconds without it that end a sighting
     static constexpr double kLinger = 2;      // seconds in one place before it counts as resting
     static constexpr double kForget = 12 * 3600;
 
@@ -84,6 +84,7 @@ private:
     }
 
     double after_;
+    double sighting_;   // seconds without it that end a sighting
     double now_ = -1e18;
     std::vector<Place> places_;
 };

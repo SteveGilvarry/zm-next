@@ -90,6 +90,13 @@ target_link_libraries(test_still_objects PRIVATE GTest::gtest_main)
 set_target_properties(test_still_objects PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 add_test(NAME DecodeDetectStillObjectsTest COMMAND $<TARGET_FILE:test_still_objects>)
 
+# Which pictures to look at (header-only as well).
+add_executable(test_pace tests/test_pace.cpp)
+target_include_directories(test_pace PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(test_pace PRIVATE GTest::gtest_main)
+set_target_properties(test_pace PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+add_test(NAME DecodeDetectPaceTest COMMAND $<TARGET_FILE:test_pace>)
+
 # The whole plugin on the CPU backend, with a zm-infer stand-in.
 add_executable(test_decode_detect tests/test_decode_detect.cpp)
 target_compile_definitions(test_decode_detect PRIVATE

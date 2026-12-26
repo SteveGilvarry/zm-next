@@ -20,6 +20,7 @@
 #include "hw_backend.hpp"
 #include "zone_filter.hpp"
 #include "gate_tuner.hpp"
+#include "pace.hpp"
 #include "still_objects.hpp"
 #include "stream_choice.hpp"
 #include "zm/platform.hpp"
@@ -92,6 +93,7 @@ struct Ctx {
     // tuner's scale: the configured value, or the backend default once the
     // frame size is known.
     zm::gate::Tuner tuner;
+    zm::gate::Pace pace;   // max_fps
     zm::gate::StillObjects still{kStillAfter};   // parked cars and the like
     zm::hw::FaultPolicy faults;
     int cfgCells = 0, cfgDownsample = 0, baseCells = 0;
@@ -225,6 +227,7 @@ void detectFrame(Ctx* c, const void* buf, size_t size) {
     // software picture); the backend's acquire() interprets it for its platform.
     if (!c->be || (hdr->hw_type != ZM_HW_CUDA && hdr->hw_type != ZM_HW_VTB && hdr->hw_type != ZM_HW_CPU) ||
         size < sizeof(zm_frame_hdr_t) + sizeof(zm_gpu_frame_t)) return;
+    if (!c->pace.due(static_cast<double>(hdr->pts_usec) / 1e6)) return;
     const auto* g = reinterpret_cast<const zm_gpu_frame_t*>(static_cast<const uint8_t*>(buf) + sizeof(zm_frame_hdr_t));
     auto& be = *c->be;
     zm::hw::HeldSurface held(be, g->av_frame);
@@ -457,7 +460,8 @@ int start(zm_plugin_t* plugin, zm_host_api_t* host, void* host_ctx, const char* 
         c->conf = j.value("conf_threshold", 0.25f);
         c->roiMotion = j.value("roi_motion", false);
         c->motionEvents = j.value("motion_events", false);
-        c->still = zm::gate::StillObjects(j.value("still_after", kStillAfter));
+        c->pace = zm::gate::Pace(j.value("max_fps", 0.0));
+        c->still = zm::gate::StillObjects(j.value("still_after", kStillAfter), c->pace.period());
         if (j.contains("motion") && j["motion"].is_object()) {
             const auto& m = j["motion"];
             mp.downsample      = m.value("downsample", 0);
