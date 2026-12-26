@@ -4,58 +4,101 @@
   "description": "Obscures fixed regions and detected objects in decoded RGB24, grayscale or YUV420P frames before they reach later plugins. Must sit below a decoder; to record the masked picture, put encode_ffmpeg and then store below it.",
   "x-plugin-kind": "privacy_mask",
   "x-plugin-version": "1.0.0",
-  "x-frames": {"in": "decoded"},
+  "x-ui": {
+    "label": "Privacy mask",
+    "group": "video",
+    "summary": "Hides fixed areas, and people, faces or plates if you want. Masks set in the camera are better where it has them."
+  },
+  "x-events": {
+    "in": [],
+    "out": []
+  },
+  "x-frames": {
+    "in": "decoded",
+    "pixels": [
+      "rgb24",
+      "gray",
+      "yuv420p"
+    ]
+  },
   "x-privacy": "mask",
   "type": "object",
   "additionalProperties": false,
   "properties": {
     "frame_width": {
       "type": "integer",
+      "title": "Frame width",
       "description": "Width in pixels of incoming frames. Only needed when no decode_ffmpeg upstream announces the size; the announced size wins when it fits the frame.",
       "default": 0,
-      "minimum": 0
+      "minimum": 0,
+      "x-server": true,
+      "x-unit": "px"
     },
     "frame_height": {
       "type": "integer",
+      "title": "Frame height",
       "description": "Height in pixels of incoming frames. See frame_width.",
       "default": 0,
-      "minimum": 0
+      "minimum": 0,
+      "x-server": true,
+      "x-unit": "px"
     },
     "mode": {
       "type": "string",
+      "title": "How it is hidden",
       "description": "How masked areas are drawn; unrecognised values fall back to black.",
       "default": "black",
-      "enum": ["black", "blur", "pixelate"]
+      "enum": [
+        "black",
+        "blur",
+        "pixelate"
+      ]
     },
     "blur_size": {
       "type": "integer",
+      "title": "Blur size",
       "description": "Blur radius or pixelate block size in pixels; values below 1 are raised to 1.",
       "default": 16,
-      "minimum": 1
+      "minimum": 1,
+      "x-advanced": true,
+      "x-unit": "px"
     },
     "stream_filter": {
       "type": "array",
+      "title": "Streams",
       "description": "Stream ids to mask; empty or absent means all streams.",
       "default": [],
       "items": {
         "type": "integer",
         "description": "A stream id."
-      }
+      },
+      "x-advanced": true
     },
     "units": {
       "type": "string",
-      "enum": ["pixels", "percent"],
+      "title": "Units",
+      "enum": [
+        "pixels",
+        "percent"
+      ],
       "default": "pixels",
-      "description": "Whether region points are pixels of the frame or 0-100 percent of it. Percent lands in the same place on any stream or resolution."
+      "description": "Whether region points are pixels of the frame or 0-100 percent of it. Percent lands in the same place on any stream or resolution.",
+      "x-advanced": true
     },
     "on_size_mismatch": {
       "type": "string",
-      "enum": ["black", "pass"],
+      "title": "If a picture can't be masked",
+      "enum": [
+        "black",
+        "pass"
+      ],
       "default": "black",
-      "description": "What to do with a frame that cannot be masked. One whose size matches neither the decoder's announcement nor frame_width and frame_height is blacked out whole; one whose pixels are not in host memory (a GPU surface) is dropped. \"pass\" forwards both unmasked."
+      "description": "What to do with a frame that cannot be masked. One whose size matches neither the decoder's announcement nor frame_width and frame_height is blacked out whole; one whose pixels are not in host memory (a GPU surface) is dropped. \"pass\" forwards both unmasked.",
+      "x-advanced": true
     },
     "regions": {
       "type": "array",
+      "title": "Areas",
       "description": "Fixed polygons to mask on every frame; polygons with fewer than three points are ignored.",
       "default": [],
       "items": {
@@ -73,28 +116,45 @@
     },
     "dynamic": {
       "type": "object",
+      "title": "Hide what is detected",
       "description": "Masks boxes reported by upstream detector events; absent means dynamic masking is off.",
       "additionalProperties": false,
       "properties": {
         "enabled": {
           "type": "boolean",
+          "title": "On",
           "description": "Turn dynamic masking on when the dynamic object is present.",
           "default": true
         },
         "sources": {
           "type": "array",
+          "title": "Events to take boxes from",
           "description": "Event types whose boxes are masked.",
-          "default": ["detection", "tracked_detection", "face", "lpr"],
+          "default": [
+            "detection",
+            "tracked_detection",
+            "face",
+            "lpr"
+          ],
           "items": {
             "type": "string",
             "description": "An event type.",
-            "enum": ["detection", "tracked_detection", "face", "lpr"]
-          }
+            "enum": [
+              "detection",
+              "tracked_detection",
+              "face",
+              "lpr"
+            ]
+          },
+          "x-advanced": true
         },
         "classes": {
           "type": "array",
+          "title": "Objects to hide",
           "description": "Detection labels to mask for detection and tracked_detection events; empty means all labels.",
-          "default": ["person"],
+          "default": [
+            "person"
+          ],
           "items": {
             "type": "string",
             "description": "A detection label."
@@ -102,6 +162,7 @@
         },
         "min_confidence": {
           "type": "number",
+          "title": "Minimum confidence",
           "description": "Minimum detection confidence to mask; face and plate boxes are always masked.",
           "default": 0.25,
           "minimum": 0,
@@ -109,28 +170,39 @@
         },
         "padding": {
           "type": "number",
+          "title": "Margin around the object",
           "description": "Extra margin added on each side of a box, as a fraction of its size; negative values become 0.",
           "default": 0.15,
-          "minimum": 0
+          "minimum": 0,
+          "x-advanced": true
         },
         "hold_ms": {
           "type": "number",
+          "title": "Keep hiding for",
           "description": "Reuse boxes from frames up to this many milliseconds away; negative values become 0.",
           "default": 400,
-          "minimum": 0
+          "minimum": 0,
+          "x-advanced": true,
+          "x-unit": "ms"
         },
         "person_region": {
           "type": "string",
+          "title": "Part of a person to hide",
           "description": "Mask the whole person box or only its top part; any value other than head means body.",
           "default": "body",
-          "enum": ["body", "head"]
+          "enum": [
+            "body",
+            "head"
+          ]
         },
         "head_fraction": {
           "type": "number",
+          "title": "Share of the box that is head",
           "description": "Top fraction of a person box masked when person_region is head.",
           "default": 0.3,
           "exclusiveMinimum": 0,
-          "maximum": 1
+          "maximum": 1,
+          "x-advanced": true
         }
       }
     }

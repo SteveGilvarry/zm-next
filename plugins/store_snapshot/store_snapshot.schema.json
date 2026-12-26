@@ -4,56 +4,112 @@
   "description": "Writes a JPEG of the latest RGB24 frame when a matching event arrives or a snapshot_now command is received, and passes frames through unchanged.",
   "x-plugin-kind": "store_snapshot",
   "x-plugin-version": "1.0.0",
+  "x-ui": {
+    "label": "Snapshots",
+    "group": "output",
+    "summary": "Saves a picture when something happens."
+  },
+  "x-events": {
+    "in": [
+      "detection",
+      "motion",
+      "face",
+      "lpr",
+      "analytics",
+      "audio_event"
+    ],
+    "out": []
+  },
+  "x-frames": {
+    "in": "decoded",
+    "pixels": [
+      "rgb24"
+    ]
+  },
   "x-privacy": "sink",
   "type": "object",
   "additionalProperties": false,
   "properties": {
     "allow_unmasked": {
       "type": "boolean",
+      "title": "Save unmasked pictures",
       "description": "Only matters in a pipeline that has a privacy_mask: configure rejects this node unless it sits below the mask or this is true. Set it to keep an unmasked copy on purpose.",
-      "default": false
+      "default": false,
+      "x-advanced": true
     },
     "root": {
       "type": "string",
-      "description": "Directory snapshots are written under; defaults to /Shared/zm/media on macOS, C:/ZM/media on Windows and /lib/zm/media elsewhere."
+      "title": "Folder",
+      "description": "Directory snapshots are written under; defaults to /Shared/zm/media on macOS, C:/ZM/media on Windows and /lib/zm/media elsewhere.",
+      "x-server": true
     },
     "trigger_types": {
       "type": "array",
+      "title": "Events that take a picture",
       "description": "Event types that trigger a snapshot; empty uses the built-in list, and a list like [\"none\"] means snapshots only on command.",
-      "items": { "type": "string" },
-      "default": ["detection", "motion", "face", "lpr", "analytics", "audio_event"]
+      "items": {
+        "type": "string"
+      },
+      "default": [
+        "detection",
+        "motion",
+        "face",
+        "lpr",
+        "analytics",
+        "audio_event"
+      ]
     },
     "min_interval_ms": {
       "type": "integer",
+      "title": "Time between pictures",
       "description": "Minimum time between event-triggered snapshots in milliseconds; negative values are treated as 0.",
       "default": 2000,
-      "minimum": 0
+      "minimum": 0,
+      "x-unit": "ms"
     },
     "jpeg_quality": {
       "type": "integer",
+      "title": "JPEG quality (lower is better)",
       "description": "FFmpeg JPEG quality scale where lower is better; values outside 2-31 are clamped.",
       "default": 5,
       "minimum": 2,
-      "maximum": 31
+      "maximum": 31,
+      "x-advanced": true
     },
     "frame_width": {
       "type": "integer",
+      "title": "Frame width",
       "description": "Width of incoming RGB24 frames; snapshots fail while this is 0.",
       "default": 0,
-      "minimum": 0
+      "minimum": 0,
+      "x-server": true,
+      "x-unit": "px"
     },
     "frame_height": {
       "type": "integer",
+      "title": "Frame height",
       "description": "Height of incoming RGB24 frames; snapshots fail while this is 0.",
       "default": 0,
-      "minimum": 0
+      "minimum": 0,
+      "x-server": true,
+      "x-unit": "px"
     },
     "stream_filter": {
       "type": "array",
+      "title": "Streams",
       "description": "Stream ids to snapshot; empty accepts all streams.",
-      "items": { "type": "integer", "minimum": 0 },
-      "default": []
+      "items": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "default": [],
+      "x-advanced": true
     }
   },
-  "x-not-config": ["inline", "jpeg_base64", "stream_id", "type"]
+  "x-not-config": [
+    "inline",
+    "jpeg_base64",
+    "stream_id",
+    "type"
+  ]
 }

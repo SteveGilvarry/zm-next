@@ -4,33 +4,51 @@
   "description": "Decodes compressed video with FFmpeg, optionally on the GPU, and forwards raw frames in the chosen pixel format.",
   "x-plugin-kind": "decode_ffmpeg",
   "x-plugin-version": "1.0.0",
-  "x-frames": {"in": "compressed", "out": "decoded"},
+  "x-ui": {
+    "label": "Decode video",
+    "group": "video",
+    "summary": "Turns the camera's video into pictures for the stages below it."
+  },
+  "x-events": {
+    "in": [],
+    "out": []
+  },
+  "x-frames": {
+    "in": "compressed",
+    "out": "decoded"
+  },
   "type": "object",
   "additionalProperties": false,
   "properties": {
     "threads": {
       "type": "integer",
+      "title": "Threads",
       "minimum": 0,
       "default": 0,
-      "description": "FFmpeg decoder thread count; 0 lets FFmpeg choose."
+      "description": "FFmpeg decoder thread count; 0 lets FFmpeg choose.",
+      "x-advanced": true
     },
     "stream_filter": {
       "type": "array",
+      "title": "Stream",
       "maxItems": 1,
       "items": {
         "type": "integer",
         "minimum": 0
       },
       "default": [],
-      "description": "The one stream id to decode; empty decodes the first stream seen. Add a decode node per stream to analyse several."
+      "description": "The one stream id to decode; empty decodes the first stream seen. Add a decode node per stream to analyse several.",
+      "x-advanced": true
     },
     "scale": {
       "type": "string",
+      "title": "Output size",
       "default": "orig",
       "description": "Output size: orig, 720p, or WxH."
     },
     "output_format": {
       "type": "string",
+      "title": "Pixel format",
       "enum": [
         "yuv420p",
         "rgb24",
@@ -42,15 +60,21 @@
     },
     "codec": {
       "type": "string",
-      "description": "FFmpeg decoder name that overrides the codec detected from StreamMetadata."
+      "title": "Decoder",
+      "description": "FFmpeg decoder name that overrides the codec detected from StreamMetadata.",
+      "x-advanced": true
     },
     "hw_decode": {
       "type": "boolean",
+      "title": "Hardware decoding (old setting)",
       "default": false,
-      "description": "Parsed but unused; hardware decode is controlled by hwaccel."
+      "description": "Parsed but unused; hardware decode is controlled by hwaccel.",
+      "x-advanced": true,
+      "deprecated": true
     },
     "hwaccel": {
       "type": "string",
+      "title": "Hardware decoding",
       "enum": [
         "none",
         "auto",
@@ -62,12 +86,15 @@
         "dxva2"
       ],
       "default": "none",
-      "description": "Hardware decode device; frames are downloaded to CPU unless gpu_output is set, and unknown values mean none."
+      "description": "Hardware decode device; frames are downloaded to CPU unless gpu_output is set, and unknown values mean none.",
+      "x-advanced": true
     },
     "gpu_output": {
       "type": "boolean",
+      "title": "Keep pictures on the GPU",
       "default": false,
-      "description": "Emit CUDA or VideoToolbox frames, and software frames when hwaccel is none, as descriptors valid only during the on_frame call."
+      "description": "Emit CUDA or VideoToolbox frames, and software frames when hwaccel is none, as descriptors valid only during the on_frame call.",
+      "x-advanced": true
     }
   },
   "x-not-config": [

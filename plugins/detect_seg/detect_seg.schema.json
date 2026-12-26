@@ -1,0 +1,194 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "detect_seg",
+  "description": "Runs a YOLO segmentation ONNX model on decoded frames and publishes the outline of each object.",
+  "x-plugin-kind": "detect_seg",
+  "x-plugin-version": "1.0.0",
+  "x-ui": {
+    "label": "Object outlines",
+    "group": "detect",
+    "summary": "Finds objects and their exact shape. Motion synopsis uses it."
+  },
+  "x-events": {
+    "in": [],
+    "out": [
+      "segmentation",
+      "detection"
+    ]
+  },
+  "x-frames": {
+    "in": "decoded",
+    "pixels": [
+      "rgb24"
+    ]
+  },
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "model_path": {
+      "type": "string",
+      "title": "Model",
+      "description": "Path to the YOLO segmentation ONNX model.",
+      "x-choices": "models"
+    },
+    "input_size": {
+      "type": "integer",
+      "title": "Model input size",
+      "default": 640,
+      "exclusiveMinimum": 0,
+      "description": "Square network input size in pixels.",
+      "x-advanced": true,
+      "x-unit": "px"
+    },
+    "conf_threshold": {
+      "type": "number",
+      "title": "Minimum confidence",
+      "default": 0.25,
+      "minimum": 0,
+      "maximum": 1,
+      "description": "Minimum confidence for a detection to be reported."
+    },
+    "iou_threshold": {
+      "type": "number",
+      "title": "Overlap that counts as the same object",
+      "default": 0.45,
+      "minimum": 0,
+      "maximum": 1,
+      "description": "Box overlap (IoU) above which two boxes are taken as one object and the weaker is dropped.",
+      "x-advanced": true
+    },
+    "class_filter": {
+      "type": "array",
+      "title": "Objects to look for",
+      "items": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "default": [],
+      "description": "Class ids to report; empty reports all classes.",
+      "x-choices": "classes"
+    },
+    "class_names": {
+      "type": "array",
+      "title": "Class names",
+      "items": {
+        "type": "string"
+      },
+      "default": [],
+      "description": "Labels indexed by class id; empty uses the COCO-80 names.",
+      "x-advanced": true
+    },
+    "num_classes": {
+      "type": "integer",
+      "title": "Classes in the model",
+      "default": 0,
+      "minimum": 0,
+      "description": "Number of classes the model has; 0 works it out from the model's output.",
+      "x-advanced": true
+    },
+    "mask_dim": {
+      "type": "integer",
+      "title": "Mask coefficients",
+      "default": 32,
+      "exclusiveMinimum": 0,
+      "description": "Mask coefficients per box in the model's output.",
+      "x-advanced": true
+    },
+    "mask_format": {
+      "type": "string",
+      "title": "Outline",
+      "default": "polygon",
+      "enum": [
+        "polygon",
+        "none"
+      ],
+      "description": "polygon adds each object's outline to the event; none sends boxes only.",
+      "x-advanced": true
+    },
+    "event_type": {
+      "type": "string",
+      "title": "Event to publish",
+      "default": "segmentation",
+      "enum": [
+        "segmentation",
+        "detection"
+      ],
+      "description": "segmentation, or detection so that a tracker or a recording acts on it.",
+      "x-advanced": true
+    },
+    "emit_soft_mask": {
+      "type": "boolean",
+      "title": "Send a soft mask",
+      "default": false,
+      "description": "Send a small alpha mask per object in place of its outline.",
+      "x-advanced": true
+    },
+    "soft_mask_max_edge": {
+      "type": "integer",
+      "title": "Largest soft mask",
+      "default": 64,
+      "exclusiveMinimum": 0,
+      "description": "Longest edge in pixels of the soft mask.",
+      "x-advanced": true,
+      "x-unit": "px"
+    },
+    "frame_width": {
+      "type": "integer",
+      "title": "Frame width",
+      "default": 0,
+      "minimum": 0,
+      "description": "Width of incoming RGB24 frames; frames are skipped while 0.",
+      "x-server": true,
+      "x-unit": "px"
+    },
+    "frame_height": {
+      "type": "integer",
+      "title": "Frame height",
+      "default": 0,
+      "minimum": 0,
+      "description": "Height of incoming RGB24 frames; frames are skipped while 0.",
+      "x-server": true,
+      "x-unit": "px"
+    },
+    "ep": {
+      "type": "string",
+      "title": "Hardware",
+      "default": "cpu",
+      "enum": [
+        "cpu",
+        "coreml"
+      ],
+      "description": "Where the model runs. coreml is for Apple; it falls back to the CPU when it is not available.",
+      "x-advanced": true
+    },
+    "stream_filter": {
+      "type": "array",
+      "title": "Streams",
+      "items": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "default": [],
+      "description": "Stream ids to process; empty processes every stream.",
+      "x-advanced": true
+    }
+  },
+  "required": [
+    "model_path"
+  ],
+  "x-not-config": [
+    "bbox",
+    "class_id",
+    "confidence",
+    "detections",
+    "frame_h",
+    "frame_w",
+    "label",
+    "mask",
+    "objects",
+    "polygon",
+    "pts_usec",
+    "stream_id",
+    "type"
+  ]
+}

@@ -1,0 +1,176 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "recognize_face",
+  "description": "Finds faces in decoded frames, compares them with a gallery of known people and publishes face events.",
+  "x-plugin-kind": "recognize_face",
+  "x-plugin-version": "1.0.0",
+  "x-ui": {
+    "label": "Face recognition",
+    "group": "detect",
+    "summary": "Says who is in the picture, from faces you have added."
+  },
+  "x-events": {
+    "in": [],
+    "out": [
+      "face"
+    ]
+  },
+  "x-frames": {
+    "in": "decoded",
+    "pixels": [
+      "rgb24"
+    ]
+  },
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "detector_model_path": {
+      "type": "string",
+      "title": "Face finding model",
+      "description": "Path to the ONNX model that finds faces.",
+      "x-choices": "models"
+    },
+    "embedder_model_path": {
+      "type": "string",
+      "title": "Face comparing model",
+      "description": "Path to the ONNX model that turns a face into an embedding.",
+      "x-choices": "models"
+    },
+    "gallery": {
+      "type": "array",
+      "title": "Known people",
+      "default": [],
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "description": "Name reported when this face is seen."
+          },
+          "embedding": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "title": "Embedding",
+            "description": "The face as the comparing model's output."
+          },
+          "image_path": {
+            "type": "string",
+            "title": "Picture",
+            "description": "Not supported yet: the entry is skipped with a warning.",
+            "deprecated": true
+          }
+        },
+        "required": [
+          "name"
+        ]
+      },
+      "description": "People to recognise, each with an embedding made with the same model."
+    },
+    "match_threshold": {
+      "type": "number",
+      "title": "Similarity needed",
+      "default": 0.5,
+      "minimum": -1,
+      "maximum": 1,
+      "description": "Lowest similarity at which a face is given a name."
+    },
+    "conf_threshold": {
+      "type": "number",
+      "title": "Minimum confidence",
+      "default": 0.5,
+      "minimum": 0,
+      "maximum": 1,
+      "description": "Minimum confidence for something to count as a face."
+    },
+    "input_size": {
+      "type": "integer",
+      "title": "Model input size",
+      "default": 640,
+      "exclusiveMinimum": 0,
+      "description": "Square network input size in pixels.",
+      "x-advanced": true,
+      "x-unit": "px"
+    },
+    "embed_size": {
+      "type": "integer",
+      "title": "Comparing model input size",
+      "default": 112,
+      "exclusiveMinimum": 0,
+      "description": "Square input size of the comparing model.",
+      "x-advanced": true,
+      "x-unit": "px"
+    },
+    "embed_mean": {
+      "type": "number",
+      "title": "Pixel mean",
+      "default": 127.5,
+      "description": "Subtracted from each pixel before the comparing model.",
+      "x-advanced": true
+    },
+    "embed_scale": {
+      "type": "number",
+      "title": "Pixel scale",
+      "default": 128.0,
+      "exclusiveMinimum": 0,
+      "description": "Each pixel is divided by this before the comparing model.",
+      "x-advanced": true
+    },
+    "frame_width": {
+      "type": "integer",
+      "title": "Frame width",
+      "default": 0,
+      "minimum": 0,
+      "description": "Width of incoming RGB24 frames; frames are skipped while 0.",
+      "x-server": true,
+      "x-unit": "px"
+    },
+    "frame_height": {
+      "type": "integer",
+      "title": "Frame height",
+      "default": 0,
+      "minimum": 0,
+      "description": "Height of incoming RGB24 frames; frames are skipped while 0.",
+      "x-server": true,
+      "x-unit": "px"
+    },
+    "ep": {
+      "type": "string",
+      "title": "Hardware",
+      "default": "cpu",
+      "enum": [
+        "cpu",
+        "coreml"
+      ],
+      "description": "Where the model runs. coreml is for Apple; it falls back to the CPU when it is not available.",
+      "x-advanced": true
+    },
+    "stream_filter": {
+      "type": "array",
+      "title": "Streams",
+      "items": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "default": [],
+      "description": "Stream ids to process; empty processes every stream.",
+      "x-advanced": true
+    }
+  },
+  "required": [
+    "detector_model_path",
+    "embedder_model_path"
+  ],
+  "x-not-config": [
+    "bbox",
+    "faces",
+    "frame_h",
+    "frame_w",
+    "pts_usec",
+    "similarity",
+    "stream_id",
+    "type"
+  ]
+}

@@ -1,0 +1,132 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "overlay",
+  "description": "Draws the boxes and labels of recent events onto RGB24 frames for the stages below it.",
+  "x-plugin-kind": "overlay",
+  "x-plugin-version": "1.0.0",
+  "x-ui": {
+    "label": "Draw boxes",
+    "group": "video",
+    "summary": "Draws what was found onto the picture. Encode video and record below it to keep the result."
+  },
+  "x-events": {
+    "in": [
+      "detection",
+      "tracked_detection",
+      "pose",
+      "face",
+      "lpr",
+      "segmentation"
+    ],
+    "out": []
+  },
+  "x-frames": {
+    "in": "decoded",
+    "pixels": [
+      "rgb24"
+    ]
+  },
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "event_types": {
+      "type": "array",
+      "title": "Events to draw",
+      "items": {
+        "type": "string"
+      },
+      "default": [
+        "detection",
+        "tracked_detection",
+        "pose",
+        "face",
+        "lpr",
+        "segmentation"
+      ],
+      "description": "Event types whose boxes are drawn; an empty list keeps the default."
+    },
+    "draw_labels": {
+      "type": "boolean",
+      "title": "Draw names",
+      "default": true,
+      "description": "Write each object's label by its box."
+    },
+    "color": {
+      "type": "array",
+      "title": "Colour",
+      "items": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 255
+      },
+      "default": [
+        0,
+        255,
+        0
+      ],
+      "description": "Colour as red, green and blue, each 0 to 255."
+    },
+    "thickness": {
+      "type": "integer",
+      "title": "Line thickness",
+      "default": 2,
+      "minimum": 1,
+      "description": "Line thickness in pixels.",
+      "x-unit": "px"
+    },
+    "label_scale": {
+      "type": "integer",
+      "title": "Text size",
+      "default": 1,
+      "minimum": 1,
+      "description": "Size of the text, as a multiple of the smallest."
+    },
+    "ttl_ms": {
+      "type": "integer",
+      "title": "Keep a box for",
+      "default": 1000,
+      "minimum": 0,
+      "description": "Milliseconds a box stays on the picture after its event.",
+      "x-advanced": true,
+      "x-unit": "ms"
+    },
+    "frame_width": {
+      "type": "integer",
+      "title": "Frame width",
+      "default": 0,
+      "minimum": 0,
+      "description": "Width of incoming RGB24 frames.",
+      "x-server": true,
+      "x-unit": "px"
+    },
+    "frame_height": {
+      "type": "integer",
+      "title": "Frame height",
+      "default": 0,
+      "minimum": 0,
+      "description": "Height of incoming RGB24 frames.",
+      "x-server": true,
+      "x-unit": "px"
+    },
+    "stream_filter": {
+      "type": "array",
+      "title": "Streams",
+      "items": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "default": [],
+      "description": "Stream ids to draw on; empty draws on every stream.",
+      "x-advanced": true
+    }
+  },
+  "x-not-config": [
+    "bbox",
+    "label",
+    "name",
+    "stream_id",
+    "text",
+    "track_id",
+    "type"
+  ]
+}

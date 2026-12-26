@@ -4,31 +4,52 @@
   "description": "POSTs each pipeline event as JSON to an HTTP(S) webhook URL.",
   "x-plugin-kind": "output_webhook",
   "x-plugin-version": "1.0.0",
+  "x-ui": {
+    "label": "Webhook",
+    "group": "output",
+    "summary": "Posts events to a web address."
+  },
+  "x-events": {
+    "in": [],
+    "out": []
+  },
   "type": "object",
   "additionalProperties": false,
   "properties": {
     "url": {
       "type": "string",
+      "title": "Address",
       "description": "Webhook URL that receives the POSTs; nothing is sent when empty."
     },
     "timeout_ms": {
       "type": "integer",
+      "title": "Give up after",
       "description": "Timeout for each POST in milliseconds.",
       "default": 2000,
-      "minimum": 0
+      "minimum": 0,
+      "x-advanced": true,
+      "x-unit": "ms"
     },
     "auth_header": {
       "type": "string",
+      "title": "Authorization header",
       "description": "Full extra header line added to each request, for example \"Authorization: Bearer X\".",
       "x-secret": true
     },
     "event_types": {
       "type": "array",
+      "title": "Events to send",
       "description": "Event types to forward; empty forwards every event.",
-      "items": { "type": "string" },
+      "items": {
+        "type": "string"
+      },
       "default": []
     }
   },
-  "required": ["url"],
-  "x-not-config": ["type"]
+  "required": [
+    "url"
+  ],
+  "x-not-config": [
+    "type"
+  ]
 }

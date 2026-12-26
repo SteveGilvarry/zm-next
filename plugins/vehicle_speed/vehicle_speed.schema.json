@@ -4,6 +4,19 @@
   "description": "Measures the speed of each tracked vehicle that passes a fixed camera and publishes one vehicle_speed event per pass. Needs the tracker plugin upstream.",
   "x-plugin-kind": "vehicle_speed",
   "x-plugin-version": "1.0.0",
+  "x-ui": {
+    "label": "Vehicle speed",
+    "group": "understand",
+    "summary": "Measures how fast each vehicle passes. Needs a calibration made for this camera."
+  },
+  "x-events": {
+    "in": [
+      "tracked_detection"
+    ],
+    "out": [
+      "vehicle_speed"
+    ]
+  },
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -12,6 +25,7 @@
   "properties": {
     "calibration": {
       "type": "object",
+      "title": "Calibration",
       "description": "Where points in the picture lie on the road. tools/speed_calibration.html makes this.",
       "additionalProperties": false,
       "required": [
@@ -21,6 +35,7 @@
       "properties": {
         "frame": {
           "type": "array",
+          "title": "Picture size",
           "description": "Width and height in pixels of the picture the points were taken from. Detections on another stream size of the same view are scaled to it.",
           "minItems": 2,
           "maxItems": 2,
@@ -31,6 +46,7 @@
         },
         "points": {
           "type": "array",
+          "title": "Points",
           "minItems": 4,
           "description": "Points on the road surface, on both sides of it; five or more so that a mistake shows up.",
           "items": {
@@ -44,6 +60,7 @@
             "properties": {
               "image": {
                 "type": "array",
+                "title": "In the picture",
                 "description": "[x, y] in the picture, in pixels.",
                 "minItems": 2,
                 "maxItems": 2,
@@ -54,6 +71,7 @@
               },
               "road": {
                 "type": "array",
+                "title": "On the road",
                 "description": "[x, y] on the road in metres, with x running along it.",
                 "minItems": 2,
                 "maxItems": 2,
@@ -67,6 +85,7 @@
         },
         "straight_lines": {
           "type": "array",
+          "title": "Straight lines",
           "default": [],
           "description": "Things that are straight in reality, such as a kerb, each traced in the picture as three or more points. Corrects for a wide lens.",
           "items": {
@@ -89,6 +108,7 @@
     },
     "zone": {
       "type": "array",
+      "title": "Area to measure in",
       "default": [],
       "description": "Part of the picture to measure in, as a polygon of [x, y] in calibration frame pixels. Empty means the area the calibration points enclose.",
       "items": {
@@ -100,10 +120,12 @@
           "type": "number",
           "description": "Coordinate."
         }
-      }
+      },
+      "x-advanced": true
     },
     "classes": {
       "type": "array",
+      "title": "Vehicles to measure",
       "default": [
         "car",
         "truck",
@@ -118,43 +140,60 @@
     },
     "stream_id": {
       "type": "integer",
-      "description": "Only measure on this stream; absent means every stream with tracked detections, each on its own."
+      "title": "Stream",
+      "description": "Only measure on this stream; absent means every stream with tracked detections, each on its own.",
+      "x-advanced": true
     },
     "limit_kmh": {
       "type": "number",
+      "title": "Speed limit",
       "exclusiveMinimum": 0,
-      "description": "Speed limit. Every vehicle is still reported; readings gain limit_kmh and over_limit, which is true only when the speed is over by more than its margin."
+      "description": "Speed limit. Every vehicle is still reported; readings gain limit_kmh and over_limit, which is true only when the speed is over by more than its margin.",
+      "x-unit": "km/h"
     },
     "speed_factor": {
       "type": "number",
+      "title": "Correction",
       "default": 1,
       "minimum": 0.5,
       "maximum": 2,
-      "description": "Multiplies the road distances. Set it to true speed / reported speed from a drive-past at a known speed."
+      "description": "Multiplies the road distances. Set it to true speed / reported speed from a drive-past at a known speed.",
+      "x-advanced": true
     },
     "min_frames": {
       "type": "integer",
+      "title": "Detections needed",
       "default": 6,
       "minimum": 1,
-      "description": "Fewest detections of a vehicle in the zone that are worth measuring."
+      "description": "Fewest detections of a vehicle in the zone that are worth measuring.",
+      "x-advanced": true
     },
     "min_distance_m": {
       "type": "number",
+      "title": "Shortest distance",
       "default": 3,
       "exclusiveMinimum": 0,
-      "description": "Shortest distance a vehicle must cover in the zone."
+      "description": "Shortest distance a vehicle must cover in the zone.",
+      "x-advanced": true,
+      "x-unit": "m"
     },
     "max_margin_pct": {
       "type": "number",
+      "title": "Widest error margin",
       "default": 15,
       "exclusiveMinimum": 0,
-      "description": "Readings with an error margin wider than this percentage are dropped."
+      "description": "Readings with an error margin wider than this percentage are dropped.",
+      "x-advanced": true,
+      "x-unit": "%"
     },
     "calibration_error_pct": {
       "type": "number",
+      "title": "Calibration error",
       "default": 3,
       "exclusiveMinimum": 0,
-      "description": "How far out the measured road distances may be, as a percentage. Added to every reading's margin."
+      "description": "How far out the measured road distances may be, as a percentage. Added to every reading's margin.",
+      "x-advanced": true,
+      "x-unit": "%"
     }
   },
   "x-not-config": [

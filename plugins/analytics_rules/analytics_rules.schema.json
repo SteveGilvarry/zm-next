@@ -4,31 +4,56 @@
   "description": "Evaluates intrusion, line-crossing, loitering and fall rules against tracked detections and pose events and publishes analytics events.",
   "x-plugin-kind": "analytics_rules",
   "x-plugin-version": "1.0.0",
+  "x-ui": {
+    "label": "Rules",
+    "group": "understand",
+    "summary": "Raises an event when someone enters an area, crosses a line, loiters or falls."
+  },
+  "x-events": {
+    "in": [
+      "tracked_detection",
+      "pose"
+    ],
+    "out": [
+      "analytics"
+    ]
+  },
   "type": "object",
   "additionalProperties": false,
   "properties": {
     "rules": {
       "type": "array",
+      "title": "Rules",
       "description": "Rules to evaluate; rules with an unknown type or missing geometry are skipped.",
       "default": [],
       "items": {
         "type": "object",
         "description": "One rule. Which keys apply depends on type.",
         "additionalProperties": false,
-        "required": ["type"],
+        "required": [
+          "type"
+        ],
         "properties": {
           "name": {
             "type": "string",
+            "title": "Name",
             "description": "Rule name reported in the rule field of events (all types).",
             "default": "rule"
           },
           "type": {
             "type": "string",
+            "title": "Kind of rule",
             "description": "Rule kind.",
-            "enum": ["intrusion", "linecross", "loiter", "fall"]
+            "enum": [
+              "intrusion",
+              "linecross",
+              "loiter",
+              "fall"
+            ]
           },
           "polygon": {
             "type": "array",
+            "title": "Area",
             "description": "Zone as at least three [x, y] points in frame pixels; required for intrusion and loiter, optional for fall.",
             "items": {
               "type": "array",
@@ -41,6 +66,7 @@
           },
           "line": {
             "type": "array",
+            "title": "Line",
             "description": "Tripwire as two [x, y] points; required for linecross.",
             "items": {
               "type": "array",
@@ -53,17 +79,25 @@
           },
           "direction": {
             "type": "string",
+            "title": "Direction",
             "description": "Crossing direction that fires a linecross rule, relative to the line drawn from its first to its second point.",
             "default": "any",
-            "enum": ["any", "lr", "rl"]
+            "enum": [
+              "any",
+              "lr",
+              "rl"
+            ]
           },
           "seconds": {
             "type": "number",
+            "title": "For at least",
             "description": "Dwell time before a loiter rule fires (default 0), or time a person must stay down before a fall rule fires (default 2.0).",
-            "minimum": 0
+            "minimum": 0,
+            "x-unit": "s"
           },
           "classes": {
             "type": "array",
+            "title": "Objects it applies to",
             "description": "Detection labels the rule applies to; empty or absent means all.",
             "default": [],
             "items": {
@@ -73,48 +107,66 @@
           },
           "stream_id": {
             "type": "integer",
-            "description": "Only evaluate events from this stream; absent means all streams (all types)."
+            "title": "Stream",
+            "description": "Only evaluate events from this stream; absent means all streams (all types).",
+            "x-advanced": true
           },
           "tilt_deg": {
             "type": "number",
+            "title": "Tilt that counts as falling",
             "description": "Torso angle from vertical, in degrees, that counts as tilted (fall).",
-            "default": 55
+            "default": 55,
+            "x-advanced": true,
+            "x-unit": "deg"
           },
           "aspect": {
             "type": "number",
+            "title": "Width to height that counts as lying",
             "description": "Box width-to-height ratio at or above which the body counts as wide (fall).",
-            "default": 1
+            "default": 1,
+            "x-advanced": true
           },
           "min_signals": {
             "type": "integer",
+            "title": "Signs of a fall needed",
             "description": "How many of the tilt, wide-box and head-low signals must agree for a person to count as down (fall).",
             "default": 2,
             "minimum": 1,
-            "maximum": 3
+            "maximum": 3,
+            "x-advanced": true
           },
           "keypoint_conf": {
             "type": "number",
+            "title": "Minimum body point confidence",
             "description": "Keypoint confidence needed to use a keypoint (fall).",
             "default": 0.5,
             "minimum": 0,
-            "maximum": 1
+            "maximum": 1,
+            "x-advanced": true
           },
           "max_drift": {
             "type": "number",
+            "title": "Movement allowed while down",
             "description": "Movement allowed while down, in box heights, before the timer restarts (fall).",
             "default": 0.5,
-            "minimum": 0
+            "minimum": 0,
+            "x-advanced": true
           },
           "require_upright": {
             "type": "boolean",
+            "title": "Must have been standing first",
             "description": "Only fire if the person was seen upright within upright_window_sec before going down (fall).",
-            "default": true
+            "default": true,
+            "x-advanced": true
           },
           "upright_window_sec": {
             "type": "number",
+            "title": "Standing within the last",
             "description": "How recently the person must have been upright when require_upright is set (fall).",
             "default": 5,
-            "minimum": 0
+            "minimum": 0,
+            "x-advanced": true,
+            "x-unit": "s"
           }
         }
       }

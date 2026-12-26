@@ -1,0 +1,87 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "alert_policy",
+  "description": "Turns tracked detections into alerts: one when an object appears and, if wanted, another when it moves again after standing still.",
+  "x-plugin-kind": "alert_policy",
+  "x-plugin-version": "1.0.0",
+  "x-ui": {
+    "label": "Alerts",
+    "group": "understand",
+    "summary": "One alert per object instead of one per picture."
+  },
+  "x-events": {
+    "in": [
+      "tracked_detection"
+    ],
+    "out": [
+      "alert"
+    ]
+  },
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "classes": {
+      "type": "array",
+      "title": "Objects to alert on",
+      "items": {
+        "type": "string"
+      },
+      "default": [],
+      "description": "Detection labels to alert on, such as person; empty alerts on all."
+    },
+    "stationary_sec": {
+      "type": "number",
+      "title": "Counts as standing still after",
+      "default": 5.0,
+      "minimum": 0,
+      "description": "Seconds without moving before an object counts as standing still.",
+      "x-unit": "s"
+    },
+    "realert_on_move": {
+      "type": "boolean",
+      "title": "Alert again when it moves off",
+      "default": true,
+      "description": "Alert again when an object that stood still moves."
+    },
+    "move_frac": {
+      "type": "number",
+      "title": "Movement that counts",
+      "default": 0.3,
+      "minimum": 0,
+      "description": "How far an object must move to count as moving, as a fraction of its box size.",
+      "x-advanced": true
+    },
+    "cooldown_sec": {
+      "type": "number",
+      "title": "Time between alerts for one object",
+      "default": 0.0,
+      "minimum": 0,
+      "description": "Least time between two alerts for the same object; 0 sets no limit.",
+      "x-unit": "s"
+    },
+    "stream_filter": {
+      "type": "array",
+      "title": "Streams",
+      "items": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "default": [],
+      "description": "Stream ids to alert on; empty alerts on every stream.",
+      "x-advanced": true
+    }
+  },
+  "x-not-config": [
+    "bbox",
+    "confidence",
+    "detections",
+    "frame_h",
+    "frame_w",
+    "label",
+    "pts_usec",
+    "reason",
+    "stream_id",
+    "track_id",
+    "type"
+  ]
+}

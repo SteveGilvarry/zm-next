@@ -1,0 +1,128 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "detect_pose",
+  "description": "Runs a YOLO-pose ONNX model on decoded frames and publishes the body keypoints of each person as pose events.",
+  "x-plugin-kind": "detect_pose",
+  "x-plugin-version": "1.0.0",
+  "x-ui": {
+    "label": "Body pose",
+    "group": "detect",
+    "summary": "Finds how people are standing or lying. The fall rule needs it."
+  },
+  "x-events": {
+    "in": [],
+    "out": [
+      "pose"
+    ]
+  },
+  "x-frames": {
+    "in": "decoded",
+    "pixels": [
+      "rgb24"
+    ]
+  },
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "model_path": {
+      "type": "string",
+      "title": "Model",
+      "description": "Path to the YOLO-pose ONNX model.",
+      "x-choices": "models"
+    },
+    "input_size": {
+      "type": "integer",
+      "title": "Model input size",
+      "default": 640,
+      "exclusiveMinimum": 0,
+      "description": "Square network input size in pixels.",
+      "x-advanced": true,
+      "x-unit": "px"
+    },
+    "conf_threshold": {
+      "type": "number",
+      "title": "Minimum confidence",
+      "default": 0.25,
+      "minimum": 0,
+      "maximum": 1,
+      "description": "Minimum confidence for a person to be reported."
+    },
+    "iou_threshold": {
+      "type": "number",
+      "title": "Overlap that counts as the same object",
+      "default": 0.45,
+      "minimum": 0,
+      "maximum": 1,
+      "description": "Box overlap (IoU) above which two boxes are taken as one object and the weaker is dropped.",
+      "x-advanced": true
+    },
+    "keypoint_names": {
+      "type": "array",
+      "title": "Body point names",
+      "items": {
+        "type": "string"
+      },
+      "default": [],
+      "description": "Names for the model's keypoints, in order; empty uses the 17 COCO names.",
+      "x-advanced": true
+    },
+    "frame_width": {
+      "type": "integer",
+      "title": "Frame width",
+      "default": 0,
+      "minimum": 0,
+      "description": "Width of incoming RGB24 frames; frames are skipped while 0.",
+      "x-server": true,
+      "x-unit": "px"
+    },
+    "frame_height": {
+      "type": "integer",
+      "title": "Frame height",
+      "default": 0,
+      "minimum": 0,
+      "description": "Height of incoming RGB24 frames; frames are skipped while 0.",
+      "x-server": true,
+      "x-unit": "px"
+    },
+    "ep": {
+      "type": "string",
+      "title": "Hardware",
+      "default": "cpu",
+      "enum": [
+        "cpu",
+        "coreml"
+      ],
+      "description": "Where the model runs. coreml is for Apple; it falls back to the CPU when it is not available.",
+      "x-advanced": true
+    },
+    "stream_filter": {
+      "type": "array",
+      "title": "Streams",
+      "items": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "default": [],
+      "description": "Stream ids to process; empty processes every stream.",
+      "x-advanced": true
+    }
+  },
+  "required": [
+    "model_path"
+  ],
+  "x-not-config": [
+    "bbox",
+    "confidence",
+    "frame_h",
+    "frame_w",
+    "keypoints",
+    "name",
+    "persons",
+    "pts_usec",
+    "stream_id",
+    "type",
+    "v",
+    "x",
+    "y"
+  ]
+}
