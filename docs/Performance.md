@@ -312,6 +312,32 @@ PHP UI doesn't; the swap files filled the root disk and invalidated that run. It
 - After the fix: flat. The two 4K workers plateaued at ~1.38 GB; 4 cameras ~5.1 GB total.
 - The shared memory ring is a fixed 122 MB per worker.
 
+### Sub-stream detection on the CPU with `zm-infer`
+
+2026-12-26, RTX 5070 Ti host, one live camera with a 3840x2160 main and a 640x360 sub stream, at
+night. Both workers ran at the same time and recorded the main stream. 20 s window after 12 s.
+
+| Worker | CPU (one core) | Host PSS | GPU memory |
+|---|---|---|---|
+| Main stream only, own model, NVDEC (the default until now) | 2.3% | 1,258 MB | 1,140 MB |
+| Both streams, `hw: auto` with `infer_endpoint` (sub stream, `cpu` backend) | 1.4% | 36 MB | none |
+| `zm-infer`, once per GPU | 4.9% | 1,023 MB | 732 MB |
+
+So one camera costs about the same as before, and each one after it 36 MB instead of 1.26 GB. In a
+separate run minutes earlier the `cuda` backend on the same sub stream with `zm-infer` took 224 MB
+and 506 MB of GPU memory: the CUDA context, not the model.
+
+Agreement between the `cpu` and `cuda` backends, three 40 s daytime front-gate clips scaled to
+640x360, both through `zm-infer`, compared picture by picture (same class, IoU over 0.5):
+
+| Clip | Pictures | Same gate result | `cuda` boxes at 0.5+ (also in `cpu`) | `cpu` boxes at 0.5+ (also in `cuda`) |
+|---|---|---|---|---|
+| fg_0623 | 941 | 939 | 135 (135) | 132 (131) |
+| fg_1252 | 745 | 738 | 1775 (1775) | 1785 (1781) |
+| fg_1941 | 793 | 787 | 760 (758) | 760 (755) |
+
+"Same gate result" is an identical luma-change histogram.
+
 ### zm-core with Metal + CoreML detection
 
 2026-09-13, `ec20e88`, M4 Pro, 4K clip through `decode_detect` (VideoToolbox decode, Metal motion, YOLO26n on CoreML): ~155–157 MB RSS at 30 s, gate on or off. macOS RSS; not comparable with Linux numbers.

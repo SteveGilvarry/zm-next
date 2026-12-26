@@ -31,6 +31,7 @@
 // Lifetime: state is leaked on stop() so an in-flight host callback never dangles.
 
 #include "event_trigger.hpp"
+#include "stream_choice.hpp"
 #include "zm/alarm_cause.hpp"
 
 #include <zm_plugin.h>
@@ -57,6 +58,7 @@ extern "C" {
 #include <deque>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -129,10 +131,6 @@ struct StoreState {
     int post_roll_sec = 10;               // event: seconds after the last trigger
     int max_buffer_sec = 15;              // event: rolling-buffer cap
     std::vector<std::string> trigger_types;
-    // The one stream recorded (one muxer, one video track): stream_filter[0], or
-    // -1 until the first StreamMetadata or frame claims it.
-    std::atomic<int64_t> stream{-1};
-    std::atomic<bool> other_stream_warned{false};
 
     // Host.
     zm_host_api_t* host = nullptr;
@@ -146,6 +144,15 @@ struct StoreState {
     // Shared recording/buffer state — guarded by mtx (on_frame is on the capture
     // thread; the event callback is on the publisher thread).
     std::mutex mtx;
+
+    // The one stream recorded (one muxer, one video track): stream_filter[0], or
+    // the largest. While the camera's other streams are still connecting it is -1
+    // and `held` keeps what arrives, so no video is lost to the wait.
+    zm::StreamChoice choice{zm::StreamChoice::Prefer::Largest};
+    int64_t stream = -1;
+    std::vector<std::vector<uint8_t>> held;             // whole on_frame buffers
+    std::map<uint32_t, std::map<std::string, json>> announced;   // StreamMetadata by stream, media
+    bool other_stream_warned = false;
 
     VideoParams video;
     AudioParams audio;
@@ -278,27 +285,6 @@ std::vector<uint8_t> b64_decode(const std::string& b64) {
         out = std::move(tmp);
     }
     return out;
-}
-
-// Media and StreamMetadata from the recorded stream only. Without stream_filter
-// the first stream seen is claimed. Triggers are about the camera, not a stream,
-// so they don't come through here: motion on the sub stream records the main.
-bool stream_allowed(StoreState* st, uint32_t sid) {
-    int64_t want = st->stream.load();
-    if (want < 0) {
-        if (st->stream.compare_exchange_strong(want, sid)) {
-            slog(st, ZM_LOG_INFO, "store: recording stream %u (first seen)", sid);
-            return true;
-        }
-        // Lost the race: `want` now holds the winner.
-    }
-    if (want == static_cast<int64_t>(sid)) return true;
-    if (!st->other_stream_warned.exchange(true))
-        slog(st, ZM_LOG_WARN,
-             "store: not recording stream %u; this node records stream %lld. Set stream_filter to "
-             "choose, and add a store node per stream to record several.",
-             sid, static_cast<long long>(want));
-    return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -775,13 +761,9 @@ void apply_pending_assignment(StoreState* st) {
     }
 }
 
-// StreamMetadata event -> configure codec params. Caller holds mtx.
-void apply_stream_metadata(StoreState* st, const json& j) {
-    std::string media = j.value("media", std::string());
-    uint32_t sid = j.value("stream_id", 0u);
-    if (!stream_allowed(st, sid)) return;
-
-    if (media == "audio") {
+// The recorded stream's StreamMetadata -> codec params. Caller holds mtx.
+void apply_params(StoreState* st, const json& j) {
+    if (j.value("media", std::string()) == "audio") {
         AudioParams ap;
         ap.codec_id = j.value("codec_id", 0);
         ap.sample_rate = j.value("sample_rate", 0);
@@ -812,6 +794,30 @@ void apply_stream_metadata(StoreState* st, const json& j) {
     }
 }
 
+// Record stream `id` from here on. A clip of another stream ends. Caller holds mtx.
+void use_stream(StoreState* st, int64_t id) {
+    if (id == st->stream) return;
+    if (st->recording) cut_clip(st);
+    st->stream = id;
+    st->buffer.clear();
+    st->video = {};
+    st->audio = {};
+    st->other_stream_warned = false;
+    slog(st, ZM_LOG_INFO, "store: recording stream %lld", static_cast<long long>(id));
+    for (const auto& [media, j] : st->announced[static_cast<uint32_t>(id)]) apply_params(st, j);
+}
+
+// Caller holds mtx. The next frame acts on a changed choice.
+void handle_stream_metadata(StoreState* st, const json& j) {
+    const uint32_t sid = j.value("stream_id", 0u);
+    const std::string media = j.value("media", std::string());
+    if (media != "audio")
+        st->choice.announced(sid, j.value("width", 0), j.value("height", 0), j.value("streams", 0),
+                             av_gettime_relative());
+    st->announced[sid][media] = j;
+    if (st->stream == static_cast<int64_t>(sid)) apply_params(st, j);
+}
+
 void handle_event(StoreState* st, const char* json_event) {
     const json j = json::parse(json_event);
 
@@ -833,7 +839,7 @@ void handle_event(StoreState* st, const char* json_event) {
 
     if (j.value("event", std::string()) == "StreamMetadata") {
         std::lock_guard<std::mutex> lk(st->mtx);
-        apply_stream_metadata(st, j);
+        handle_stream_metadata(st, j);
         return;
     }
 
@@ -885,7 +891,7 @@ void handle_event(StoreState* st, const char* json_event) {
     if (!st->recording) {
         // The clip is named after the recorded stream, not the one the
         // trigger came from.
-        const int64_t rec = st->stream.load();
+        const int64_t rec = st->stream;
         open_recording(st, rec < 0 ? 0u : static_cast<uint32_t>(rec), type, /*with_preroll=*/true);
     }
     note();
@@ -978,6 +984,66 @@ void follow_timeline(StoreState* st, int64_t pts) {
     st->newest_pts = pts;
 }
 
+// One packet of the recorded stream. Caller holds mtx.
+void record_packet(StoreState* st, const zm_frame_hdr_t* hdr, const uint8_t* payload) {
+    const bool is_video = hdr->hw_type == (uint32_t)ZM_FRAME_COMPRESSED;
+    if (is_video) follow_timeline(st, (int64_t)hdr->pts_usec);
+
+    if (st->mode == Mode::Event) {
+        // (a) keep the rolling pre-roll buffer.
+        buffer_append(st, hdr, payload);
+        drive_event(st, hdr);
+        // (b) if recording, apply any assignment, write, check post-roll.
+        if (st->recording) {
+            apply_pending_assignment(st);
+            const bool written = write_packet(st, hdr->hw_type, (hdr->flags & 1u) != 0,
+                                              (int64_t)hdr->pts_usec, payload, hdr->bytes);
+            int64_t since = (int64_t)hdr->pts_usec - st->last_trigger_usec;
+            if (!written)
+                fail_clip(st);
+            else if (is_video && since > (int64_t)st->post_roll_sec * 1000000)
+                close_clip(st);
+        }
+    } else {
+        // continuous / both: open + rotate segments, write every frame.
+        drive_continuous(st, hdr);
+        if (st->recording) {
+            apply_pending_assignment(st);
+            if (!write_packet(st, hdr->hw_type, (hdr->flags & 1u) != 0,
+                              (int64_t)hdr->pts_usec, payload, hdr->bytes))
+                fail_clip(st);
+        }
+    }
+}
+
+// Media from the recorded stream only. Triggers are about the camera, not a
+// stream, so they don't come through here: motion on the sub stream records the
+// main. Caller holds mtx.
+void take_packet(StoreState* st, const void* buf, size_t size) {
+    const auto record = [st](const void* frame) {
+        const auto* hdr = static_cast<const zm_frame_hdr_t*>(frame);
+        if (st->stream != static_cast<int64_t>(hdr->stream_id)) return false;
+        record_packet(st, hdr, static_cast<const uint8_t*>(frame) + sizeof(zm_frame_hdr_t));
+        return true;
+    };
+    const uint32_t sid = static_cast<const zm_frame_hdr_t*>(buf)->stream_id;
+    const int64_t want = st->choice.for_frame(sid, av_gettime_relative());
+    if (want < 0) {
+        const auto* bytes = static_cast<const uint8_t*>(buf);
+        st->held.emplace_back(bytes, bytes + size);
+        return;
+    }
+    use_stream(st, want);
+    for (const auto& frame : st->held) record(frame.data());
+    st->held = {};
+    if (record(buf) || st->other_stream_warned) return;
+    st->other_stream_warned = true;
+    slog(st, ZM_LOG_INFO,
+         "store: not recording stream %u; this node records stream %lld. Set stream_filter to "
+         "choose, and add a store node per stream to record several.",
+         sid, static_cast<long long>(want));
+}
+
 void handle_frame(zm_plugin_t* plugin, const void* buf, size_t size) {
     auto* ctx = static_cast<StoreCtx*>(plugin->instance);
     if (!ctx || !ctx->state || !buf) return;
@@ -997,39 +1063,9 @@ void handle_frame(zm_plugin_t* plugin, const void* buf, size_t size) {
     bool is_audio = hdr->hw_type == (uint32_t)ZM_FRAME_COMPRESSED_AUDIO;
 
     if ((is_video || is_audio) && hdr->bytes > 0 &&
-        size >= sizeof(zm_frame_hdr_t) + hdr->bytes &&
-        stream_allowed(st, hdr->stream_id)) {
-        const uint8_t* payload =
-            static_cast<const uint8_t*>(buf) + sizeof(zm_frame_hdr_t);
-
+        size >= sizeof(zm_frame_hdr_t) + hdr->bytes) {
         std::lock_guard<std::mutex> lk(st->mtx);
-        if (is_video) follow_timeline(st, (int64_t)hdr->pts_usec);
-
-        if (st->mode == Mode::Event) {
-            // (a) keep the rolling pre-roll buffer.
-            buffer_append(st, hdr, payload);
-            drive_event(st, hdr);
-            // (b) if recording, apply any assignment, write, check post-roll.
-            if (st->recording) {
-                apply_pending_assignment(st);
-                const bool written = write_packet(st, hdr->hw_type, (hdr->flags & 1u) != 0,
-                                                  (int64_t)hdr->pts_usec, payload, hdr->bytes);
-                int64_t since = (int64_t)hdr->pts_usec - st->last_trigger_usec;
-                if (!written)
-                    fail_clip(st);
-                else if (is_video && since > (int64_t)st->post_roll_sec * 1000000)
-                    close_clip(st);
-            }
-        } else {
-            // continuous / both: open + rotate segments, write every frame.
-            drive_continuous(st, hdr);
-            if (st->recording) {
-                apply_pending_assignment(st);
-                if (!write_packet(st, hdr->hw_type, (hdr->flags & 1u) != 0,
-                                  (int64_t)hdr->pts_usec, payload, hdr->bytes))
-                    fail_clip(st);
-            }
-        }
+        take_packet(st, buf, size);
     }
 
     forward_downstream(st, buf, size);
@@ -1066,10 +1102,11 @@ int handle_start(zm_plugin_t* plugin, zm_host_api_t* host, void* host_ctx,
         // pipeline file that skips configure validation gets its first entry.
         if (j.contains("stream_filter") && j["stream_filter"].is_array() &&
             !j["stream_filter"].empty() && j["stream_filter"][0].is_number_unsigned()) {
-            st->stream.store(j["stream_filter"][0].get<uint32_t>());
+            st->stream = j["stream_filter"][0].get<uint32_t>();
+            st->choice.set(static_cast<uint32_t>(st->stream));
             if (j["stream_filter"].size() > 1)
                 slog(st, ZM_LOG_WARN, "store: stream_filter lists %zu streams; recording only stream %lld",
-                     j["stream_filter"].size(), static_cast<long long>(st->stream.load()));
+                     j["stream_filter"].size(), static_cast<long long>(st->stream));
         }
     } catch (...) {
         slog(st, ZM_LOG_ERROR, "store: invalid config JSON");

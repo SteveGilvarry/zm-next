@@ -2,6 +2,7 @@
 #include <gtest/gtest.h>
 #include "zm_plugin.h"
 #include "zm/dl_compat.hpp"
+#include <array>
 #include <vector>
 #include <fstream>
 #include <cstring>
@@ -112,8 +113,13 @@ TEST(DecodeFfmpeg, DecodesSampleH264) {
 
 // Loads the plugin, starts it with `config`, feeds each (stream_id, packet) in
 // order as a compressed frame, stops it, and returns decoded frames per stream.
+// `events` reach the plugin before the first packet.
 static std::map<uint32_t, std::vector<uint64_t>> decode_with(const std::string& config,
-                                           const std::vector<std::pair<uint32_t, const std::vector<uint8_t>*>>& feed) {
+                                           const std::vector<std::pair<uint32_t, const std::vector<uint8_t>*>>& feed,
+                                           const std::vector<std::string>& events = {}) {
+    static void (*event_cb)(void*, const char*);
+    static void* event_user;
+    event_cb = nullptr;
     path pluginPath = path(TEST_CMAKE_BINARY_DIR) / "plugins" / "decode_ffmpeg" /
                       (std::string("decode_ffmpeg") + ZM_PLUGIN_EXT);
     void* handle = zm_dlopen(pluginPath.string().c_str());
@@ -126,11 +132,19 @@ static std::map<uint32_t, std::vector<uint64_t>> decode_with(const std::string& 
     host.log = stub_log;
     host.publish_evt = stub_publish_evt;
     host.on_frame = stub_on_frame;
+    host.subscribe_evt = [](void*, void (*cb)(void*, const char*), void* user) -> void* {
+        event_cb = cb;
+        event_user = user;
+        return &event_cb;
+    };
+    host.unsubscribe_evt = [](void*, void*) { event_cb = nullptr; };
     {
         std::lock_guard<std::mutex> lk(out_mtx);
         frames_by_stream.clear();
     }
     EXPECT_EQ(plugin.start(&plugin, &host, nullptr, config.c_str()), 0);
+    for (const auto& e : events)
+        if (event_cb) event_cb(event_user, e.c_str());
     for (const auto& [stream, pkt] : feed) {
         std::vector<uint8_t> buf(sizeof(zm_frame_hdr_t) + pkt->size());
         auto* hdr = reinterpret_cast<zm_frame_hdr_t*>(buf.data());
@@ -247,7 +261,101 @@ TEST(DecodeFfmpeg, DecodesOneStreamPerNode) {
     EXPECT_EQ(two.count(0), 0u);
     ASSERT_TRUE(two.count(1));
     EXPECT_EQ(two.at(1), alone1.at(1));
+
+    // The capture says how large its streams are: the smallest is decoded, though
+    // stream 0 arrives first, unless stream_filter names another.
+    const std::vector<std::string> sizes = {
+        R"({"event":"StreamMetadata","media":"video","stream_id":0,"streams":2,"codec_id":12,"width":3840,"height":2160})",
+        R"({"event":"StreamMetadata","media":"video","stream_id":1,"streams":2,"codec_id":12,"width":64,"height":48})"};
+    const auto smallest = decode_with(config + "}", interleaved, sizes);
+    EXPECT_EQ(smallest.count(0), 0u);
+    ASSERT_TRUE(smallest.count(1));
+    EXPECT_EQ(smallest.at(1), alone1.at(1));
+    const auto named = decode_with(config + R"(,"stream_filter":[0]})", interleaved, sizes);
+    EXPECT_EQ(named.count(1), 0u);
+    ASSERT_TRUE(named.count(0));
+    EXPECT_EQ(named.at(0), alone0.at(0));
 }
+
+// With gpu_output and no hardware decoder, the consumer gets the decoder's own
+// picture, valid during the call, instead of a copy. Always 8-bit 4:2:0, which is
+// what the CPU detector reads.
+static std::vector<zm_gpu_frame_t> pictures;
+static std::vector<std::array<int, 3>> picture_info;   // format, width, height of the AVFrame
+static void keep_picture(void*, const void* frame, size_t sz) {
+    const auto* hdr = static_cast<const zm_frame_hdr_t*>(frame);
+    if (hdr->hw_type != ZM_HW_CPU || sz < sizeof(zm_frame_hdr_t) + sizeof(zm_gpu_frame_t)) return;
+    zm_gpu_frame_t g;
+    memcpy(&g, static_cast<const uint8_t*>(frame) + sizeof(zm_frame_hdr_t), sizeof(g));
+    const auto* f = reinterpret_cast<const AVFrame*>(g.av_frame);
+    pictures.push_back(g);
+    picture_info.push_back({f->format, f->width, f->height});
+}
+
+static void picture_test(const char* codec, AVPixelFormat fmt, int expect_fmt) {
+    pictures.clear();
+    picture_info.clear();
+    const AVCodec* enc = avcodec_find_encoder_by_name(codec);
+    ASSERT_NE(enc, nullptr);
+    AVCodecContext* c = avcodec_alloc_context3(enc);
+    c->width = 64;
+    c->height = 48;
+    c->pix_fmt = fmt;
+    c->time_base = AVRational{1, 25};
+    c->max_b_frames = 0;
+    c->strict_std_compliance = FF_COMPLIANCE_UNOFFICIAL;
+    ASSERT_EQ(avcodec_open2(c, enc, nullptr), 0);
+    AVFrame* f = av_frame_alloc();
+    f->format = fmt;
+    f->width = 64;
+    f->height = 48;
+    ASSERT_EQ(av_frame_get_buffer(f, 0), 0);
+    for (int p = 0; p < 3; ++p) memset(f->data[p], 128, static_cast<size_t>(f->linesize[p]) * (p ? 24 : 48));
+    AVPacket* pkt = av_packet_alloc();
+
+    path so = path(TEST_CMAKE_BINARY_DIR) / "plugins" / "decode_ffmpeg" / (std::string("decode_ffmpeg") + ZM_PLUGIN_EXT);
+    void* handle = zm_dlopen(so.string().c_str());
+    ASSERT_NE(handle, nullptr) << zm_dlerror();
+    zm_plugin_t plugin{};
+    ((void (*)(zm_plugin_t*))zm_dlsym(handle, "zm_plugin_init"))(&plugin);
+    zm_host_api_t host = {0};
+    host.log = stub_log;
+    host.publish_evt = stub_publish_evt;
+    host.on_frame = keep_picture;
+    const std::string cfg = std::string(R"({"threads":1,"hwaccel":"none","gpu_output":true,"codec":")") + codec + "\"}";
+    ASSERT_EQ(plugin.start(&plugin, &host, nullptr, cfg.c_str()), 0);
+    for (int n = 0; n < 4; ++n) {
+        f->pts = n;
+        avcodec_send_frame(c, f);
+        while (avcodec_receive_packet(c, pkt) == 0) {
+            std::vector<uint8_t> buf(sizeof(zm_frame_hdr_t) + pkt->size);
+            zm_frame_hdr_t h{};
+            h.hw_type = ZM_FRAME_COMPRESSED;
+            h.bytes = static_cast<uint32_t>(pkt->size);
+            memcpy(buf.data(), &h, sizeof(h));
+            memcpy(buf.data() + sizeof(h), pkt->data, pkt->size);
+            plugin.on_frame(&plugin, buf.data(), buf.size());
+            av_packet_unref(pkt);
+        }
+    }
+    plugin.stop(&plugin);
+    zm_dlclose(handle);
+    av_packet_free(&pkt);
+    av_frame_free(&f);
+    avcodec_free_context(&c);
+    ASSERT_GE(pictures.size(), 3u);
+    for (size_t i = 0; i < pictures.size(); ++i) {
+        EXPECT_EQ(pictures[i].width, 64u);
+        EXPECT_EQ(pictures[i].height, 48u);
+        EXPECT_NE(pictures[i].plane_ptr[2], 0u);
+        EXPECT_EQ(static_cast<int>(pictures[i].pix_fmt), expect_fmt);
+        EXPECT_EQ(picture_info[i], (std::array<int, 3>{expect_fmt, 64, 48}));
+    }
+}
+
+TEST(DecodeFfmpeg, SoftwarePictureIsHandedOverWithoutACopy) { picture_test("mpeg4", AV_PIX_FMT_YUV420P, AV_PIX_FMT_YUV420P); }
+TEST(DecodeFfmpeg, OtherPictureFormatsAreConvertedFirst) { picture_test("mjpeg", AV_PIX_FMT_YUVJ422P, AV_PIX_FMT_YUV420P); }
+
 int main(int argc, char** argv) {
     ::testing::InitGoogleTest(&argc, argv);
     return RUN_ALL_TESTS();

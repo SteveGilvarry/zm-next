@@ -24,10 +24,13 @@ only happens for frames with enough changed cells.
 | `metal` | VideoToolbox (`hwaccel: videotoolbox`), CVPixelBuffer imported with `CVMetalTextureCache` | Metal downsample + diff kernels, ping-pong grids on device | Metal NV12->CHW letterbox -> ORT CoreML EP (Neural Engine) | `-DZM_WITH_METAL=ON` (Apple only) | M4 Pro. Bench: 0 mismatches vs CPU over 120 frames. Pipeline: this document. |
 | `vaapi` | VAAPI | `scale_vaapi` VPP downsample | ORT | `-DZM_WITH_VAAPI=ON` | Ryzen iGPU, 196 detections in `bench/bench_vaapi.cpp`. Needs vcpkg FFmpeg with VAAPI. |
 | `vulkan` | VAAPI -> dma_buf import | Vulkan compute, 0 mismatches, 0.13 ms at 720p | Vulkan preprocess -> ncnn-Vulkan | `-DZM_WITH_VULKAN=ON` | Prototypes in `bench/vk/`; backend compiles, not run end to end in a pipeline. |
+| `cpu` | Software, one thread | Same 8 px luma grid, on the CPU | CPU letterbox -> `zm-infer` (required) | always built (not Windows) | RTX 5070 Ti host, real camera and three daytime clips; see `docs/Performance.md`. |
 | `openvino` | -- | -- | OpenVINO EP | `-DZM_WITH_OPENVINO=ON` | Compiles. Never run. |
 
 `hw: "auto"` (the default) tries `metal` on Apple and `cuda, vaapi, vulkan, openvino` elsewhere until
-one is compiled in and available, then derives the inner decoder's `hwaccel` from the choice.
+one is compiled in and available, then derives the inner decoder's `hwaccel` from the choice. With
+`infer_endpoint` set it first waits for the camera's stream sizes and takes `cpu` for a stream of
+1280x720 or smaller, so that a worker analysing a sub stream never creates a GPU context.
 
 ## Measured: the Apple motion gate in a real pipeline
 
@@ -106,9 +109,9 @@ output.
 
 `zm_gpu_frame_t` (`core/include/zm_plugin.h`) describes a GPU surface: per-plane device pointers and
 pitches, dims, native pix_fmt, and the owning `AVFrame*`, valid for the synchronous `on_frame` call.
-When a frame's `hw_type` is `ZM_HW_CUDA` or `ZM_HW_VTB`, the `on_frame` payload is this descriptor,
-not pixel bytes. `decode_ffmpeg` emits it only with `gpu_output: true` and `hwaccel` `cuda` or
-`videotoolbox`; the `AVFrame` is unref'd when that `on_frame` returns, so only a consumer that
+When a frame's `hw_type` is `ZM_HW_CUDA`, `ZM_HW_VTB` or `ZM_HW_CPU`, the `on_frame` payload is this
+descriptor, not pixel bytes. `decode_ffmpeg` emits it only with `gpu_output: true` and `hwaccel`
+`cuda`, `videotoolbox` or `none` (its own software picture, always 8-bit 4:2:0); the `AVFrame` is unref'd when that `on_frame` returns, so only a consumer that
 acquires it inside the call (`decode_detect`'s `on_decoded` → `HwBackend::acquire`) may use it.
 `StageRunner` queues copy the descriptor bytes, not the surface, so a descriptor must never cross a
 stage boundary. GPU surface handles are process-local, so they can't leave the worker either.

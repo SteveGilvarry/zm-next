@@ -1,11 +1,11 @@
 cmake_minimum_required(VERSION 3.16)
 project(decode_detect LANGUAGES CXX)
 
-# Fused hardware decode + on-device detect in one synchronous stage. Built when a
-# GPU/accelerator HwBackend is enabled: CUDA (Linux/NVIDIA) or Metal (Apple). The
-# HwBackend impls + postprocess are reused from ../detect_onnx.
-if(NOT ZM_WITH_CUDA AND NOT (APPLE AND ZM_WITH_METAL))
-    return()
+# Fused decode + detect in one synchronous stage. The CPU backend (software decode,
+# inference in zm-infer) is always there; CUDA (Linux/NVIDIA) and Metal (Apple) are
+# added when enabled. The HwBackend impls + postprocess are reused from ../detect_onnx.
+if(WIN32)
+    return()   # dlopen of the inner decoder, and zm-infer, are POSIX only
 endif()
 
 find_package(nlohmann_json REQUIRED)
@@ -26,15 +26,17 @@ set(DET ${CMAKE_SOURCE_DIR}/plugins/detect_onnx)
 # SHARED on Apple (so the output is decode_detect.dylib, which the loader resolves);
 # MODULE elsewhere — matching the other plugins.
 if(APPLE)
-    add_library(decode_detect SHARED decode_detect.cpp ${DET}/hw_backend.cpp)
+    add_library(decode_detect SHARED decode_detect.cpp ${DET}/hw_backend.cpp ${DET}/hw_backend_cpu.cpp)
 else()
-    add_library(decode_detect MODULE decode_detect.cpp ${DET}/hw_backend.cpp)
+    add_library(decode_detect MODULE decode_detect.cpp ${DET}/hw_backend.cpp ${DET}/hw_backend_cpu.cpp)
 endif()
 
 target_include_directories(decode_detect PRIVATE
-    ${CMAKE_SOURCE_DIR}/core/include ${DET} ${DD_ORT_INCLUDE})
+    ${CMAKE_SOURCE_DIR}/core/include ${CMAKE_SOURCE_DIR}/plugins/common ${DET} ${DD_ORT_INCLUDE} ${ZM_FFMPEG_INCLUDES})
+target_compile_definitions(decode_detect PRIVATE ZM_WITH_CPU_BACKEND)
+target_link_directories(decode_detect PRIVATE ${ZM_FFMPEG_LIBDIRS})
 target_link_libraries(decode_detect PRIVATE
-    zmcore nlohmann_json::nlohmann_json ${DD_ORT_LIB} ${CMAKE_DL_LIBS})
+    zmcore nlohmann_json::nlohmann_json zm_infer_remote ${DD_ORT_LIB} ${ZM_FFMPEG_LIBS} ${CMAKE_DL_LIBS})
 
 # ── CUDA backend (Linux/NVIDIA) ──────────────────────────────────────────────
 if(ZM_WITH_CUDA)
@@ -43,7 +45,7 @@ if(ZM_WITH_CUDA)
     pkg_check_modules(DDAV REQUIRED IMPORTED_TARGET libavutil)
     target_sources(decode_detect PRIVATE
         ${DET}/hw_backend_cuda.cpp ${DET}/detect_cuda.cu ${DET}/detect_cuda.cpp ${DET}/detect_engine.cpp)
-    target_link_libraries(decode_detect PRIVATE CUDA::cudart PkgConfig::DDAV zm_infer_remote)
+    target_link_libraries(decode_detect PRIVATE CUDA::cudart PkgConfig::DDAV)
     set_target_properties(decode_detect PROPERTIES
         CUDA_STANDARD 17 CUDA_ARCHITECTURES "${CMAKE_CUDA_ARCHITECTURES}")
 endif()
@@ -54,10 +56,7 @@ if(APPLE AND ZM_WITH_METAL)
     target_sources(decode_detect PRIVATE ${DET}/hw_backend_metal.mm)
     set_source_files_properties(${DET}/hw_backend_metal.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     target_compile_definitions(decode_detect PRIVATE ZM_WITH_METAL)
-    # The Metal backend holds the VideoToolbox surface via AVFrame.
-    target_include_directories(decode_detect PRIVATE ${ZM_FFMPEG_INCLUDES})
-    target_link_directories(decode_detect PRIVATE ${ZM_FFMPEG_LIBDIRS})
-    target_link_libraries(decode_detect PRIVATE ${ZM_FFMPEG_LIBS}
+    target_link_libraries(decode_detect PRIVATE
         "-framework Metal" "-framework CoreVideo" "-framework VideoToolbox"
         "-framework CoreMedia" "-framework Foundation" "-framework QuartzCore")
 endif()
@@ -84,5 +83,13 @@ target_link_libraries(test_gate_tuner PRIVATE GTest::gtest_main)
 set_target_properties(test_gate_tuner PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 add_test(NAME DecodeDetectGateTunerTest COMMAND $<TARGET_FILE:test_gate_tuner>)
 
-# Windows: ONNX Runtime's DLLs beside the plugin (see plugins/CMakeLists.txt).
-zm_deploy_onnxruntime(decode_detect)
+# The whole plugin on the CPU backend, with a zm-infer stand-in.
+add_executable(test_decode_detect tests/test_decode_detect.cpp)
+target_compile_definitions(test_decode_detect PRIVATE
+    PLUGIN_FILE="$<TARGET_FILE:decode_detect>" DECODE_FILE="$<TARGET_FILE:decode_ffmpeg>")
+target_include_directories(test_decode_detect PRIVATE ${CMAKE_SOURCE_DIR}/core/include ${ZM_FFMPEG_INCLUDES})
+target_link_directories(test_decode_detect PRIVATE ${ZM_FFMPEG_LIBDIRS})
+target_link_libraries(test_decode_detect PRIVATE zm_infer_remote GTest::gtest_main ${ZM_FFMPEG_LIBS} ${CMAKE_DL_LIBS})
+set_target_properties(test_decode_detect PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+add_dependencies(test_decode_detect decode_detect decode_ffmpeg)
+add_test(NAME DecodeDetectPluginTest COMMAND $<TARGET_FILE:test_decode_detect>)

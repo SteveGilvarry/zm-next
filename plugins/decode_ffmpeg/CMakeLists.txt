@@ -30,6 +30,7 @@ if(NOT MSVC)
     target_compile_options(decode_ffmpeg PRIVATE "-fvisibility=hidden")
 endif()
 target_compile_features(decode_ffmpeg PRIVATE cxx_std_20)
+target_include_directories(decode_ffmpeg PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../common)
 target_link_libraries(decode_ffmpeg PRIVATE ${ZM_FFMPEG_LIBS} zmcore swscale)
 if(ZM_WITH_CUDA)
     # <cuda.h> for the types only; the driver library is loaded at run time.

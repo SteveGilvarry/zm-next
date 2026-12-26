@@ -67,14 +67,17 @@
     "gpu_output": {
       "type": "boolean",
       "default": false,
-      "description": "Emit CUDA or VideoToolbox frames as GPU descriptors valid only during the on_frame call."
+      "description": "Emit CUDA or VideoToolbox frames, and software frames when hwaccel is none, as descriptors valid only during the on_frame call."
     }
   },
   "x-not-config": [
     "codec_id",
     "event",
     "extradata",
+    "height",
     "media",
-    "stream_id"
+    "stream_id",
+    "streams",
+    "width"
   ]
 }

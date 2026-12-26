@@ -96,6 +96,7 @@ void publish_stream_metadata(CaptureFileContext* ctx, const AVCodecParameters* c
         {"event", "StreamMetadata"},
         {"media", media},
         {"stream_id", ctx->stream_id},
+        {"streams", 1},
         {"codec_id", static_cast<int>(codecpar->codec_id)},
         {"width", codecpar->width},
         {"height", codecpar->height},

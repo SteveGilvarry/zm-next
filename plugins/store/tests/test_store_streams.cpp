@@ -3,6 +3,8 @@
 // sub stream is decoded for motion, so the alarm names the sub stream.
 #include "store_harness.hpp"
 
+#include <map>
+
 using namespace store_test;
 
 namespace {
@@ -22,8 +24,8 @@ std::vector<ClipInfo> run_store(const std::string& filter, uint32_t trigger_stre
                 {"pre_roll_sec", 1}, {"post_roll_sec", 5}, {"max_buffer_sec", 3}};
     if (!filter.empty()) cfg["stream_filter"] = json::parse(filter);
     StoreNode store(cfg);
-    store.event(metadata(1, sub));
-    store.event(metadata(0, main));
+    store.event(metadata(1, sub, 2));
+    store.event(metadata(0, main, 2));
     for (int n = 0; n < 48; ++n) {
         if (n == 24) store.event({{"type", "motion"}, {"stream_id", trigger_stream}, {"score", 40}});
         store.packet(0, main.packets[n], n * 40000LL);
@@ -46,15 +48,53 @@ TEST(StoreStreams, TriggerOnSubStreamRecordsMainStream) {
         << clips[0].path;
 }
 
-// No stream_filter: the first stream seen (the sub's metadata came first) is the
-// one recorded, alone, never both streams in one track.
-TEST(StoreStreams, WithoutFilterRecordsFirstStreamSeen) {
-    const auto clips = run_store("", 0, "first_seen");
+// No stream_filter: the largest stream is recorded, though the sub's metadata
+// came first, and alone, never both streams in one track.
+TEST(StoreStreams, WithoutFilterRecordsTheLargestStream) {
+    const auto clips = run_store("", 0, "largest");
     ASSERT_EQ(clips.size(), 1u);
     EXPECT_EQ(clips[0].streams, 1u);
-    EXPECT_EQ(clips[0].width, 48);
+    EXPECT_EQ(clips[0].width, 96);
     // 24 frames after the trigger plus up to 1 s of pre-roll: a clip with both
     // streams would hold about twice as many.
     EXPECT_GE(clips[0].packets, 24);
     EXPECT_LE(clips[0].packets, 24 + 26);
+}
+
+// The main stream is up first. What it sends while the other stream is still
+// connecting is recorded too, from its opening keyframe.
+TEST(StoreStreams, NothingIsLostWhileTheOtherStreamConnects) {
+    const Clip main = encode_clip(96, 64, 48);
+    const Clip sub = encode_clip(48, 32, 48);
+    TempRoot root("held");
+    StoreNode store({{"root", root.path.generic_string()}, {"monitor_id", 7}});
+    store.event(metadata(0, main, 2));
+    for (int n = 0; n < 48; ++n) {
+        if (n == 20) store.event(metadata(1, sub, 2));
+        store.packet(0, main.packets[n], n * 40000LL);
+        if (n >= 20) store.packet(1, sub.packets[n - 20], n * 40000LL);
+    }
+    store.stop();
+    const auto clips = clips_under(root.path);
+    ASSERT_EQ(clips.size(), 1u);
+    EXPECT_EQ(clips[0].width, 96);
+    EXPECT_EQ(clips[0].packets, 48);
+}
+
+// A larger stream that turns up late is recorded from then on, in its own file.
+TEST(StoreStreams, MovesToALargerStreamThatComesLater) {
+    const Clip main = encode_clip(96, 64, 24);
+    const Clip sub = encode_clip(48, 32, 48);
+    TempRoot root("late");
+    StoreNode store({{"root", root.path.generic_string()}, {"monitor_id", 7}});
+    store.event(metadata(1, sub, 1));
+    for (int n = 0; n < 48; ++n) {
+        if (n == 24) store.event(metadata(0, main, 2));
+        store.packet(1, sub.packets[n], n * 40000LL);
+        if (n >= 24) store.packet(0, main.packets[n - 24], n * 40000LL);
+    }
+    store.stop();
+    std::map<int, int> packets_by_width;
+    for (const auto& c : clips_under(root.path)) packets_by_width[c.width] += c.packets;
+    EXPECT_EQ(packets_by_width, (std::map<int, int>{{48, 24}, {96, 24}}));
 }

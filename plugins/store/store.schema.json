@@ -73,7 +73,6 @@
     }
   },
   "x-not-config": [
-    "error",
     "active",
     "alarm_cause",
     "cause",
@@ -85,6 +84,7 @@
     "descriptions",
     "dir",
     "duration_usec",
+    "error",
     "event",
     "event_id",
     "extradata",
@@ -99,6 +99,7 @@
     "sample_rate",
     "score",
     "stream_id",
+    "streams",
     "text",
     "triggers",
     "type",

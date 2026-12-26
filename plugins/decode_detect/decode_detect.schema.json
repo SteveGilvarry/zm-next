@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "decode_detect",
-  "description": "Decodes video on the GPU, applies an optional motion gate and runs object detection in a single stage, publishing detection events.",
+  "description": "Decodes video on the GPU, or on the CPU for a small stream with zm-infer, applies an optional motion gate and runs object detection in a single stage, publishing detection events.",
   "x-plugin-kind": "decode_detect",
   "x-plugin-version": "1.0.0",
   "type": "object",
@@ -177,12 +177,13 @@
         "minimum": 0
       },
       "default": [],
-      "description": "The one stream id to decode and detect on; empty uses the first stream seen. Add a node per stream to analyse several."
+      "description": "The one stream id to decode and detect on; empty uses the camera's lowest-resolution stream. Add a node per stream to analyse several."
     },
     "hw": {
       "type": "string",
       "enum": [
         "auto",
+        "cpu",
         "cuda",
         "metal",
         "vaapi",
@@ -190,7 +191,7 @@
         "openvino"
       ],
       "default": "auto",
-      "description": "Hardware backend; auto picks metal on Apple and tries cuda, vaapi, vulkan, openvino elsewhere."
+      "description": "Backend. cpu decodes in software and needs infer_endpoint; it suits small streams and holds no GPU memory. auto picks cpu when infer_endpoint is set and the stream is 1280x720 or smaller; otherwise metal on Apple and the first of cuda, vaapi, vulkan, openvino elsewhere."
     },
     "decode_path": {
       "type": "string",
@@ -217,6 +218,9 @@
   ],
   "x-not-config": [
     "detections",
+    "event",
+    "height",
+    "media",
     "gpu_output",
     "hwaccel",
     "output_format",
@@ -224,6 +228,9 @@
     "regions",
     "scale",
     "stream_id",
+    "streams",
+    "threads",
+    "width",
     "frame_w",
     "frame_h"
   ]

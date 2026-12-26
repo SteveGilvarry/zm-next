@@ -131,3 +131,9 @@ target_include_directories(test_on_demand PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/co
 target_link_libraries(test_on_demand PRIVATE GTest::gtest_main nlohmann_json::nlohmann_json)
 set_target_properties(test_on_demand PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 add_test(NAME OnDemandCommandTest COMMAND $<TARGET_FILE:test_on_demand>)
+
+add_executable(test_stream_choice common/tests/test_stream_choice.cpp)
+target_include_directories(test_stream_choice PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/common)
+target_link_libraries(test_stream_choice PRIVATE GTest::gtest_main)
+set_target_properties(test_stream_choice PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+add_test(NAME StreamChoiceTest COMMAND $<TARGET_FILE:test_stream_choice>)

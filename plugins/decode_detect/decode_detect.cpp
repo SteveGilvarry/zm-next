@@ -1,10 +1,11 @@
-// decode_detect — fused NVDEC decode + on-device detection in ONE synchronous
-// stage. It dlopens an internal decode_ffmpeg (CUDA) and, for each decoded surface
-// (delivered synchronously on the same thread), runs the HwBackend detect path
-// (motion -> preprocess -> infer) and publishes "detection" events. Because decode
-// and detect share one call, the GPU surface never crosses a StageRunner queue, so
-// the zero-copy path works in the real threaded pipeline. Swap "hw" to target a
-// different backend (cuda today; metal/openvino/rocm later).
+// decode_detect — fused decode + detection in ONE synchronous stage. It dlopens an
+// internal decode_ffmpeg and, for each decoded surface (delivered synchronously on
+// the same thread), runs the HwBackend detect path (motion -> preprocess -> infer)
+// and publishes "detection" events. Because decode and detect share one call, the
+// surface never crosses a StageRunner queue, so the zero-copy path works in the
+// real threaded pipeline. "hw" picks the backend. With zm-infer (infer_endpoint),
+// "auto" decodes a small stream on the CPU: a GPU context would cost each camera
+// hundreds of MB to save it a percent or so of one core.
 //
 // Config: model_path, input_size(640), conf_threshold(0.25), roi_motion(false),
 //         motion{downsample, pixel_threshold, min_cells, luma_jump, max_regions}
@@ -19,15 +20,19 @@
 #include "hw_backend.hpp"
 #include "zone_filter.hpp"
 #include "gate_tuner.hpp"
+#include "stream_choice.hpp"
 #include "zm/platform.hpp"
 #include <nlohmann/json.hpp>
 
 #include <dlfcn.h>
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -46,7 +51,23 @@ static const char* kCoco[80] = {
     "microwave","oven","toaster","sink","refrigerator","book","clock","vase","scissors","teddy bear",
     "hair drier","toothbrush"};
 
+// The largest picture "auto" decodes on the CPU.
+constexpr int64_t kCpuPixels = 1280 * 720;
+
+// What the capture has said about its streams. "auto" waits for this to choose a
+// backend. Leaked on stop, as an event may still be on its way in.
+struct Announced {
+    std::mutex mtx;
+    bool running = true;
+    zm::StreamChoice choice{zm::StreamChoice::Prefer::Smallest};   // as the inner decoder chooses
+    struct Stream { std::string event; int64_t pixels = 0; };
+    std::map<uint32_t, Stream> streams;
+};
+
 struct Ctx {
+    Announced* announced = nullptr; void* announcedSub = nullptr;   // set while "auto" waits
+    std::string hw = "auto", decPath, codec, inferEndpoint;
+    zm::hw::MotionParams motion;
     zm_host_api_t* host = nullptr; void* hostCtx = nullptr;
     void* decLib = nullptr; zm_plugin_t dec{}; bool decStarted = false;
     zm_host_api_t decHost{};
@@ -191,9 +212,9 @@ void onFault(Ctx* c, const std::string& why) {
 // thread as on_frame(), so the GPU surface is valid for the whole detect.
 void detectFrame(Ctx* c, const void* buf, size_t size) {
     const auto* hdr = static_cast<const zm_frame_hdr_t*>(buf);
-    // Accept any zero-copy GPU surface descriptor (CUDA or VideoToolbox); the
-    // backend's acquire() interprets it for its platform.
-    if (!c->be || (hdr->hw_type != ZM_HW_CUDA && hdr->hw_type != ZM_HW_VTB) ||
+    // Accept any surface descriptor (CUDA, VideoToolbox, or the CPU backend's
+    // software picture); the backend's acquire() interprets it for its platform.
+    if (!c->be || (hdr->hw_type != ZM_HW_CUDA && hdr->hw_type != ZM_HW_VTB && hdr->hw_type != ZM_HW_CPU) ||
         size < sizeof(zm_frame_hdr_t) + sizeof(zm_gpu_frame_t)) return;
     const auto* g = reinterpret_cast<const zm_gpu_frame_t*>(static_cast<const uint8_t*>(buf) + sizeof(zm_frame_hdr_t));
     auto& be = *c->be;
@@ -275,18 +296,150 @@ void on_decoded(void* vc, const void* buf, size_t size) {
 // log / event sub-pub through to the real host so the decoder still learns codec
 // from StreamMetadata; route its output frames to on_decoded().
 void fwd_log(void* hc, zm_log_level_t lvl, const char* m) { Ctx* c = (Ctx*)hc; if (c->host && c->host->log) c->host->log(c->hostCtx, lvl, m); }
-void* fwd_sub(void* hc, void (*cb)(void*, const char*), void* u) { Ctx* c = (Ctx*)hc; return (c->host && c->host->subscribe_evt) ? c->host->subscribe_evt(c->hostCtx, cb, u) : nullptr; }
+void* fwd_sub(void* hc, void (*cb)(void*, const char*), void* u) {
+    Ctx* c = (Ctx*)hc;
+    void* sub = (c->host && c->host->subscribe_evt) ? c->host->subscribe_evt(c->hostCtx, cb, u) : nullptr;
+    if (c->announced) {
+        // The capture spoke before this decoder existed: repeat it.
+        std::vector<std::string> heard;
+        {
+            std::lock_guard<std::mutex> lk(c->announced->mtx);
+            for (const auto& [id, st] : c->announced->streams) heard.push_back(st.event);
+        }
+        for (const auto& ev : heard) cb(u, ev.c_str());
+    }
+    return sub;
+}
 void fwd_unsub(void* hc, void* h) { Ctx* c = (Ctx*)hc; if (c->host && c->host->unsubscribe_evt) c->host->unsubscribe_evt(c->hostCtx, h); }
 void fwd_pub(void* hc, const char* j) { Ctx* c = (Ctx*)hc; if (c->host && c->host->publish_evt) c->host->publish_evt(c->hostCtx, j); }
+
+int64_t nowUs() {
+    return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+void dropAnnounced(Ctx* c) {
+    if (!c->announced) return;
+    if (c->announcedSub && c->host->unsubscribe_evt) c->host->unsubscribe_evt(c->hostCtx, c->announcedSub);
+    std::lock_guard<std::mutex> lk(c->announced->mtx);
+    c->announced->running = false;
+    c->announced->streams.clear();
+    c->announced = nullptr;
+}
+
+// Make the backend and the decoder that feeds it.
+void openBackend(Ctx* c, const std::string& hw) {
+    // Resolve "auto" to the platform's preferred backend, trying in order until one
+    // is both compiled in and available (make_backend returns null otherwise).
+    std::vector<std::string> order;
+    if (hw == "auto") {
+#if defined(__APPLE__)
+        order = {"metal"};
+#else
+        order = {"cuda", "vaapi", "vulkan", "openvino"};
+#endif
+    } else {
+        order = {hw};
+    }
+    std::string chosen;
+    for (const auto& k : order) { c->be = zm::hw::make_backend(k); if (c->be) { chosen = k; break; } }
+    if (!c->be) { ZM_LOG_ERROR("decode_detect: no backend for hw='%s' (pass-through)", hw.c_str()); publishDegraded(c, true, "no GPU backend for hw=" + hw); return; }
+    if (!c->inferEndpoint.empty()) {
+        if (c->be->set_option("infer_endpoint", c->inferEndpoint)) {
+            c->be->set_event_sink([c](const std::string& ev) {
+                if (c->host && c->host->publish_evt) c->host->publish_evt(c->hostCtx, ev.c_str());
+            });
+            ZM_LOG_INFO("decode_detect: inference via zm-infer at %s (gpu %d); no local session",
+                        c->inferEndpoint.c_str(), c->gpuId);
+        } else {
+            ZM_LOG_WARN("decode_detect: the %s backend has no remote inference; using a local session", chosen.c_str());
+        }
+    }
+    if (!c->be->load_model(c->model, c->net)) {
+        ZM_LOG_ERROR("decode_detect: load_model('%s') failed", c->model.c_str());
+        publishDegraded(c, true, "the model did not load: " + c->model);
+    }
+    c->be->set_motion_params(c->motion);
+    if (const char* dump = std::getenv("ZM_GATE_DUMP"); dump && *dump) {
+        c->gateDump = std::fopen(dump, "w");
+        if (!c->gateDump) ZM_LOG_WARN("decode_detect: cannot write ZM_GATE_DUMP file %s", dump);
+    }
+
+    // The inner decode's hwaccel must produce the surface kind the backend expects.
+    auto hwaccelFor = [](const std::string& b) -> std::string {
+        if (b == "metal")  return "videotoolbox";
+        if (b == "cuda")   return "cuda";
+        if (b == "vaapi" || b == "vulkan") return "vaapi";
+        return "none";
+    };
+    const std::string decHwaccel = hwaccelFor(chosen);
+
+    c->decLib = dlopen(c->decPath.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (!c->decLib) { ZM_LOG_ERROR("decode_detect: dlopen %s: %s", c->decPath.c_str(), dlerror()); return; }
+    auto init = (void(*)(zm_plugin_t*))dlsym(c->decLib, "zm_plugin_init");
+    if (!init) { ZM_LOG_ERROR("decode_detect: zm_plugin_init missing in decode"); return; }
+    init(&c->dec);
+    c->decHost.log = fwd_log; c->decHost.on_frame = on_decoded; c->decHost.publish_evt = fwd_pub;
+    c->decHost.subscribe_evt = fwd_sub; c->decHost.unsubscribe_evt = fwd_unsub;
+    // gpu_output: on_decoded consumes each surface inside the decoder's on_frame
+    // call, which is the one case where passing the GPU descriptor is safe.
+    json dcfg; dcfg["hwaccel"] = decHwaccel; dcfg["output_format"] = "yuv420p"; dcfg["scale"] = "orig";
+    dcfg["gpu_output"] = true;
+    if (chosen == "cpu") dcfg["threads"] = 1;   // a small stream; more threads only cost memory and delay
+    if (!c->codec.empty()) dcfg["codec"] = c->codec;
+    if (!c->streamFilter.empty()) dcfg["stream_filter"] = {c->streamFilter.front()};
+    if (c->dec.start(&c->dec, &c->decHost, c, dcfg.dump().c_str()) == 0) c->decStarted = true;
+    else {
+        ZM_LOG_ERROR("decode_detect: internal decode start failed");
+        publishDegraded(c, true, "the decoder did not start");
+    }
+
+    ZM_LOG_INFO("decode_detect: fused decode+detect via %s backend (hwaccel=%s, roi_motion=%d, "
+                "motion{ds=%d thr=%d min_cells=%d luma_jump=%d max_regions=%d}; 0 = backend default; "
+                "persist_frames=%d self_tune=%d)",
+                chosen.c_str(), decHwaccel.c_str(), static_cast<int>(c->roiMotion),
+                c->motion.downsample, c->motion.pixel_threshold, c->motion.min_cells, c->motion.luma_jump, c->motion.max_regions,
+                c->tuner.config().persist_frames, static_cast<int>(c->tuner.config().teach));
+}
+
+// The capture described a video stream.
+void onAnnounced(void* user, const char* text) {
+    auto* a = static_cast<Announced*>(user);
+    if (!text) return;
+    const auto j = json::parse(text, nullptr, false);
+    if (!j.is_object() || j.value("event", json()) != "StreamMetadata" || j.value("media", json("video")) != "video" ||
+        !j.contains("stream_id") || !j["stream_id"].is_number_unsigned()) return;
+    const auto number = [&j](const char* key) { const auto it = j.find(key); return it != j.end() && it->is_number_integer() ? it->get<int>() : 0; };
+    const int w = number("width"), h = number("height");
+    std::lock_guard<std::mutex> lk(a->mtx);
+    if (!a->running) return;
+    const auto id = j["stream_id"].get<uint32_t>();
+    a->streams[id] = {text, static_cast<int64_t>(w) * h};
+    a->choice.announced(id, w, h, number("streams"), nowUs());
+}
+
+// "auto" with zm-infer: open the backend once it is known which stream this node
+// will use. False while it is not.
+bool openForStream(Ctx* c, uint32_t frameStream) {
+    int64_t pixels = 0;
+    {
+        std::lock_guard<std::mutex> lk(c->announced->mtx);
+        const int64_t want = c->announced->choice.for_frame(frameStream, nowUs());
+        if (want < 0) return false;
+        const auto it = c->announced->streams.find(static_cast<uint32_t>(want));
+        if (it != c->announced->streams.end()) pixels = it->second.pixels;
+    }
+    openBackend(c, pixels > 0 && pixels <= kCpuPixels ? "cpu" : "auto");
+    dropAnnounced(c);
+    return true;
+}
 
 int start(zm_plugin_t* plugin, zm_host_api_t* host, void* host_ctx, const char* json_cfg) {
     auto* c = new Ctx(); c->host = host; c->hostCtx = host_ctx;
     zm_plugin_set_log_context(host, host_ctx);
-    std::string hw = "auto", decPath, codec, inferEndpoint;
-    zm::hw::MotionParams mp;
+    zm::hw::MotionParams& mp = c->motion;
     // Beside the executable, like every other plugin, so the worker's working
     // directory does not matter.
-    decPath = zm::plugins_dir() + "/decode_ffmpeg/decode_ffmpeg" ZM_PLUGIN_EXT;
+    c->decPath = zm::plugins_dir() + "/decode_ffmpeg/decode_ffmpeg" ZM_PLUGIN_EXT;
     try {
         auto j = json::parse(json_cfg ? json_cfg : "{}");
         c->model = j.value("model_path", std::string());
@@ -324,90 +477,30 @@ int start(zm_plugin_t* plugin, zm_host_api_t* host, void* host_ctx, const char* 
             for (const auto& n : j["class_names"]) c->classNames.push_back(n.is_string() ? n.get<std::string>() : "object");
         if (j.contains("class_filter") && j["class_filter"].is_array()) c->classes = j["class_filter"].get<std::vector<int>>();
         if (j.contains("stream_filter") && j["stream_filter"].is_array()) c->streamFilter = j["stream_filter"].get<std::vector<int>>();
-        hw = j.value("hw", hw); decPath = j.value("decode_path", decPath); codec = j.value("codec", std::string());
+        c->hw = j.value("hw", c->hw); c->decPath = j.value("decode_path", c->decPath); c->codec = j.value("codec", std::string());
         // Shared inference (zm-api injects these): run detection in the per-GPU
         // zm-infer daemon at this socket. gpu_id names that daemon's GPU; this
         // worker's own GPU is whichever the process sees (CUDA_VISIBLE_DEVICES).
-        inferEndpoint = j.value("infer_endpoint", std::string());
+        c->inferEndpoint = j.value("infer_endpoint", std::string());
         c->gpuId = j.value("gpu_id", 0);
     } catch (const std::exception& e) { ZM_LOG_ERROR("decode_detect: config parse failed: %s", e.what()); }
 
-    // Resolve "auto" to the platform's preferred backend, trying in order until one
-    // is both compiled in and available (make_backend returns null otherwise).
-    std::vector<std::string> order;
-    if (hw == "auto") {
-#if defined(__APPLE__)
-        order = {"metal"};
-#else
-        order = {"cuda", "vaapi", "vulkan", "openvino"};
-#endif
-    } else {
-        order = {hw};
-    }
-    std::string chosen;
-    for (const auto& k : order) { c->be = zm::hw::make_backend(k); if (c->be) { chosen = k; break; } }
-    if (!c->be) { ZM_LOG_ERROR("decode_detect: no backend for hw='%s' (pass-through)", hw.c_str()); publishDegraded(c, true, "no GPU backend for hw=" + hw); plugin->instance = c; return 0; }
-    if (!inferEndpoint.empty()) {
-        if (c->be->set_option("infer_endpoint", inferEndpoint)) {
-            c->be->set_event_sink([c](const std::string& ev) {
-                if (c->host && c->host->publish_evt) c->host->publish_evt(c->hostCtx, ev.c_str());
-            });
-            ZM_LOG_INFO("decode_detect: inference via zm-infer at %s (gpu %d); no local session",
-                        inferEndpoint.c_str(), c->gpuId);
-        } else {
-            ZM_LOG_WARN("decode_detect: the %s backend has no remote inference; using a local session", chosen.c_str());
-        }
-    }
-    if (!c->be->load_model(c->model, c->net)) {
-        ZM_LOG_ERROR("decode_detect: load_model('%s') failed", c->model.c_str());
-        publishDegraded(c, true, "the model did not load: " + c->model);
-    }
-    c->be->set_motion_params(mp);
-    if (const char* dump = std::getenv("ZM_GATE_DUMP"); dump && *dump) {
-        c->gateDump = std::fopen(dump, "w");
-        if (!c->gateDump) ZM_LOG_WARN("decode_detect: cannot write ZM_GATE_DUMP file %s", dump);
-    }
-
-    // The inner decode's hwaccel must produce the surface kind the backend expects.
-    auto hwaccelFor = [](const std::string& b) -> std::string {
-        if (b == "metal")  return "videotoolbox";
-        if (b == "cuda")   return "cuda";
-        if (b == "vaapi" || b == "vulkan") return "vaapi";
-        return "none";
-    };
-    const std::string decHwaccel = hwaccelFor(chosen);
-
-    c->decLib = dlopen(decPath.c_str(), RTLD_NOW | RTLD_LOCAL);
-    if (!c->decLib) { ZM_LOG_ERROR("decode_detect: dlopen %s: %s", decPath.c_str(), dlerror()); plugin->instance = c; return 0; }
-    auto init = (void(*)(zm_plugin_t*))dlsym(c->decLib, "zm_plugin_init");
-    if (!init) { ZM_LOG_ERROR("decode_detect: zm_plugin_init missing in decode"); plugin->instance = c; return 0; }
-    init(&c->dec);
-    c->decHost.log = fwd_log; c->decHost.on_frame = on_decoded; c->decHost.publish_evt = fwd_pub;
-    c->decHost.subscribe_evt = fwd_sub; c->decHost.unsubscribe_evt = fwd_unsub;
-    // gpu_output: on_decoded consumes each surface inside the decoder's on_frame
-    // call, which is the one case where passing the GPU descriptor is safe.
-    json dcfg; dcfg["hwaccel"] = decHwaccel; dcfg["output_format"] = "yuv420p"; dcfg["scale"] = "orig";
-    dcfg["gpu_output"] = true;
-    if (!codec.empty()) dcfg["codec"] = codec;
-    if (c->dec.start(&c->dec, &c->decHost, c, dcfg.dump().c_str()) == 0) c->decStarted = true;
-    else {
-        ZM_LOG_ERROR("decode_detect: internal decode start failed");
-        publishDegraded(c, true, "the decoder did not start");
-    }
-
-    ZM_LOG_INFO("decode_detect: fused decode+detect via %s backend (hwaccel=%s, roi_motion=%d, "
-                "motion{ds=%d thr=%d min_cells=%d luma_jump=%d max_regions=%d}; 0 = backend default; "
-                "persist_frames=%d self_tune=%d)",
-                chosen.c_str(), decHwaccel.c_str(), static_cast<int>(c->roiMotion),
-                mp.downsample, mp.pixel_threshold, mp.min_cells, mp.luma_jump, mp.max_regions,
-                c->tuner.config().persist_frames, static_cast<int>(c->tuner.config().teach));
     plugin->instance = c;
+    if (c->hw == "auto" && !c->inferEndpoint.empty() && host && host->subscribe_evt) {
+        // The backend depends on the stream's size: chosen at the first frame.
+        c->announced = new Announced();
+        if (!c->streamFilter.empty()) c->announced->choice.set(static_cast<uint32_t>(c->streamFilter.front()));
+        c->announcedSub = host->subscribe_evt(host_ctx, onAnnounced, c->announced);
+        return 0;
+    }
+    openBackend(c, c->hw);
     return 0;
 }
 
 void stop(zm_plugin_t* plugin) {
     if (!plugin || !plugin->instance) return;
     auto* c = static_cast<Ctx*>(plugin->instance);
+    dropAnnounced(c);
     if (c->framesIn) logStats(c, "final");
     if (c->gateDump) std::fclose(c->gateDump);
     if (c->decStarted && c->dec.stop) c->dec.stop(&c->dec);
@@ -419,11 +512,11 @@ void on_frame(zm_plugin_t* plugin, const void* buf, size_t size) {
     auto* c = plugin ? static_cast<Ctx*>(plugin->instance) : nullptr;
     if (!c) return;
     if (c->host && c->host->on_frame) c->host->on_frame(c->hostCtx, buf, size);  // pass-through
-    if (c->decStarted && size >= sizeof(zm_frame_hdr_t)) {
-        const auto* hdr = static_cast<const zm_frame_hdr_t*>(buf);
-        if (hdr->hw_type == ZM_FRAME_COMPRESSED && streamAllowed(c, hdr->stream_id))
-            c->dec.on_frame(&c->dec, buf, size);   // -> on_decoded() synchronously
-    }
+    if (size < sizeof(zm_frame_hdr_t)) return;
+    const auto* hdr = static_cast<const zm_frame_hdr_t*>(buf);
+    if (hdr->hw_type != ZM_FRAME_COMPRESSED || !streamAllowed(c, hdr->stream_id)) return;
+    if (c->announced && !openForStream(c, hdr->stream_id)) return;
+    if (c->decStarted) c->dec.on_frame(&c->dec, buf, size);   // -> on_decoded() synchronously
 }
 
 }  // namespace
