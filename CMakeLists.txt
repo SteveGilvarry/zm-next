@@ -38,7 +38,7 @@ endif()
 # One macOS SDK for compiler, linker and find modules; follows xcode-select /
 # DEVELOPER_DIR and re-configures when the SDK changes. Must precede project().
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/AppleSdk.cmake)
-project(zm-next-core VERSION 0.1.0 LANGUAGES CXX)
+project(zm-next-core VERSION 0.2.0 LANGUAGES CXX)
 
 # vcpkg copies a target's DLLs next to it inside the link step. Targets share
 # output folders (core\ holds several test exes; a plugin folder holds its
@@ -228,6 +228,17 @@ if(NOT WIN32)
     # RUN_SERIAL: the script waits fixed times for each worker to produce output, and
     # failed about one run in five when it shared the CPUs with the other suites.
     set_tests_properties(IntegrationSmoke PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
+
+    # The plugin catalog on the built binary: bundled and third-party folders,
+    # rejected ones, and a pipeline that names a plugin which isn't installed.
+    # It copies zm-core into a tree of its own, which on Windows would also need
+    # every DLL beside it.
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME CatalogCliTest
+                 COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/integration/catalog_cli.py ${CMAKE_BINARY_DIR})
+        set_tests_properties(CatalogCliTest PROPERTIES TIMEOUT 120)
+    endif()
 endif()
 
 # ========================================

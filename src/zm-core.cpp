@@ -56,9 +56,13 @@ extern "C" void handle_signal(int sig) {
 void print_usage(const char* prog) {
     std::cout << "Usage: " << prog << " --socket <path> [--pipeline <pipeline.json | ->]   (- = read JSON from stdin)\n";
     std::cout << "       or: " << prog << " --pipeline <pipeline.json | -> | --pipelines-dir <dir>\n";
+    std::cout << "       or: " << prog << " --catalog\n";
     std::cout << "Without a pipeline the worker starts unconfigured and waits for a configure command\n"
                  "on its socket.\n";
     std::cout << "Options:\n";
+    std::cout << "  --catalog            Print what is installed as JSON and exit: the zm-next version and\n"
+                 "                       plugin ABI, every plugin with its version, origin and settings\n"
+                 "                       schema, and the plugin folders that can't be used, with the reason\n";
     std::cout << "  --socket <path>      Unix socket for the worker link (media+events+control)\n";
     std::cout << "  --monitor-id <id>    Monitor id for this worker (per-monitor socket)\n";
     std::cout << "  --control-uid <uid>  Also accept commands from this uid (repeatable; e.g. zm-api's\n"
@@ -250,9 +254,8 @@ struct Worker {
         }
         pm = std::make_unique<PluginManager>();
         if (link) pm->setWorkerLink(link);
-        if (!pm->loadPipeline(loader.getPipeline())) {
+        if (!pm->loadPipeline(loader.getPipeline(), &error)) {
             pm.reset();
-            error = "a plugin library failed to load (see the worker log)";
             return false;
         }
         loaded = true;
@@ -346,6 +349,7 @@ int run(int argc, char** argv) {
     int64_t monitorId = 0;
     std::vector<uint32_t> controlUids;
     std::vector<std::string> controlSids;   // Windows
+    bool catalogOnly = false;
     for (int i = 1; i < argc; ++i) {
         std::string arg = argv[i];
         if (arg == "--pipeline" && i + 1 < argc) pipelineFile = argv[++i];
@@ -383,6 +387,7 @@ int run(int argc, char** argv) {
             controlSids.push_back(sid);
         }
 #endif
+        else if (arg == "--catalog") catalogOnly = true;
         else if (arg == "-h" || arg == "--help") { print_usage(argv[0]); return kExitStopped; }
         else {
             std::cerr << "unknown or incomplete argument '" << arg << "'" << std::endl;
@@ -390,6 +395,34 @@ int run(int argc, char** argv) {
             return kExitUsage;
         }
     }
+    worker::HelloFacts facts;
+    facts.version = ZM_NEXT_VERSION;
+    facts.commit = ZM_NEXT_COMMIT;
+    facts.plugin_abi = ZM_PLUGIN_ABI_VERSION;
+    for (std::string b, all = ZM_HW_BACKENDS; !all.empty();) {
+        const auto comma = all.find(',');
+        b = all.substr(0, comma);
+        all = comma == std::string::npos ? "" : all.substr(comma + 1);
+        if (!b.empty()) facts.hw_backends.push_back(b);
+    }
+
+    // The installed plugins: every folder with a plugin.json in the plugins
+    // directory beside this executable and in plugins-third-party beside that.
+    // Read once; the hello, describe_plugins, configure validation and the check
+    // of a --pipeline all use this list for the life of the process.
+    const worker::Catalog catalog = worker::load_catalog({plugins_dir(), third_party_plugins_dir()},
+                                                         {facts.plugin_abi, facts.version});
+    if (catalogOnly) {
+        std::cout << worker::catalog_json(facts, catalog).dump(2) << std::endl;
+        return kExitStopped;
+    }
+    if (!catalog.error.empty())
+        std::cerr << "[zm-core] plugin catalog: " << catalog.error
+                  << " (hello lists no plugins; configure rejects every kind)" << std::endl;
+    for (const auto& r : catalog.rejected)
+        std::cerr << "[zm-core] plugin " << r.kind << " can't be used: " << r.reason << " (" << r.dir << ")"
+                  << std::endl;
+
     if (pipelineFile.empty() && pipelinesDir.empty() && socketPath.empty()) {
         print_usage(argv[0]);
         return kExitUsage;
@@ -417,27 +450,12 @@ int run(int argc, char** argv) {
         }
     }
 
-    // This build's plugin catalog, from the same directory as the plugin
-    // libraries: the hello's plugin list, describe_plugins and configure validation.
-    const worker::Catalog catalog = worker::load_catalog(plugins_dir());
-    if (!catalog.error.empty())
-        std::cerr << "[zm-core] plugin catalog: " << catalog.error
-                  << " (hello lists no plugins; configure rejects every kind)" << std::endl;
-
     Worker w;
     w.catalog = &catalog;
     w.monitorId = monitorId;
-    w.facts.version = ZM_NEXT_VERSION;
-    w.facts.commit = ZM_NEXT_COMMIT;
-    w.facts.plugin_abi = ZM_PLUGIN_ABI_VERSION;
+    w.facts = facts;
     w.facts.monitor_id = monitorId;
     w.facts.state = "unconfigured";
-    for (std::string b, all = ZM_HW_BACKENDS; !all.empty();) {
-        const auto comma = all.find(',');
-        b = all.substr(0, comma);
-        all = comma == std::string::npos ? "" : all.substr(comma + 1);
-        if (!b.empty()) w.facts.hw_backends.push_back(b);
-    }
 
     // A pipeline from the command line (the pre-configure path, still used by
     // zm-api's stdin delivery) is parsed before the socket opens, so a bad one
@@ -452,6 +470,15 @@ int run(int argc, char** argv) {
         }
         loader.printProgress();
         w.pipeline = json::parse(loader.rawJson(), nullptr, false);
+        // Say which plugin is missing before anything loads. A pipeline from the
+        // command line isn't validated, so without this the first sign would be
+        // a library that doesn't open.
+        const auto missing = worker::missing_plugins(w.pipeline, catalog);
+        for (const auto& m : missing) std::cerr << "[zm-core] " << m.path << ": " << m.message << std::endl;
+        if (!missing.empty()) {
+            std::cerr << "Failed to load pipeline: " << pipelineFile << std::endl;
+            return kExitUsage;
+        }
         w.registerSecrets();
     }
 

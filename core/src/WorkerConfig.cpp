@@ -71,6 +71,26 @@ std::string frames_of(const PluginInfo* info, const char* side) {
     return f.is_object() && f.contains(side) && f[side].is_string() ? f[side].get<std::string>() : std::string();
 }
 
+std::string not_installed(const std::string& kind, const Catalog& catalog) {
+    if (const auto* r = catalog.find_rejected(kind))
+        return "plugin '" + kind + "' is installed but can't be used: " + r->reason;
+    return "plugin '" + kind + "' is not installed";
+}
+
+void missing_in(const json& nodes, const std::string& path, const Catalog& catalog, std::vector<ConfigError>& errors) {
+    if (!nodes.is_array()) return;
+    for (size_t i = 0; i < nodes.size(); ++i) {
+        const json& node = nodes[i];
+        if (!node.is_object()) continue;
+        const std::string here = path + "[" + std::to_string(i) + "]";
+        if (node.contains("kind") && node["kind"].is_string() && !node.contains("path")) {
+            const std::string kind = node["kind"].get<std::string>();
+            if (!catalog.find(kind)) errors.push_back({here + ".kind", not_installed(kind, catalog)});
+        }
+        if (node.contains("children")) missing_in(node["children"], here + ".children", catalog, errors);
+    }
+}
+
 // `incoming` is the kind of video frame the parent sends ("" when unknown) and
 // `parentKind` names it for the error text.
 void validate_node(const json& node, const std::string& path, const Catalog& catalog,
@@ -95,7 +115,7 @@ void validate_node(const json& node, const std::string& path, const Catalog& cat
     } else {
         const std::string kind = node["kind"].get<std::string>();
         info = catalog.find(kind);
-        if (!info) errors.push_back({path + ".kind", "plugin '" + kind + "' is not built into this worker"});
+        if (!info) errors.push_back({path + ".kind", not_installed(kind, catalog)});
     }
     if (node.contains("id") && !node["id"].is_string())
         errors.push_back({path + ".id", "must be a string"});
@@ -389,6 +409,12 @@ std::vector<ConfigError> validate_pipeline(const json& pipeline, const Catalog& 
                       /*top=*/true);
     for (size_t i = 0; i < pipeline["plugins"].size(); ++i)
         check_privacy(pipeline["plugins"][i], "plugins[" + std::to_string(i) + "]", catalog, errors);
+    return errors;
+}
+
+std::vector<ConfigError> missing_plugins(const json& pipeline, const Catalog& catalog) {
+    std::vector<ConfigError> errors;
+    if (pipeline.is_object() && pipeline.contains("plugins")) missing_in(pipeline["plugins"], "plugins", catalog, errors);
     return errors;
 }
 

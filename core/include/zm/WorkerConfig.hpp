@@ -32,6 +32,13 @@ struct ConfigError {
 std::vector<ConfigError> validate_pipeline(const nlohmann::json& pipeline, const Catalog& catalog,
                                            const nlohmann::json& secrets);
 
+// One error per node whose `kind` isn't a plugin the catalog has, at the path
+// and with the message validate_pipeline gives: "plugin 'x' is not installed",
+// or "plugin 'x' is installed but can't be used: <reason>" for a rejected
+// folder. Nodes without a `kind` (a file pipeline's `path` nodes) are passed
+// over. For a pipeline given on the command line, which isn't validated.
+std::vector<ConfigError> missing_plugins(const nlohmann::json& pipeline, const Catalog& catalog);
+
 // Check one value against a schema (exposed for tests). `secrets` resolves
 // $secret references; pass an empty object when none are allowed.
 void validate_value(const nlohmann::json& value, const nlohmann::json& schema, const std::string& path,

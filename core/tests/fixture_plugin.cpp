@@ -37,10 +37,14 @@ static void on_frame(zm_plugin_t*, const void*, size_t) {
     zm_frame_analysed(g_host, g_ctx);
 }
 
+#ifndef FIXTURE_ABI
+#define FIXTURE_ABI ZM_PLUGIN_ABI_VERSION
+#endif
+
 extern "C" ZM_PLUGIN_EXPORT int fixture_frames() { return g_frames; }
 extern "C" ZM_PLUGIN_EXPORT int fixture_stops() { return g_stops; }
 extern "C" ZM_PLUGIN_EXPORT void zm_plugin_init(zm_plugin_t* p) {
-    p->version = ZM_PLUGIN_ABI_VERSION;
+    p->version = FIXTURE_ABI;
     p->type = FIXTURE_TYPE;
     p->instance = nullptr;
     p->start = start;

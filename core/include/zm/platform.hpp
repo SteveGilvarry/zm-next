@@ -19,4 +19,14 @@ namespace zm {
 // Resolved once per process.
 const std::string& plugins_dir();
 
+// Directory for plugins that don't come from zm-next's own packages: the
+// "plugins-third-party" directory beside plugins_dir(). It need not exist.
+const std::string& third_party_plugins_dir();
+
+// The library a pipeline node's `kind` names: <kind>/<kind><ZM_PLUGIN_EXT> in
+// plugins_dir() when that file is there, else the same in
+// third_party_plugins_dir() when that one is, else the plugins_dir() path (so
+// the load error names where it was looked for).
+std::string plugin_library_path(const std::string& kind);
+
 }  // namespace zm

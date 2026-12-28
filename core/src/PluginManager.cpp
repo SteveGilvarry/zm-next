@@ -94,29 +94,37 @@ bool PluginManager::loadPlugin(const std::string &path) {
 }
 
 // Load a pipeline: vector of PluginConfig (path, config_json)
-bool PluginManager::loadPipeline(const std::vector<PluginConfig>& pipeline) {
+bool PluginManager::loadPipeline(const std::vector<PluginConfig>& pipeline, std::string* error) {
     pipeline_.clear();
+    // The libraries opened before the one that failed stay mapped, as every
+    // pipeline library does (none is closed when a pipeline stops either).
+    auto fail = [&](const std::string& why) {
+        std::cerr << "[PluginManager] ERROR: " << why << std::endl;
+        if (error) *error = why;
+        pipeline_.clear();
+        return false;
+    };
     for (const auto& pcfg : pipeline) {
+        const std::string file = std::filesystem::path(pcfg.path).filename().string();
         void* handle = zm_dlopen(pcfg.path.c_str());
-        if (!handle) {
-            std::cerr << "Failed to load plugin: " << pcfg.path << ": " << zm_dlerror() << std::endl;
-            return false;
-        }
+        if (!handle) return fail(file + " could not be loaded: " + zm_dlerror() + " (" + pcfg.path + ")");
         using init_fn_t = void(*)(zm_plugin_t*);
         auto init_fn = (init_fn_t)zm_dlsym(handle, "zm_plugin_init");
         if (!init_fn) {
-            std::cerr << "zm_plugin_init not found in " << pcfg.path << std::endl;
             zm_dlclose(handle);
-            return false;
+            return fail(file + " is not a zm-next plugin: it has no zm_plugin_init (" + pcfg.path + ")");
         }
         PluginInstance inst;
         inst.handle = handle;
         std::memset(&inst.plugin, 0, sizeof(zm_plugin_t));
         init_fn(&inst.plugin);
+        // The structs the host and the plugin exchange are only the same for the
+        // same ABI version, so nothing more of this plugin is called.
         if (inst.plugin.version != ZM_PLUGIN_ABI_VERSION) {
-            std::cerr << "[PluginManager] WARN: " << pcfg.path << " reports ABI version "
-                      << inst.plugin.version << ", expected " << ZM_PLUGIN_ABI_VERSION
-                      << "; loading anyway." << std::endl;
+            const uint32_t theirs = inst.plugin.version;
+            zm_dlclose(handle);
+            return fail(file + " was built for plugin ABI " + std::to_string(theirs) + ", this zm-next has " +
+                        std::to_string(ZM_PLUGIN_ABI_VERSION) + " (" + pcfg.path + ")");
         }
         inst.config = pcfg;
         pipeline_.push_back(inst);

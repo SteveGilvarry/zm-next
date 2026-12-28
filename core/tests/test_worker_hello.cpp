@@ -1,4 +1,5 @@
 #include "zm/WorkerHello.hpp"
+#include "zm/platform.hpp"   // ZM_PLUGIN_EXT
 #include "zm/sha256.hpp"
 
 #include <gtest/gtest.h>
@@ -39,31 +40,49 @@ TEST(Sha256, IncrementalMatchesOneShotAcrossBlockBoundaries) {
 }
 
 // ---------------------------------------------------------------------------
-// Catalog from a temporary plugins dir
+// Catalog from temporary plugin directories
 // ---------------------------------------------------------------------------
 class WorkerHelloTest : public ::testing::Test {
 protected:
-    fs::path dir;
+    fs::path dir, bundled, thirdParty;
+    const Host host{1, "0.2.0"};
     void SetUp() override {
         dir = fs::temp_directory_path() / ("zm_hello_" + std::to_string(zm_getpid()));
-        fs::create_directories(dir / "capture_rtsp_multi");
-        fs::create_directories(dir / "output_mqtt");
-        fs::create_directories(dir / "tracker");
-        write(dir / "manifest.json",
-              R"({"plugins":[{"kind":"capture_rtsp_multi"},{"kind":"output_mqtt"},{"kind":"tracker"}]})");
-        write(dir / "capture_rtsp_multi" / "capture_rtsp_multi.schema.json", R"({
+        fs::remove_all(dir);
+        bundled = dir / "plugins";
+        thirdParty = dir / "plugins-third-party";
+        fs::create_directories(bundled);
+        add(bundled, "capture_rtsp_multi", R"({"kind":"capture_rtsp_multi","version":"1.2.0","plugin_abi":1})");
+        add(bundled, "output_mqtt", R"({"kind":"output_mqtt","version":"1.0.0","plugin_abi":1})");
+        add(bundled, "tracker", R"({"kind":"tracker","version":"0.9.0","plugin_abi":1})");
+        write(bundled / "capture_rtsp_multi" / "capture_rtsp_multi.schema.json", R"({
             "x-plugin-kind":"capture_rtsp_multi","x-plugin-version":"1.2.0","type":"object",
             "properties":{"streams":{"type":"array","items":{"type":"object","properties":{
                 "url":{"type":"string"},
                 "login":{"type":"string","x-secret":true},
                 "password":{"type":"string","x-secret":true}}}}}})");
-        write(dir / "output_mqtt" / "output_mqtt.schema.json", R"({
+        write(bundled / "output_mqtt" / "output_mqtt.schema.json", R"({
             "x-plugin-kind":"output_mqtt","x-plugin-version":"1.0.0","type":"object",
             "properties":{"host":{"type":"string"},"password":{"type":"string","x-secret":true}}})");
         // tracker has no schema
     }
     void TearDown() override { fs::remove_all(dir); }
     static void write(const fs::path& p, const std::string& s) { std::ofstream(p) << s; }
+    // A plugin folder: plugin.json and, unless `library` is false, an (empty) library file.
+    static void add(const fs::path& root, const std::string& folder, const std::string& pluginJson,
+                    bool library = true) {
+        fs::create_directories(root / folder);
+        write(root / folder / "plugin.json", pluginJson);
+        if (library) write(root / folder / (folder + ZM_PLUGIN_EXT), "");
+    }
+    static std::string meta(const std::string& kind, const std::string& more = "") {
+        return R"({"kind":")" + kind + R"(","version":"1.0.0","plugin_abi":1)" + more + "}";
+    }
+    Catalog load() const { return load_catalog({bundled.string(), thirdParty.string()}, host); }
+    static std::string reason(const Catalog& cat, const std::string& folder) {
+        const auto* r = cat.find_rejected(folder);
+        return r ? r->reason : "(not rejected)";
+    }
 
     static json pipeline(const std::string& pass, const std::string& mqttPass = "m1") {
         return json::parse(R"({"plugins":[{"kind":"capture_rtsp_multi","cfg":{"streams":[
@@ -73,29 +92,140 @@ protected:
     }
 };
 
-TEST_F(WorkerHelloTest, CatalogReadsManifestAndSchemas) {
-    const Catalog cat = load_catalog(dir.string());
+TEST_F(WorkerHelloTest, CatalogReadsPluginFolders) {
+    const Catalog cat = load();
     ASSERT_TRUE(cat.error.empty()) << cat.error;
+    EXPECT_TRUE(cat.rejected.empty());
     ASSERT_EQ(cat.plugins.size(), 3u);
+    EXPECT_EQ(cat.plugins[0].kind, "capture_rtsp_multi");
+    EXPECT_EQ(cat.plugins[1].kind, "output_mqtt");
+    EXPECT_EQ(cat.plugins[2].kind, "tracker");
     const auto* cap = cat.find("capture_rtsp_multi");
     ASSERT_NE(cap, nullptr);
     EXPECT_EQ(cap->version, "1.2.0");
+    EXPECT_EQ(cap->origin, Origin::Bundled);
+    EXPECT_EQ(fs::path(cap->dir), bundled / "capture_rtsp_multi");
     EXPECT_EQ(cap->schema_sha256.rfind("sha256:", 0), 0u);
     EXPECT_EQ(cap->secret_keys, (std::set<std::string>{"login", "password"}));
     const auto* trk = cat.find("tracker");
     ASSERT_NE(trk, nullptr);
     EXPECT_TRUE(trk->schema.is_null());
-    EXPECT_TRUE(trk->version.empty());
+    EXPECT_EQ(trk->version, "0.9.0") << "the version is plugin.json's, schema or not";
 }
 
-TEST_F(WorkerHelloTest, MissingManifestIsReportedNotThrown) {
-    const Catalog cat = load_catalog((dir / "nope").string());
+TEST_F(WorkerHelloTest, ThirdPartyPluginsAreMarked) {
+    add(thirdParty, "acme_counter", meta("acme_counter", R"(,"vendor":"Acme")"));
+    const Catalog cat = load();
+    ASSERT_EQ(cat.plugins.size(), 4u);
+    EXPECT_EQ(cat.plugins[0].kind, "acme_counter") << "sorted by kind across both directories";
+    EXPECT_EQ(cat.plugins[0].origin, Origin::ThirdParty);
+    EXPECT_EQ(cat.plugins[0].vendor, "Acme");
+    EXPECT_STREQ(origin_name(Origin::ThirdParty), "third_party");
+    EXPECT_STREQ(origin_name(Origin::Bundled), "bundled");
+}
+
+TEST_F(WorkerHelloTest, MissingThirdPartyDirIsFine) {
+    ASSERT_FALSE(fs::exists(thirdParty));
+    const Catalog cat = load();
+    EXPECT_TRUE(cat.error.empty()) << cat.error;
+    EXPECT_TRUE(cat.rejected.empty());
+    const Catalog noName = load_catalog({bundled.string(), ""}, host);
+    EXPECT_TRUE(noName.error.empty());
+    EXPECT_EQ(noName.plugins.size(), 3u);
+}
+
+TEST_F(WorkerHelloTest, MissingBundledDirIsReported) {
+    const Catalog cat = load_catalog({(dir / "nope").string(), thirdParty.string()}, host);
     EXPECT_FALSE(cat.error.empty());
     EXPECT_TRUE(cat.plugins.empty());
 }
 
+TEST_F(WorkerHelloTest, IgnoresWhatIsNotAPluginFolder) {
+    write(bundled / "manifest.json", R"({"plugins":[{"kind":"ghost"}]})");
+    write(bundled / ".DS_Store", "x");
+    fs::create_directories(bundled / "stale");
+    write(bundled / "stale" / (std::string("stale") + ZM_PLUGIN_EXT), "");   // a library, no plugin.json
+    const Catalog cat = load();
+    EXPECT_EQ(cat.plugins.size(), 3u);
+    EXPECT_TRUE(cat.rejected.empty());
+    EXPECT_EQ(cat.find("stale"), nullptr);
+}
+
+TEST_F(WorkerHelloTest, RejectsBadPluginJson) {
+    add(bundled, "broken", "{not json");
+    add(bundled, "no_version", R"({"kind":"no_version","plugin_abi":1})");
+    add(bundled, "kind_is_number", R"({"kind":5,"version":"1.0.0","plugin_abi":1})");
+    add(bundled, "abi_is_text", R"({"kind":"abi_is_text","version":"1.0.0","plugin_abi":"1"})");
+    add(bundled, "not_an_object", "[1,2]");
+    add(bundled, "renamed", meta("something_else"));
+    add(bundled, "Camera", meta("Camera"));   // not "Tracker": macOS would open tracker/
+    add(bundled, "my.plugin", meta("my.plugin"));
+    add(bundled, "future", R"({"kind":"future","version":"1.0.0","plugin_abi":2})");
+    add(bundled, "too_new", meta("too_new", R"(,"zm_next_min":"0.3.0")"));
+    add(bundled, "bad_min", meta("bad_min", R"(,"zm_next_min":"soon")"));
+    add(bundled, "min_ok", meta("min_ok", R"(,"zm_next_min":"0.2.0")"));
+    add(bundled, "no_library", meta("no_library"), /*library=*/false);
+    add(bundled, "bad_requires", meta("bad_requires", R"(,"requires":"tracker")"));
+    const Catalog cat = load();
+    EXPECT_NE(reason(cat, "broken").find("plugin.json is not valid JSON"), std::string::npos);
+    for (const char* k : {"no_version", "kind_is_number", "abi_is_text", "not_an_object", "bad_requires"})
+        EXPECT_NE(reason(cat, k).find("plugin.json needs kind, version and plugin_abi"), std::string::npos) << k;
+    EXPECT_NE(reason(cat, "renamed").find("kind 'something_else' does not match its folder"), std::string::npos);
+    for (const char* k : {"Camera", "my.plugin"})
+        EXPECT_NE(reason(cat, k).find("folder name must be lower-case letters, digits and _"), std::string::npos) << k;
+    EXPECT_NE(reason(cat, "future").find("built for plugin ABI 2, this zm-next has 1"), std::string::npos);
+    EXPECT_NE(reason(cat, "too_new").find("needs zm-next 0.3.0 or newer, this is 0.2.0"), std::string::npos);
+    EXPECT_NE(reason(cat, "bad_min").find("zm_next_min 'soon' is not a version"), std::string::npos);
+    EXPECT_NE(reason(cat, "no_library").find(std::string("no_library") + ZM_PLUGIN_EXT + " is missing"),
+              std::string::npos);
+    EXPECT_NE(cat.find("min_ok"), nullptr);
+    EXPECT_EQ(cat.plugins.size(), 4u) << "the three good ones and min_ok";
+    EXPECT_EQ(cat.rejected.size(), 13u);
+    for (const auto& r : cat.rejected) EXPECT_EQ(cat.find(r.kind), nullptr) << r.kind;
+}
+
+TEST_F(WorkerHelloTest, ThirdPartyCannotTakeABundledName) {
+    add(thirdParty, "tracker", R"({"kind":"tracker","version":"9.9.9","plugin_abi":1})");
+    const Catalog cat = load();
+    const auto* trk = cat.find("tracker");
+    ASSERT_NE(trk, nullptr);
+    EXPECT_EQ(trk->version, "0.9.0");
+    EXPECT_EQ(trk->origin, Origin::Bundled);
+    ASSERT_EQ(cat.rejected.size(), 1u);
+    EXPECT_EQ(fs::path(cat.rejected[0].dir), thirdParty / "tracker");
+    EXPECT_NE(cat.rejected[0].reason.find("a plugin named 'tracker' ships with zm-next"), std::string::npos);
+}
+
+TEST_F(WorkerHelloTest, RejectsPluginsWhoseRequirementIsGone) {
+    add(bundled, "a", meta("a", R"(,"requires":["b"])"));
+    add(bundled, "b", meta("b", R"(,"requires":["c"])"));
+    add(bundled, "c", meta("c"), /*library=*/false);
+    add(bundled, "d", meta("d", R"(,"requires":["e"])"));
+    add(bundled, "e", meta("e", R"(,"requires":["d"])"));
+    add(thirdParty, "f", meta("f", R"(,"requires":["tracker"])"));
+    const Catalog cat = load();
+    EXPECT_NE(reason(cat, "b").find("needs plugin 'c', which is not installed"), std::string::npos);
+    EXPECT_NE(reason(cat, "a").find("needs plugin 'b', which is not installed"), std::string::npos);
+    EXPECT_NE(cat.find("d"), nullptr) << "two plugins that need each other are both there";
+    EXPECT_NE(cat.find("e"), nullptr);
+    ASSERT_NE(cat.find("f"), nullptr) << "a third-party plugin may need a bundled one";
+    EXPECT_EQ(cat.find("f")->needs, std::vector<std::string>{"tracker"});
+}
+
+TEST(CatalogVersion, AtLeast) {
+    EXPECT_TRUE(version_at_least("0.2.0", "0.2.0"));
+    EXPECT_TRUE(version_at_least("0.10.0", "0.9.9"));
+    EXPECT_FALSE(version_at_least("0.1.9", "0.2.0"));
+    EXPECT_TRUE(version_at_least("0.2", "0.2.0"));
+    EXPECT_TRUE(version_at_least("1", "0.9"));
+    EXPECT_FALSE(version_at_least("x", "0.1"));
+    EXPECT_FALSE(version_at_least("0.2.0", ""));
+    EXPECT_FALSE(version_at_least("0.2.0", "1.-1"));
+    EXPECT_FALSE(version_at_least("0.2.0", "0.2.0-rc1"));
+}
+
 TEST_F(WorkerHelloTest, RedactionRemovesSchemaAndDefaultSecretsAtAnyDepth) {
-    const Catalog cat = load_catalog(dir.string());
+    const Catalog cat = load();
     std::vector<std::pair<std::string, std::string>> secrets;
     const json red = redact_pipeline(pipeline("hunter2"), cat, &secrets);
     const std::string text = red.dump();
@@ -108,7 +238,7 @@ TEST_F(WorkerHelloTest, RedactionRemovesSchemaAndDefaultSecretsAtAnyDepth) {
 }
 
 TEST_F(WorkerHelloTest, PipelineHashIgnoresSecretsButSeesEverythingElse) {
-    const Catalog cat = load_catalog(dir.string());
+    const Catalog cat = load();
     EXPECT_EQ(pipeline_hash(pipeline("a"), cat), pipeline_hash(pipeline("b"), cat));
     json changed = pipeline("a");
     changed["plugins"][0]["children"][0]["cfg"]["iou_threshold"] = 0.4;
@@ -116,7 +246,7 @@ TEST_F(WorkerHelloTest, PipelineHashIgnoresSecretsButSeesEverythingElse) {
 }
 
 TEST_F(WorkerHelloTest, SecretsFingerprintChangesWithSecretsAndSalt) {
-    const Catalog cat = load_catalog(dir.string());
+    const Catalog cat = load();
     const std::string a = secrets_fingerprint(pipeline("a"), cat, "salt1");
     EXPECT_NE(a, secrets_fingerprint(pipeline("b"), cat, "salt1"));
     EXPECT_NE(a, secrets_fingerprint(pipeline("a", "m2"), cat, "salt1"));
@@ -126,7 +256,7 @@ TEST_F(WorkerHelloTest, SecretsFingerprintChangesWithSecretsAndSalt) {
 }
 
 TEST_F(WorkerHelloTest, HelloHasNoSecretsAndControlExtraIsSeparate) {
-    const Catalog cat = load_catalog(dir.string());
+    const Catalog cat = load();
     HelloFacts facts{"0.1.0", "abc1234", 1, 3, "running", {"metal"}};
     const json p = pipeline("hunter2");
     const json pub = hello_public(facts, cat, &p);
@@ -137,6 +267,9 @@ TEST_F(WorkerHelloTest, HelloHasNoSecretsAndControlExtraIsSeparate) {
     EXPECT_EQ(pub["zm_next"]["plugin_abi"], 1);
     EXPECT_EQ(pub["plugins"].size(), 3u);
     EXPECT_TRUE(pub["plugins"][2]["schema_sha256"].is_null());
+    EXPECT_EQ(pub["plugins"][2]["version"], "0.9.0");
+    EXPECT_EQ(pub["plugins"][2]["origin"], "bundled");
+    EXPECT_FALSE(pub.contains("plugins_rejected")) << "left out when nothing was rejected";
     EXPECT_FALSE(pub.contains("secrets_fingerprint"));
     const json extra = hello_control_extra(cat, &p, "");
     EXPECT_EQ(extra["secrets_fingerprint"].get<std::string>().rfind("sha256:", 0), 0u);
@@ -146,7 +279,7 @@ TEST_F(WorkerHelloTest, HelloHasNoSecretsAndControlExtraIsSeparate) {
 }
 
 TEST_F(WorkerHelloTest, DescribePluginsReturnsSchemas) {
-    const Catalog cat = load_catalog(dir.string());
+    const Catalog cat = load();
     const json all = describe_plugins(cat, {});
     EXPECT_TRUE(all.contains("capture_rtsp_multi"));
     EXPECT_TRUE(all.contains("output_mqtt"));
@@ -155,4 +288,51 @@ TEST_F(WorkerHelloTest, DescribePluginsReturnsSchemas) {
     EXPECT_EQ(some["output_mqtt"]["version"], "1.0.0");
     EXPECT_TRUE(some["tracker"].is_null());
     EXPECT_TRUE(some["nope"].is_null());
+}
+
+TEST_F(WorkerHelloTest, HelloMarksOriginAndListsRejects) {
+    add(thirdParty, "acme_counter", meta("acme_counter"));
+    add(thirdParty, "future", R"({"kind":"future","version":"1.0.0","plugin_abi":2})");
+    const Catalog cat = load();
+    HelloFacts facts{"0.2.0", "abc1234", 1, 3, "unconfigured", {}};
+    const json pub = hello_public(facts, cat, nullptr);
+    ASSERT_EQ(pub["plugins"].size(), 4u);
+    EXPECT_EQ(pub["plugins"][0]["kind"], "acme_counter");
+    EXPECT_EQ(pub["plugins"][0]["origin"], "third_party");
+    ASSERT_EQ(pub["plugins_rejected"].size(), 1u);
+    EXPECT_EQ(pub["plugins_rejected"][0]["kind"], "future");
+    EXPECT_EQ(fs::path(pub["plugins_rejected"][0]["dir"].get<std::string>()), thirdParty / "future");
+    EXPECT_NE(pub["plugins_rejected"][0]["reason"].get<std::string>().find("plugin ABI 2"), std::string::npos);
+}
+
+TEST_F(WorkerHelloTest, CatalogJsonHasSchemasAndRejects) {
+    add(thirdParty, "acme_counter", meta("acme_counter", R"(,"vendor":"Acme","requires":["tracker"])"));
+    add(thirdParty, "future", R"({"kind":"future","version":"1.0.0","plugin_abi":2})");
+    const Catalog cat = load();
+    HelloFacts facts{"0.2.0", "abc1234", 1, 0, "", {"metal"}};
+    const json out = catalog_json(facts, cat);
+    EXPECT_EQ(out["zm_next"]["version"], "0.2.0");
+    EXPECT_EQ(out["zm_next"]["plugin_abi"], 1);
+    EXPECT_EQ(out["hw"]["backends"], json::array({"metal"}));
+    EXPECT_FALSE(out.contains("monitor_id")) << "nothing about a worker";
+    EXPECT_FALSE(out.contains("state"));
+    ASSERT_EQ(out["plugins"].size(), 4u);
+    const json& acme = out["plugins"][0];
+    EXPECT_EQ(acme["kind"], "acme_counter");
+    EXPECT_EQ(acme["origin"], "third_party");
+    EXPECT_EQ(acme["vendor"], "Acme");
+    EXPECT_EQ(acme["requires"], json::array({"tracker"}));
+    EXPECT_TRUE(acme["schema"].is_null());
+    EXPECT_TRUE(acme["schema_sha256"].is_null());
+    const json& cap = out["plugins"][1];
+    EXPECT_EQ(cap["schema"]["x-plugin-kind"], "capture_rtsp_multi");
+    EXPECT_EQ(cap["schema_sha256"].get<std::string>().rfind("sha256:", 0), 0u);
+    EXPECT_TRUE(cap["vendor"].is_null());
+    ASSERT_EQ(out["plugins_rejected"].size(), 1u);
+    EXPECT_EQ(out["plugins_rejected"][0]["kind"], "future");
+    EXPECT_FALSE(out.contains("catalog_error"));
+
+    const Catalog none = load_catalog({(dir / "nope").string(), ""}, host);
+    EXPECT_TRUE(catalog_json(facts, none).contains("catalog_error"));
+    EXPECT_TRUE(catalog_json(facts, none)["plugins_rejected"].is_array()) << "always there, unlike the hello";
 }

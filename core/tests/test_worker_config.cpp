@@ -129,6 +129,38 @@ TEST(WorkerConfig, ReferenceShapeAndTypeChecked) {
     EXPECT_TRUE(has_error(errors, "plugins[0].children[1].cfg.token", "unknown secret 'nope'"));
 }
 
+// A plugin that is on disk but was turned away is named with the reason, so the
+// operator isn't told to install what is already there.
+TEST(WorkerConfig, RejectedKindSaysWhy) {
+    auto cat = test_catalog();
+    cat.rejected.push_back({"acme_counter", "/x/plugins-third-party/acme_counter",
+                            "built for plugin ABI 2, this zm-next has 1"});
+    const json p = {{"plugins", json::array({{{"kind", "acme_counter"}}})}};
+    const auto errors = validate_pipeline(p, cat, json::object());
+    EXPECT_TRUE(has_error(errors, "plugins[0].kind",
+                          "plugin 'acme_counter' is installed but can't be used: built for plugin ABI 2"))
+        << dump(errors);
+}
+
+// The check zm-core runs on a pipeline given at start, before it loads anything.
+TEST(WorkerConfig, MissingPluginsWalksChildren) {
+    auto cat = test_catalog();
+    cat.rejected.push_back({"acme_counter", "/x", "built for plugin ABI 2, this zm-next has 1"});
+    const json p = json::parse(R"({"plugins":[
+        {"kind":"capture_rtsp_multi","children":[
+            {"kind":"tracker","children":[{"kind":"gone"}]},
+            {"kind":"acme_counter"},
+            {"path":"/opt/mine.so"},
+            {"kind":7}]}]})");
+    const auto errors = missing_plugins(p, cat);
+    ASSERT_EQ(errors.size(), 2u) << dump(errors);
+    EXPECT_TRUE(has_error(errors, "plugins[0].children[0].children[0].kind", "plugin 'gone' is not installed"));
+    EXPECT_TRUE(has_error(errors, "plugins[0].children[1].kind", "plugin 'acme_counter' is installed but can't be used"));
+    EXPECT_TRUE(missing_plugins(json::parse(R"({"plugins":[{"kind":"tracker"}]})"), cat).empty());
+    EXPECT_TRUE(missing_plugins(json::parse(R"([1,2])"), cat).empty()) << "not this check's business";
+    EXPECT_TRUE(missing_plugins(json::parse(R"({"plugins":{"kind":"gone"}})"), cat).empty());
+}
+
 TEST(WorkerConfig, NodeRules) {
     const auto cat = test_catalog();
     const json p = {{"plugins", json::array({
@@ -139,7 +171,7 @@ TEST(WorkerConfig, NodeRules) {
     const auto errors = validate_pipeline(p, cat, json::object());
     EXPECT_TRUE(has_error(errors, "plugins[0].path", "not accepted in configure")) << dump(errors);
     EXPECT_TRUE(has_error(errors, "plugins[0]", "not both"));
-    EXPECT_TRUE(has_error(errors, "plugins[1].kind", "not built into this worker"));
+    EXPECT_TRUE(has_error(errors, "plugins[1].kind", "plugin 'not_built' is not installed"));
     EXPECT_TRUE(has_error(errors, "plugins[1].queue_depth", ">= 1"));
     EXPECT_TRUE(has_error(errors, "plugins[1].colour", "unknown key"));
     EXPECT_TRUE(has_error(errors, "plugins[2].kind", "is required"));

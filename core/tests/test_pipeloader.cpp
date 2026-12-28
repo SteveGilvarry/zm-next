@@ -1,3 +1,5 @@
+#include "zm/platform.hpp"
+#include <filesystem>
 #include <gtest/gtest.h>
 #include "zm/PipelineLoader.hpp"
 #include <fstream>
@@ -100,6 +102,17 @@ TEST(PipelineLoaderTest, PushedPipelineRefusesDecodePath) {
     EXPECT_FALSE(loadFromStdin(json, fromStdin));
     PipelineLoader configured("configure");
     EXPECT_FALSE(configured.loadText(json));
+}
+
+// A kind is looked for in the bundled directory, then the third-party one. With
+// neither there, the path is the bundled one, so the load error names it.
+TEST(PipelineLoaderTest, KindResolvesThroughPluginLibraryPath) {
+    PipelineLoader loader("-");
+    ASSERT_TRUE(loadFromStdin(R"({"plugins":[{"kind":"no_such_kind"}]})", loader));
+    EXPECT_EQ(loader.getPipeline()[0].path, zm::plugin_library_path("no_such_kind"));
+    EXPECT_EQ(zm::plugin_library_path("no_such_kind"),
+              zm::plugins_dir() + "/no_such_kind/no_such_kind" + ZM_PLUGIN_EXT);
+    EXPECT_EQ(std::filesystem::path(zm::third_party_plugins_dir()).filename(), "plugins-third-party");
 }
 
 // A file on disk is the operator's own: `path` still works there.
