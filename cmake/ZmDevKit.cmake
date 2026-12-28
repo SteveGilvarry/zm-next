@@ -4,7 +4,7 @@
 #   cmake --install build --prefix /usr --component devkit
 #
 #   include/zm-next/zm_plugin.h             the plugin interface
-#   lib/cmake/zm-next/                      find_package(zm-next), zm_plugin()
+#   share/cmake/zm-next/                    find_package(zm-next), zm_plugin()
 #   share/zm-next/sdk/plugin_utils.cpp      the zm_plugin_log_* / zm_plugin_publish_* helpers
 #   share/zm-next/sdk/check_plugin_schemas.py
 #   share/zm-next/sdk/template/             a plugin to copy and start from
@@ -18,7 +18,9 @@ include(CMakePackageConfigHelpers)
 
 set(ZM_DEVKIT_INCLUDEDIR "${CMAKE_INSTALL_INCLUDEDIR}/zm-next")
 set(ZM_DEVKIT_DATADIR "${CMAKE_INSTALL_DATADIR}/zm-next/sdk")
-set(ZM_DEVKIT_CMAKEDIR "${CMAKE_INSTALL_LIBDIR}/cmake/zm-next")
+# Under share, not the library folder: these files are the same on every
+# machine, and the library folder is lib on some systems and lib64 on others.
+set(ZM_DEVKIT_CMAKEDIR "${CMAKE_INSTALL_DATADIR}/cmake/zm-next")
 
 configure_package_config_file(
     "${CMAKE_CURRENT_LIST_DIR}/zm-nextConfig.cmake.in"

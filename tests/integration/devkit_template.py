@@ -59,7 +59,7 @@ def main() -> int:
                "cmake --install --component devkit").returncode != 0:
             return 1
         sdk = prefix / "share" / "zm-next" / "sdk"
-        for f in (prefix / "include" / "zm-next" / "zm_plugin.h", prefix / "lib" / "cmake" / "zm-next" / "zm-nextConfig.cmake",
+        for f in (prefix / "include" / "zm-next" / "zm_plugin.h", prefix / "share" / "cmake" / "zm-next" / "zm-nextConfig.cmake",
                   sdk / "plugin_utils.cpp", sdk / "check_plugin_schemas.py", sdk / "template" / "CMakeLists.txt"):
             check(f.is_file(), f"{f.relative_to(prefix)} is installed")
         installed = [p for p in prefix.rglob("*") if p.is_file()]
@@ -68,7 +68,7 @@ def main() -> int:
         def build_plugin(src: pathlib.Path, tree: pathlib.Path) -> pathlib.Path | None:
             """Configure and build one plugin against the prefix; installs go to `tree`."""
             out = src / "build"
-            args = [cmake, "-S", src, "-B", out, f"-Dzm-next_DIR={prefix / 'lib' / 'cmake' / 'zm-next'}",
+            args = [cmake, "-S", src, "-B", out, f"-Dzm-next_DIR={prefix / 'share' / 'cmake' / 'zm-next'}",
                     f"-DCMAKE_BUILD_TYPE={config}", f"-DCMAKE_INSTALL_PREFIX={tree}",
                     "-DZM_PLUGIN_INSTALL_DIR=plugins-third-party", *extra]
             if run(args, f"configure {src.name}").returncode != 0:
