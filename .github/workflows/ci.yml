@@ -137,11 +137,12 @@ jobs:
           retention-days: 14
 
   packages:
-    # zm-next's Debian packages (packaging/linux): built in an Ubuntu 24.04 image
-    # with FFmpeg 7 and ONNX Runtime inside, then installed on a clean copy of
-    # each system they are meant for and used there: a worker runs a pipeline, a
+    # zm-next's Linux packages (packaging/linux): built once in a Rocky 9 image,
+    # the oldest system zm-api supports, with FFmpeg 7 and ONNX Runtime inside,
+    # and wrapped as .deb, .rpm and Arch packages. Then installed on a clean copy
+    # of each of those systems and used there: a worker runs a pipeline, a
     # third-party plugin is built with the dev kit, packaged, installed and
-    # removed, and apt refuses a plugin for another plugin ABI.
+    # removed, and the package manager refuses a plugin for another plugin ABI.
     name: Linux packages
     runs-on: ubuntu-24.04
     steps:
@@ -165,17 +166,22 @@ jobs:
         run: |
           mkdir dist
           docker run --rm -v "$PWD":/src:ro -v "$PWD/dist":/out zm-next-build /src/packaging/linux/build-packages.sh
+      # The systems zm-api's own packages are tested on (its packaging/e2e/distros.sh).
       - name: Install and use them
         run: |
-          for image in ubuntu:24.04 ubuntu:26.04 debian:13; do
+          failed=""
+          for image in rockylinux/rockylinux:9 rockylinux/rockylinux:10 fedora:45 opensuse/tumbleweed:latest \
+                       ubuntu:22.04 ubuntu:24.04 ubuntu:26.04 debian:13 archlinux:latest; do
             echo "::group::$image"
-            docker run --rm -v "$PWD":/src:ro -v "$PWD/dist":/debs:ro "$image" /src/packaging/linux/test-packages.sh
+            docker run --rm -v "$PWD":/src:ro -v "$PWD/dist":/pkgs:ro "$image" /src/packaging/linux/test-packages.sh \
+              || failed="$failed $image"
             echo "::endgroup::"
           done
+          if [ -n "$failed" ]; then echo "::error::failed on:$failed"; exit 1; fi
       - name: Upload packages
         uses: actions/upload-artifact@v4
         with:
-          name: zm-next-debs-amd64
-          path: dist/*.deb
+          name: zm-next-packages-amd64
+          path: dist/
           if-no-files-found: error
           retention-days: 14

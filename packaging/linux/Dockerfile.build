@@ -1,46 +1,91 @@
 # The build environment for zm-next's Linux packages (packaging/linux/build-packages.sh).
 #
-# Ubuntu 24.04 is the oldest system the packages are meant for, so what is built
-# here also runs on Debian 13 and newer Ubuntus. Its own FFmpeg is 6.1 and the
-# build needs 7, so FFmpeg is built here and shipped inside the package, as is
-# ONNX Runtime, which Ubuntu does not package.
+# Rocky 9 has the oldest C library (2.34) of the systems zm-api supports, so what
+# is built here runs on all of them: Rocky 9 and 10, Fedora, openSUSE Tumbleweed,
+# Ubuntu 22.04 and later, Debian 13, Arch. One build, wrapped as .deb, .rpm and
+# an Arch package. Its compiler targets x86-64-v2 (SSE4.2) on x86-64, so the
+# packages need a CPU from about 2009 or later.
+#
+# Not from the system, and why:
+#   compiler       gcc-toolset-13; the system gcc 11 is too old for the C++20 used
+#   FFmpeg 7, x264 no system here has both, and several have FFmpeg 6 or 8
+#   libva 2.14     only to link against. Built against Rocky's own 2.22, FFmpeg
+#                  would call functions Ubuntu 22.04's libva does not have.
+#   ONNX Runtime   packaged by almost nobody
+#   xsimd          headers; Rocky's are too old
 #
 #   docker build -t zm-next-build -f packaging/linux/Dockerfile.build packaging/linux
-FROM ubuntu:24.04
+FROM rockylinux/rockylinux:9
 
 ARG FFMPEG_VERSION=7.1.1
+ARG X264_COMMIT=31e19f92f00c7003fa115047ce50978bc98c3a0d
+ARG LIBVA_VERSION=2.14.0
+ARG XSIMD_VERSION=13.2.0
 ARG ORT_VERSION=1.24.1
-ENV DEBIAN_FRONTEND=noninteractive
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
-        build-essential cmake pkg-config git ca-certificates curl xz-utils python3 \
-        nasm patchelf dpkg-dev fakeroot file \
-        libx264-dev libva-dev libdrm-dev libgnutls28-dev zlib1g-dev \
-        libxsimd-dev nlohmann-json3-dev libboost-dev libmosquitto-dev libcurl4-openssl-dev \
-    && rm -rf /var/lib/apt/lists/*
+RUN dnf -y install epel-release dnf-plugins-core \
+    && dnf config-manager --set-enabled crb \
+    && dnf -y install --allowerasing \
+        gcc-toolset-13-gcc-c++ gcc-toolset-13-binutils make cmake pkgconf-pkg-config git python3 \
+        meson ninja-build xz bzip2 file findutils diffutils patchelf \
+        rpm-build dpkg bsdtar zstd \
+        libdrm-devel gnutls-devel zlib-devel json-devel boost-devel mosquitto-devel libcurl-devel \
+    && if [ "$(uname -m)" = x86_64 ]; then dnf -y install nasm; fi \
+    && dnf clean all
+ENV PATH=/opt/rh/gcc-toolset-13/root/usr/bin:$PATH CC=gcc CXX=g++
 
-# FFmpeg: shared libraries only, into /opt/zm-ffmpeg. GPL because the software
-# H.264 encoder (encode_ffmpeg, for masked video) is libx264. VAAPI for Intel and
-# AMD decode; NVIDIA paths need the CUDA build, which these packages are not.
-RUN curl -fsSL "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz" -o /tmp/ffmpeg.tar.xz \
+# libva and xsimd, for the compiler only. Neither goes in a package: at run time
+# libva is the installed system's, which is this version or newer.
+RUN curl -fsSL "https://github.com/intel/libva/releases/download/${LIBVA_VERSION}/libva-${LIBVA_VERSION}.tar.bz2" -o /tmp/libva.tar.bz2 \
+    && mkdir /tmp/libva && tar -xjf /tmp/libva.tar.bz2 -C /tmp/libva --strip-components=1 \
+    && cd /tmp/libva \
+    && meson setup build --prefix=/usr/local --libdir=lib64 --buildtype=release \
+         -Dwith_x11=no -Dwith_glx=no -Dwith_wayland=no -Denable_docs=false \
+    && ninja -C build install \
+    && echo /usr/local/lib64 > /etc/ld.so.conf.d/usr-local.conf && ldconfig \
+    && cd / && rm -rf /tmp/libva /tmp/libva.tar.bz2 \
+    && curl -fsSL "https://github.com/xtensor-stack/xsimd/archive/refs/tags/${XSIMD_VERSION}.tar.gz" -o /tmp/xsimd.tar.gz \
+    && mkdir /tmp/xsimd && tar -xzf /tmp/xsimd.tar.gz -C /tmp/xsimd --strip-components=1 \
+    && cp -r /tmp/xsimd/include/xsimd /usr/local/include/ \
+    && rm -rf /tmp/xsimd /tmp/xsimd.tar.gz
+
+# x264 and FFmpeg: shared libraries only, into /opt/zm-ffmpeg. GPL because the
+# software H.264 encoder (encode_ffmpeg, for masked video) is libx264. VAAPI for
+# Intel and AMD decode; NVIDIA paths need the CUDA build, which these packages
+# are not. SOURCES records what was built and how, for the package that ships it.
+ENV PKG_CONFIG_PATH=/opt/zm-ffmpeg/lib/pkgconfig:/usr/local/lib64/pkgconfig
+RUN curl -fsSL "https://code.videolan.org/videolan/x264/-/archive/${X264_COMMIT}/x264-${X264_COMMIT}.tar.bz2" -o /tmp/x264.tar.bz2 \
+    && mkdir /tmp/x264 && tar -xjf /tmp/x264.tar.bz2 -C /tmp/x264 --strip-components=1 \
+    && cd /tmp/x264 \
+    && ./configure --prefix=/opt/zm-ffmpeg --enable-shared --enable-pic --disable-cli \
+    && make -j"$(nproc)" && make install \
+    && cd / && rm -rf /tmp/x264 /tmp/x264.tar.bz2
+RUN ffmpeg_flags="--enable-shared --disable-static --disable-programs --disable-doc --disable-debug \
+--disable-autodetect --enable-zlib --enable-gnutls --enable-vaapi --enable-libdrm --enable-gpl --enable-libx264" \
+    && curl -fsSL "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz" -o /tmp/ffmpeg.tar.xz \
     && mkdir /tmp/ffmpeg && tar -xJf /tmp/ffmpeg.tar.xz -C /tmp/ffmpeg --strip-components=1 \
     && cd /tmp/ffmpeg \
-    && ./configure --prefix=/opt/zm-ffmpeg --enable-shared --disable-static \
-         --disable-programs --disable-doc --disable-debug \
-         --disable-autodetect --enable-zlib --enable-gnutls --enable-vaapi --enable-libdrm \
-         --enable-gpl --enable-libx264 \
+    && ./configure --prefix=/opt/zm-ffmpeg $ffmpeg_flags \
     && make -j"$(nproc)" && make install \
-    && cd / && rm -rf /tmp/ffmpeg /tmp/ffmpeg.tar.xz
+    && cd / && rm -rf /tmp/ffmpeg /tmp/ffmpeg.tar.xz \
+    && printf '%s\n' \
+        "FFmpeg ${FFMPEG_VERSION}" \
+        "  source:    https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz" \
+        "  configure: $ffmpeg_flags" \
+        "  licence:   GNU GPL version 2 or later, because of --enable-gpl" \
+        "x264, commit ${X264_COMMIT}" \
+        "  source:    https://code.videolan.org/videolan/x264/-/archive/${X264_COMMIT}/x264-${X264_COMMIT}.tar.bz2" \
+        "  configure: --enable-shared --enable-pic --disable-cli" \
+        "  licence:   GNU GPL version 2 or later" \
+        > /opt/zm-ffmpeg/SOURCES
 
 # ONNX Runtime, CPU build, as Microsoft releases it.
-RUN arch="$(dpkg --print-architecture)" \
-    && case "$arch" in amd64) ort=x64 ;; arm64) ort=aarch64 ;; *) echo "no ONNX Runtime for $arch" >&2; exit 1 ;; esac \
+RUN case "$(uname -m)" in x86_64) ort=x64 ;; aarch64) ort=aarch64 ;; *) echo "no ONNX Runtime for $(uname -m)" >&2; exit 1 ;; esac \
     && curl -fsSL "https://github.com/microsoft/onnxruntime/releases/download/v${ORT_VERSION}/onnxruntime-linux-${ort}-${ORT_VERSION}.tgz" -o /tmp/ort.tgz \
     && mkdir -p /opt/onnxruntime && tar -xzf /tmp/ort.tgz -C /opt/onnxruntime --strip-components=1 \
     && rm /tmp/ort.tgz
 
-# FFmpeg's libraries need each other (libavcodec loads libswresample), and a
-# program's own RUNPATH does not reach that far. Let them look beside themselves.
+# FFmpeg's libraries need each other (libavcodec loads libswresample and
+# libx264), and a program's own RUNPATH does not reach that far. Let them look
+# beside themselves.
 RUN for so in /opt/zm-ffmpeg/lib/lib*.so.*; do [ -L "$so" ] || patchelf --set-rpath '$ORIGIN' "$so"; done
-
-ENV PKG_CONFIG_PATH=/opt/zm-ffmpeg/lib/pkgconfig

@@ -183,21 +183,29 @@ a sink would be safer.
 - The core package adds a zm-api drop-in that points `APP_ZMNEXT__WORKER__BINARY` at
   `/usr/lib/zm-next/zm-core`.
 
-*Built 2026-12-28 as step 3* (`packaging/linux/`), Debian packages only. What was decided there:
+*Built 2026-12-28 as step 3* (`packaging/linux/`). What was decided there:
 
-- One set of packages, built on Ubuntu 24.04, for Ubuntu 24.04, 26.04 and Debian 13. libx264 is
-  bundled beside FFmpeg because its soname differs between them.
-- Three packages: `zm-next` (core, FFmpeg, 20 plugins), `zm-next-plugins-ai` (the 8 plugins that
-  link ONNX Runtime, and the runtime) and `zm-next-dev`.
+- One build, on Rocky 9, for every system zm-api supports: Rocky 9 and 10, Fedora, openSUSE
+  Tumbleweed, Ubuntu 22.04, 24.04 and 26.04, Debian 13 and Arch. Rocky 9 has the oldest C library
+  of them, so what is built there runs on the rest. The same files are wrapped as `.deb`, `.rpm`
+  and Arch packages. FFmpeg links libva 2.14, Ubuntu 22.04's, not Rocky's newer one.
+- Four packages: `zm-next` (core and 20 plugins), `zm-next-ffmpeg` (FFmpeg 7 and x264),
+  `zm-next-plugins-ai` (the 8 plugins that link ONNX Runtime, and the runtime) and `zm-next-dev`
+  (`zm-next-devel` as an rpm).
 - FFmpeg is built with `--enable-gpl --enable-libx264`, since `encode_ffmpeg` (masked video) uses
-  libx264 for software encoding. That makes the bundled FFmpeg GPL, which sits fine with the AGPL
-  but not with a commercial licence.
-- Built with `-DZM_PORTABLE=ON`: no `-march=native`, so the baseline CPU of the architecture.
-- `zm-next` also provides `zm-next-libavcodec-61`, for plugin packages that link the bundled FFmpeg.
-- A third-party author gets the package from `zm_plugin_package()` and `cpack -G DEB`.
+  libx264 for software encoding. That makes it GPL, which sits fine with the AGPL but not with a
+  commercial licence. So it is a package of its own that `zm-next` depends on through
+  `zm-next-libavcodec-61`: a build without x264 that provides the same name can replace it, and
+  `zm-next` itself carries no GPL code.
+- Built with `-DZM_PORTABLE=ON`: no `-march=native`, so the compiler's own baseline. On x86-64
+  Rocky 9's is x86-64-v2 (SSE4.2), which leaves out CPUs older than about 2009.
+- rpm names the system libraries a package needs by soname, the same on every rpm system. The
+  `.deb` and Arch packages name them through a short table in `build-packages.sh`.
+- A third-party author gets the package from `zm_plugin_package()` and `cpack -G DEB` or
+  `cpack -G RPM`; on Arch, from a PKGBUILD of their own.
 
-Not done: RPM and Arch packages, the CUDA build (`decode_detect` on NVDEC, `zm-infer`), models,
-and a package repository to install from.
+Not done: the CUDA build (`decode_detect` on NVDEC, `zm-infer`), models, signed packages and a
+package repository to install from.
 
 ## Order of work
 
