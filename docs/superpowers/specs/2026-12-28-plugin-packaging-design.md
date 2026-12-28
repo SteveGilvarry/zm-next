@@ -137,6 +137,12 @@ A dev package with `zm_plugin.h`, the small helper library behind `zm_plugin_log
 `zm_plugin_publish_*`, a CMake config that provides the `plugin.json` function, the schema checker,
 and a template plugin. CI builds the template outside the source tree and loads it.
 
+*Built 2026-12-28 as step 2* (`cmake/ZmDevKit.cmake`, `sdk/`). Two things differ from the lines
+above. The helpers ship as source (`plugin_utils.cpp`, 170 lines that need only `zm_plugin.h`) and
+`zm_plugin()` compiles them into each plugin: a built library would tie authors to our compiler and
+to Release flags that are `-march=native -flto`. And the checker enforces for a third-party plugin
+only what it enforces for ours; the extra marks in the next section wait on a decision.
+
 The shapes of the events plugins exchange (`detection`, `tracked_detection`, ...) become versioned
 JSON schemas in that package. They are a table in `Plugin_Config_Reference.md` today.
 

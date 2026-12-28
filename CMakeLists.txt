@@ -241,6 +241,28 @@ if(NOT WIN32)
     endif()
 endif()
 
+# The plugin dev kit: `cmake --install <build> --component devkit`.
+include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/ZmDevKit.cmake)
+
+# The dev kit used as an author would: installed to a prefix of its own, the
+# template built against that alone, then (not on Windows) loaded by zm-core.
+# The plugin builds get this build's generator, compiler and package locations,
+# and nothing that points into this tree.
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND)
+    set(_devkit_args "-G${CMAKE_GENERATOR}" "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}")
+    foreach(_var CMAKE_TOOLCHAIN_FILE VCPKG_TARGET_TRIPLET CMAKE_OSX_SYSROOT CMAKE_MAKE_PROGRAM nlohmann_json_DIR)
+        if(${_var})
+            list(APPEND _devkit_args "-D${_var}=${${_var}}")
+        endif()
+    endforeach()
+    add_test(NAME DevKitTemplateTest
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/integration/devkit_template.py
+                     ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR} ${CMAKE_COMMAND} $<IF:$<BOOL:$<CONFIG>>,$<CONFIG>,Release>
+                     ${_devkit_args})
+    set_tests_properties(DevKitTemplateTest PROPERTIES TIMEOUT 600)
+endif()
+
 # ========================================
 # BENCHMARKS (optional)
 # ========================================

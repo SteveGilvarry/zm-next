@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "example_tally",
+  "description": "Counts the objects a detector finds, by label, and reports the totals. The plugin that ships in the zm-next dev kit as a starting point.",
+  "x-plugin-kind": "example_tally",
+  "x-plugin-version": "1.0.0",
+  "x-ui": {
+    "label": "Object tally",
+    "group": "understand",
+    "summary": "Counts what the detector finds and reports the totals."
+  },
+  "x-events": {
+    "in": [
+      "detection"
+    ],
+    "out": [
+      "example_tally"
+    ]
+  },
+  "x-not-config": [
+    "type",
+    "detections",
+    "frames",
+    "label",
+    "stream_id"
+  ],
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "report_every": {
+      "type": "integer",
+      "title": "Report after this many detections",
+      "description": "How many detector results to count before the totals are reported.",
+      "minimum": 1,
+      "default": 10
+    },
+    "count_frames": {
+      "type": "boolean",
+      "title": "Count pictures too",
+      "description": "Also report how many pictures passed through.",
+      "default": false
+    }
+  }
+}
