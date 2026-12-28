@@ -48,8 +48,10 @@ def main() -> int:
     build, source, cmake, config = pathlib.Path(sys.argv[1]).resolve(), pathlib.Path(sys.argv[2]).resolve(), sys.argv[3], sys.argv[4]
     extra = sys.argv[5:]
 
-    with tempfile.TemporaryDirectory() as tmp:
-        root = pathlib.Path(tmp).resolve()
+    # Not TemporaryDirectory: on Windows the compiler's PDB server can still hold
+    # the build folder when the test ends, and a failed clean-up is not a failure.
+    root = pathlib.Path(tempfile.mkdtemp()).resolve()
+    try:
         prefix = root / "prefix"
 
         print("install the dev kit")
@@ -108,6 +110,8 @@ def main() -> int:
             print("SKIP: loading it in zm-core (the copy of zm-core would need every DLL beside it)")
         else:
             load_in_worker(build, source, root, tree, config, cmake, build_plugin)
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
 
     print(f"{len(failures)} failure(s)" if failures else "all passed")
     return 1 if failures else 0
