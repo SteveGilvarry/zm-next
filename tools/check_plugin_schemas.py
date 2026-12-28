@@ -198,12 +198,43 @@ def check_template(path: pathlib.Path, schemas: dict[str, dict]) -> list[str]:
     return problems
 
 
+def check_plugin_json(plugins_dir: pathlib.Path, kind: str, zm_next_version: str) -> list[str]:
+    """The plugin.json a build wrote for `kind` (cmake/ZmPlugin.cmake)."""
+    path = plugins_dir / kind / "plugin.json"
+    if not path.is_file():
+        return [f"{kind}: plugin.json is missing from {path.parent}"]
+    try:
+        meta = json.loads(path.read_text())
+    except json.JSONDecodeError as e:
+        return [f"{kind}: plugin.json is not valid JSON ({e})"]
+    problems = []
+    if meta.get("kind") != kind:
+        problems.append(f"{kind}: plugin.json kind is {meta.get('kind')!r}")
+    if type(meta.get("plugin_abi")) is not int:
+        problems.append(f"{kind}: plugin.json plugin_abi must be a whole number")
+    schema_path = PLUGINS / kind / f"{kind}.schema.json"
+    want = zm_next_version
+    if schema_path.is_file():
+        try:
+            want = json.loads(schema_path.read_text()).get("x-plugin-version")
+        except json.JSONDecodeError:
+            want = None   # check() reported it
+    if want is not None and meta.get("version") != want:
+        problems.append(f"{kind}: plugin.json version is {meta.get('version')!r}, expected {want!r}")
+    for needed in meta.get("requires", []):
+        if not (plugins_dir / needed / "plugin.json").is_file():
+            problems.append(f"{kind}: plugin.json requires {needed!r}, which this build doesn't have")
+    return problems
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--dump", metavar="KIND")
     ap.add_argument("--kinds")
     ap.add_argument("--manifest", type=pathlib.Path, help="also check the manifest.json a build wrote")
     ap.add_argument("--version", help="the zm-next version that manifest should give")
+    ap.add_argument("--plugins-dir", type=pathlib.Path,
+                    help="with --manifest: the build's plugins directory, to check each plugin.json")
     args = ap.parse_args()
 
     if args.dump:
@@ -235,6 +266,9 @@ def main() -> int:
             problems.append(f"manifest.json: version is {manifest.get('version')!r}, expected {args.version!r}")
         if not manifest.get("plugins"):
             problems.append("manifest.json: lists no plugins")
+        if args.plugins_dir:
+            for entry in manifest.get("plugins", []):
+                problems += check_plugin_json(args.plugins_dir, entry["kind"], args.version)
     for p in problems:
         print(p)
     print(f"checked {len(kinds)} plugin schema(s): {'OK' if not problems else f'{len(problems)} problem(s)'}")
