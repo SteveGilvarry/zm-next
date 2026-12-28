@@ -7,6 +7,7 @@
 #include "zm/Redactor.hpp"
 #include "zm/StageRunner.hpp"
 #include "zm/WorkerLink.hpp"
+#include <cctype>
 #include <iostream>
 #include <nlohmann/json.hpp>
 #include <cstring>
@@ -107,7 +108,11 @@ bool PluginManager::loadPipeline(const std::vector<PluginConfig>& pipeline, std:
     for (const auto& pcfg : pipeline) {
         const std::string file = std::filesystem::path(pcfg.path).filename().string();
         void* handle = zm_dlopen(pcfg.path.c_str());
-        if (!handle) return fail(file + " could not be loaded: " + zm_dlerror() + " (" + pcfg.path + ")");
+        if (!handle) {
+            std::string why = zm_dlerror();   // Windows ends its message with a line break
+            while (!why.empty() && std::isspace(static_cast<unsigned char>(why.back()))) why.pop_back();
+            return fail(file + " could not be loaded: " + why + " (" + pcfg.path + ")");
+        }
         using init_fn_t = void(*)(zm_plugin_t*);
         auto init_fn = (init_fn_t)zm_dlsym(handle, "zm_plugin_init");
         if (!init_fn) {

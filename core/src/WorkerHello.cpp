@@ -38,7 +38,9 @@ void collect_secret_keys(const json& node, std::set<std::string>& out) {
     if (!node.is_object()) return;
     if (node.contains("properties") && node["properties"].is_object()) {
         for (const auto& [name, sub] : node["properties"].items()) {
-            if (sub.is_object() && sub.value("x-secret", false)) out.insert(name);
+            if (sub.is_object() && sub.contains("x-secret") && sub["x-secret"].is_boolean() &&
+                sub["x-secret"].get<bool>())
+                out.insert(name);
             collect_secret_keys(sub, out);
         }
     }
@@ -173,6 +175,7 @@ bool read_plugin(const fs::path& folder, const Host& host, PluginInfo& info, std
     info.vendor = meta.value("vendor", std::string());
     if (meta.contains("requires")) info.needs = meta["requires"].get<std::vector<std::string>>();
     info.dir = folder.string();
+    info.library = (folder / (name + ZM_PLUGIN_EXT)).string();
 
     std::string schemaText;
     if (read_file((folder / (name + ".schema.json")).string(), schemaText)) {
@@ -228,15 +231,23 @@ Catalog load_catalog(const CatalogDirs& dirs, const Host& host) {
     if (!dirs.third_party.empty()) plugin_folders(dirs.third_party, thirdParty);   // absent is normal
 
     const auto take = [&](const fs::path& folder, Origin origin) {
-        const std::string name = folder.filename().string();
         PluginInfo info;
-        std::string reason;
-        if (origin == Origin::ThirdParty && fs::exists(fs::path(dirs.bundled) / name / "plugin.json"))
-            reason = "a plugin named '" + name + "' ships with zm-next";
-        else if (read_plugin(folder, host, info, reason))
-            info.origin = origin;
+        std::string name, reason;
+        // Whatever a folder holds, it costs that folder only.
+        try {
+            name = folder.filename().string();
+            std::error_code ec;
+            // The loader opens plugins/<kind>/ first, so a bundled folder owns its
+            // name even when it isn't a usable plugin.
+            if (origin == Origin::ThirdParty && fs::exists(fs::path(dirs.bundled) / name, ec))
+                reason = "a plugin named '" + name + "' ships with zm-next";
+            else if (read_plugin(folder, host, info, reason))
+                info.origin = origin;
+        } catch (const std::exception& e) {
+            reason = std::string("can't be read: ") + e.what();
+        }
         if (reason.empty()) cat.plugins.push_back(std::move(info));
-        else cat.rejected.push_back({name, folder.string(), reason});
+        else cat.rejected.push_back({name, folder.string(), reason, origin});
     };
     for (const auto& folder : bundled) take(folder, Origin::Bundled);
     for (const auto& folder : thirdParty) take(folder, Origin::ThirdParty);
@@ -249,7 +260,8 @@ Catalog load_catalog(const CatalogDirs& dirs, const Host& host) {
             const auto missing = std::find_if(it->needs.begin(), it->needs.end(),
                                               [&](const std::string& k) { return !cat.find(k); });
             if (missing == it->needs.end()) continue;
-            cat.rejected.push_back({it->kind, it->dir, "needs plugin '" + *missing + "', which is not installed"});
+            cat.rejected.push_back(
+                {it->kind, it->dir, "needs plugin '" + *missing + "', which is not installed", it->origin});
             cat.plugins.erase(it);
             dropped = true;
             break;
@@ -257,8 +269,10 @@ Catalog load_catalog(const CatalogDirs& dirs, const Host& host) {
     }
     std::sort(cat.plugins.begin(), cat.plugins.end(),
               [](const PluginInfo& a, const PluginInfo& b) { return a.kind < b.kind; });
-    std::sort(cat.rejected.begin(), cat.rejected.end(),
-              [](const RejectedPlugin& a, const RejectedPlugin& b) { return a.dir < b.dir; });
+    std::sort(cat.rejected.begin(), cat.rejected.end(), [](const RejectedPlugin& a, const RejectedPlugin& b) {
+        if (a.origin != b.origin) return a.origin == Origin::Bundled;
+        return a.dir < b.dir;
+    });
     return cat;
 }
 
@@ -297,7 +311,8 @@ std::string secrets_fingerprint(const json& pipeline, const Catalog& catalog, co
 namespace {
 json rejected_json(const Catalog& catalog) {
     json out = json::array();
-    for (const auto& r : catalog.rejected) out.push_back({{"kind", r.kind}, {"dir", r.dir}, {"reason", r.reason}});
+    for (const auto& r : catalog.rejected)
+        out.push_back({{"kind", r.kind}, {"origin", origin_name(r.origin)}, {"dir", r.dir}, {"reason", r.reason}});
     return out;
 }
 }  // namespace
@@ -355,6 +370,10 @@ json hello_control_extra(const Catalog& catalog, const json* pipeline, const std
         out["secrets_fingerprint"] = fp.empty() ? json(nullptr) : json(fp);
     }
     return out;
+}
+
+std::string dump_lossy(const json& value, int indent) {
+    return value.dump(indent, ' ', false, json::error_handler_t::replace);
 }
 
 json describe_plugins(const Catalog& catalog, const std::vector<std::string>& kinds) {

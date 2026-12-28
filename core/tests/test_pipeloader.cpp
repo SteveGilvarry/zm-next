@@ -115,6 +115,16 @@ TEST(PipelineLoaderTest, KindResolvesThroughPluginLibraryPath) {
     EXPECT_EQ(std::filesystem::path(zm::third_party_plugins_dir()).filename(), "plugins-third-party");
 }
 
+// The worker hands the loader its catalog's answer, so the library opened is
+// the one the catalog listed.
+TEST(PipelineLoaderTest, KindResolverDecidesTheLibrary) {
+    PipelineLoader loader("-");
+    loader.setKindResolver([](const std::string& kind) { return "/catalog/" + kind + "/lib"; });
+    ASSERT_TRUE(loadFromStdin(R"({"plugins":[{"kind":"a","children":[{"kind":"b"}]}]})", loader));
+    EXPECT_EQ(loader.getPipeline()[0].path, "/catalog/a/lib");
+    EXPECT_EQ(loader.getPipeline()[1].path, "/catalog/b/lib");
+}
+
 // A file on disk is the operator's own: `path` still works there.
 TEST(PipelineLoaderTest, FileMayNamePath) {
     const std::string f = "test_pipeline_path.json";

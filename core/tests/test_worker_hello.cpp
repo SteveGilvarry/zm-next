@@ -212,6 +212,68 @@ TEST_F(WorkerHelloTest, RejectsPluginsWhoseRequirementIsGone) {
     EXPECT_EQ(cat.find("f")->needs, std::vector<std::string>{"tracker"});
 }
 
+// The bundled directory owns a name once it has a folder of that name, plugin
+// or not: the loader opens plugins/<kind>/ first, so nothing else may be listed
+// under it.
+TEST_F(WorkerHelloTest, ThirdPartyCannotTakeABundledFolderName) {
+    fs::create_directories(bundled / "stale");
+    write(bundled / "stale" / (std::string("stale") + ZM_PLUGIN_EXT), "");   // a library, no plugin.json
+    add(thirdParty, "stale", meta("stale"));
+    const Catalog cat = load();
+    EXPECT_EQ(cat.find("stale"), nullptr);
+    EXPECT_NE(reason(cat, "stale").find("ships with zm-next"), std::string::npos);
+}
+
+TEST_F(WorkerHelloTest, ABundledFoldersOwnReasonComesFirst) {
+    add(bundled, "future", R"({"kind":"future","version":"1.0.0","plugin_abi":2})");
+    add(thirdParty, "future", meta("future"));
+    const Catalog cat = load();
+    ASSERT_EQ(cat.rejected.size(), 2u);
+    EXPECT_EQ(cat.rejected[0].origin, Origin::Bundled);
+    EXPECT_EQ(cat.rejected[1].origin, Origin::ThirdParty);
+    EXPECT_NE(reason(cat, "future").find("plugin ABI 2"), std::string::npos) << reason(cat, "future");
+}
+
+TEST_F(WorkerHelloTest, CatalogGivesTheLibraryToOpen) {
+    add(thirdParty, "acme_counter", meta("acme_counter"));
+    const Catalog cat = load();
+    EXPECT_EQ(fs::path(cat.find("tracker")->library), bundled / "tracker" / (std::string("tracker") + ZM_PLUGIN_EXT));
+    EXPECT_EQ(fs::path(cat.find("acme_counter")->library),
+              thirdParty / "acme_counter" / (std::string("acme_counter") + ZM_PLUGIN_EXT));
+}
+
+// A schema someone else wrote can hold anything. It must cost that plugin its
+// secret marking at most, never the worker.
+TEST_F(WorkerHelloTest, AnOddSchemaDoesNotStopTheScan) {
+    add(thirdParty, "odd", meta("odd"));
+    write(thirdParty / "odd" / "odd.schema.json",
+          R"({"type":"object","properties":{"a":{"type":"string","x-secret":"true"},"b":{"x-secret":true},"c":7},
+              "items":3,"oneOf":{"x":1}})");
+    add(thirdParty, "not_object", meta("not_object"));
+    write(thirdParty / "not_object" / "not_object.schema.json", R"([1,2,3])");
+    Catalog cat;
+    ASSERT_NO_THROW(cat = load());
+    ASSERT_NE(cat.find("odd"), nullptr);
+    EXPECT_EQ(cat.find("odd")->secret_keys, std::set<std::string>{"b"});
+    EXPECT_NE(cat.find("not_object"), nullptr);
+    EXPECT_NE(cat.find("tracker"), nullptr);
+    ASSERT_NO_THROW(describe_plugins(cat, {}));
+}
+
+// Folder names and install paths come from the file system and need not be
+// UTF-8, which a plain dump() refuses.
+TEST(CatalogText, DumpLossyTakesTextThatIsNotUtf8) {
+    Catalog cat;
+    cat.rejected.push_back({"bad\xff\xfename", "/opt/zm\xffnext/plugins/bad", "folder name must be ...", Origin::Bundled});
+    HelloFacts facts{"0.2.0", "abc", 1, 1, "unconfigured", {}};
+    const json hello = hello_public(facts, cat, nullptr);
+    EXPECT_THROW(hello.dump(), json::exception);
+    std::string text;
+    ASSERT_NO_THROW(text = dump_lossy(hello));
+    EXPECT_NE(text.find("plugins_rejected"), std::string::npos);
+    ASSERT_NO_THROW(dump_lossy(catalog_json(facts, cat), 2));
+}
+
 TEST(CatalogVersion, AtLeast) {
     EXPECT_TRUE(version_at_least("0.2.0", "0.2.0"));
     EXPECT_TRUE(version_at_least("0.10.0", "0.9.9"));
@@ -330,6 +392,7 @@ TEST_F(WorkerHelloTest, CatalogJsonHasSchemasAndRejects) {
     EXPECT_TRUE(cap["vendor"].is_null());
     ASSERT_EQ(out["plugins_rejected"].size(), 1u);
     EXPECT_EQ(out["plugins_rejected"][0]["kind"], "future");
+    EXPECT_EQ(out["plugins_rejected"][0]["origin"], "third_party");
     EXPECT_FALSE(out.contains("catalog_error"));
 
     const Catalog none = load_catalog({(dir / "nope").string(), ""}, host);

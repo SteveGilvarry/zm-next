@@ -70,8 +70,14 @@ macro(zm_add_plugin kind)
     else()
         set(_zm_version VERSION "${CMAKE_PROJECT_VERSION}")
     endif()
-    zm_write_plugin_json(${kind} DIR "${CMAKE_CURRENT_BINARY_DIR}/${kind}" ${_zm_version}
-                         VENDOR "zm-next" INSTALL_DESTINATION lib/zm/plugins/${kind} ${ARGN})
+    # A plugin that builds nothing on this platform (decode_detect on Windows)
+    # has no library, so it gets no plugin.json either.
+    if(TARGET ${kind})
+        zm_write_plugin_json(${kind} DIR "${CMAKE_CURRENT_BINARY_DIR}/${kind}" ${_zm_version}
+                             VENDOR "zm-next" INSTALL_DESTINATION lib/zm/plugins/${kind} ${ARGN})
+    else()
+        file(REMOVE "${CMAKE_CURRENT_BINARY_DIR}/${kind}/plugin.json")
+    endif()
 endmacro()
 
 # Every platform builds the full set. -DZM_ALL_PLUGINS=OFF builds only the subset

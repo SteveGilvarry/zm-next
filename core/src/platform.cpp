@@ -59,7 +59,7 @@ std::string plugin_library_path(const std::string& kind) {
     const fs::path file = fs::path(kind) / (kind + ZM_PLUGIN_EXT);
     std::error_code ec;
     const fs::path thirdParty = fs::path(third_party_plugins_dir()) / file;
-    if (!fs::exists(fs::path(plugins_dir()) / file, ec) && fs::exists(thirdParty, ec)) return thirdParty.string();
+    if (!fs::exists(fs::path(plugins_dir()) / kind, ec) && fs::exists(thirdParty, ec)) return thirdParty.string();
     // Joined with "/" as before, not the platform's separator.
     return plugins_dir() + "/" + kind + "/" + kind + ZM_PLUGIN_EXT;
 }

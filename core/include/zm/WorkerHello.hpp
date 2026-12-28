@@ -36,6 +36,7 @@ struct PluginInfo {
     std::set<std::string> secret_keys;   // property names marked x-secret anywhere in the schema
     Origin origin = Origin::Bundled;
     std::string dir;                     // the plugin's folder
+    std::string library;                 // <dir>/<kind><ZM_PLUGIN_EXT>: what a pipeline node of this kind opens
     std::string vendor;                  // plugin.json "vendor": for display, trusted by nothing
     std::vector<std::string> needs;      // plugin.json "requires": kinds this plugin loads itself
 };
@@ -45,14 +46,16 @@ struct RejectedPlugin {
     std::string kind;                    // the folder's name
     std::string dir;
     std::string reason;
+    Origin origin = Origin::Bundled;     // which directory it is in
 };
 
 struct Catalog {
     std::vector<PluginInfo> plugins;     // sorted by kind
-    std::vector<RejectedPlugin> rejected;   // sorted by dir
+    std::vector<RejectedPlugin> rejected;   // bundled folders first, then by dir
     std::string error;                   // non-empty if the bundled directory couldn't be read
     const PluginInfo* find(const std::string& kind) const;
-    // The rejected folder named `kind`, when no usable plugin has that name.
+    // The rejected folder named `kind`, when no usable plugin has that name. The
+    // bundled one when both directories have it.
     const RejectedPlugin* find_rejected(const std::string& kind) const;
 };
 
@@ -80,8 +83,9 @@ struct Host {
 // reason, when the file doesn't hold them, kind isn't the folder's name (lower-
 // case letters, digits and _), plugin_abi isn't the host's, zm_next_min is newer
 // than the host, <kind><ZM_PLUGIN_EXT> is missing, a third-party folder has the
-// name of a bundled one, or a kind in requires isn't installed. A folder
-// without a plugin.json is not a plugin and is skipped.
+// name of any folder in the bundled directory, or a kind in requires isn't
+// installed. A folder without a plugin.json is not a plugin and is skipped.
+// Never throws: a file it can't make sense of costs that folder only.
 // <kind>.schema.json, when the folder has one, is the plugin's settings schema.
 Catalog load_catalog(const CatalogDirs& dirs, const Host& host);
 
@@ -131,9 +135,14 @@ nlohmann::json hello_control_extra(const Catalog& catalog, const nlohmann::json*
 // What `zm-core --catalog` prints, for a reader with no worker running (zm-api):
 // {"zm_next": {version, commit, plugin_abi}, "hw": {"backends": [...]},
 //  "plugins": [{kind, version, origin, vendor, dir, requires, schema_sha256, schema}],
-//  "plugins_rejected": [{kind, dir, reason}]}, and "catalog_error" when set.
+//  "plugins_rejected": [{kind, origin, dir, reason}]}, and "catalog_error" when set.
 // Uses only the version, commit, ABI and backends of `facts`.
 nlohmann::json catalog_json(const HelloFacts& facts, const Catalog& catalog);
+
+// dump() for JSON that carries text from the file system or the OS (folder
+// names, install paths, a loader's error): bytes that aren't UTF-8 are replaced
+// where a plain dump() throws.
+std::string dump_lossy(const nlohmann::json& value, int indent = -1);
 
 // describe_plugins command result: {"<kind>": {"version":..., "schema": {...}}}.
 // Empty `kinds` = every plugin with a schema. Unknown kinds map to null.

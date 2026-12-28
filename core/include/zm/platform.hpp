@@ -23,10 +23,11 @@ const std::string& plugins_dir();
 // "plugins-third-party" directory beside plugins_dir(). It need not exist.
 const std::string& third_party_plugins_dir();
 
-// The library a pipeline node's `kind` names: <kind>/<kind><ZM_PLUGIN_EXT> in
-// plugins_dir() when that file is there, else the same in
-// third_party_plugins_dir() when that one is, else the plugins_dir() path (so
-// the load error names where it was looked for).
+// The library a pipeline node's `kind` names when there is no catalog to ask:
+// <kind>/<kind><ZM_PLUGIN_EXT> in plugins_dir() when that directory has a folder
+// named <kind>, else the same in third_party_plugins_dir() when the file is
+// there, else the plugins_dir() path (so the load error names where it was
+// looked for). A bundled folder owns its name, as in the catalog.
 std::string plugin_library_path(const std::string& kind);
 
 }  // namespace zm

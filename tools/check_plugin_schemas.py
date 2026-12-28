@@ -267,8 +267,12 @@ def main() -> int:
         if not manifest.get("plugins"):
             problems.append("manifest.json: lists no plugins")
         if args.plugins_dir:
+            # The manifest names every registered kind; one that builds nothing on
+            # this platform (decode_detect on Windows) has no library and no plugin.json.
             for entry in manifest.get("plugins", []):
-                problems += check_plugin_json(args.plugins_dir, entry["kind"], args.version)
+                folder = args.plugins_dir / entry["kind"]
+                if any((folder / (entry["kind"] + ext)).is_file() for ext in (".so", ".dylib", ".dll")):
+                    problems += check_plugin_json(args.plugins_dir, entry["kind"], args.version)
     for p in problems:
         print(p)
     print(f"checked {len(kinds)} plugin schema(s): {'OK' if not problems else f'{len(problems)} problem(s)'}")

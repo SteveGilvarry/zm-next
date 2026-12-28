@@ -22,6 +22,9 @@ if(NOT DEFINED ZM_PLUGIN_HEADER)
 endif()
 
 function(zm_plugin_abi_version out)
+    # Re-run CMake when the header changes, or an ABI bump would leave every
+    # plugin.json saying the old number.
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${ZM_PLUGIN_HEADER}")
     file(STRINGS "${ZM_PLUGIN_HEADER}" _line REGEX "^#define ZM_PLUGIN_ABI_VERSION ")
     string(REGEX MATCH "[0-9]+" _abi "${_line}")
     if(_abi STREQUAL "")

@@ -134,7 +134,7 @@ TEST(WorkerConfig, ReferenceShapeAndTypeChecked) {
 TEST(WorkerConfig, RejectedKindSaysWhy) {
     auto cat = test_catalog();
     cat.rejected.push_back({"acme_counter", "/x/plugins-third-party/acme_counter",
-                            "built for plugin ABI 2, this zm-next has 1"});
+                            "built for plugin ABI 2, this zm-next has 1", Origin::ThirdParty});
     const json p = {{"plugins", json::array({{{"kind", "acme_counter"}}})}};
     const auto errors = validate_pipeline(p, cat, json::object());
     EXPECT_TRUE(has_error(errors, "plugins[0].kind",
@@ -145,7 +145,7 @@ TEST(WorkerConfig, RejectedKindSaysWhy) {
 // The check zm-core runs on a pipeline given at start, before it loads anything.
 TEST(WorkerConfig, MissingPluginsWalksChildren) {
     auto cat = test_catalog();
-    cat.rejected.push_back({"acme_counter", "/x", "built for plugin ABI 2, this zm-next has 1"});
+    cat.rejected.push_back({"acme_counter", "/x", "built for plugin ABI 2, this zm-next has 1", Origin::ThirdParty});
     const json p = json::parse(R"({"plugins":[
         {"kind":"capture_rtsp_multi","children":[
             {"kind":"tracker","children":[{"kind":"gone"}]},

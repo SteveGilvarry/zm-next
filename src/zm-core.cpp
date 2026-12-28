@@ -234,20 +234,31 @@ struct Worker {
     void setState(const std::string& state, const std::string& reason) {
         facts.state = state;
         if (!link) return;
-        link->setWorkerHello(worker::hello_public(facts, *catalog, pipelinePtr(), &secretPaths).dump(),
+        link->setWorkerHello(worker::dump_lossy(worker::hello_public(facts, *catalog, pipelinePtr(), &secretPaths)),
                              worker::hello_control_extra(*catalog, pipelinePtr(), salt, &secretPaths).dump());
         json ev = {{"type", "worker_state"}, {"state", state}, {"reason", reason}};
         const std::string hash = pipelineHash();
         ev["pipeline_hash"] = hash.empty() ? json(nullptr) : json(hash);
-        link->publishEventJson(ev.dump());
+        link->publishEventJson(worker::dump_lossy(ev));   // the reason may quote the OS's loader
     }
 
     bool loaded = false;   // the last start() found and loaded every plugin
+
+    // The library for a node's kind is the one the catalog listed, so what is
+    // opened can't differ from what the hello and configure described.
+    std::function<std::string(const std::string&)> kindResolver() const {
+        const worker::Catalog* cat = catalog;
+        return [cat](const std::string& kind) {
+            const auto* p = cat->find(kind);
+            return p ? p->library : plugin_library_path(kind);
+        };
+    }
 
     // Load and start `pipeline`. On failure `error` says why.
     bool start(std::string& error) {
         loaded = false;
         PipelineLoader loader("configure");
+        loader.setKindResolver(kindResolver());
         if (!loader.loadText(pipeline.dump())) {
             error = "pipeline has no loadable plugins";
             return false;
@@ -305,7 +316,7 @@ struct Worker {
         }
         if (!errors.empty()) {
             r.message = "invalid_config";
-            r.data_json = json({{"errors", worker::errors_json(errors)}}).dump();
+            r.data_json = worker::dump_lossy(json({{"errors", worker::errors_json(errors)}}));
             return r;
         }
 
@@ -331,7 +342,7 @@ struct Worker {
             secretPaths.clear();
             setState("failed", error);
             r.message = "apply_failed";
-            r.data_json = json({{"error", error}}).dump();
+            r.data_json = worker::dump_lossy(json({{"error", error}}));   // may quote the OS's loader
             return r;
         }
         setRunning("configured");
@@ -413,7 +424,7 @@ int run(int argc, char** argv) {
     const worker::Catalog catalog = worker::load_catalog({plugins_dir(), third_party_plugins_dir()},
                                                          {facts.plugin_abi, facts.version});
     if (catalogOnly) {
-        std::cout << worker::catalog_json(facts, catalog).dump(2) << std::endl;
+        std::cout << worker::dump_lossy(worker::catalog_json(facts, catalog), 2) << std::endl;
         return kExitStopped;
     }
     if (!catalog.error.empty())
@@ -499,7 +510,7 @@ int run(int argc, char** argv) {
 #endif
         link = std::make_unique<WorkerLink>(static_cast<uint32_t>(monitorId), socketPath, linkCfg);
         w.link = link.get();
-        link->setWorkerHello(worker::hello_public(w.facts, catalog, w.pipelinePtr()).dump(),
+        link->setWorkerHello(worker::dump_lossy(worker::hello_public(w.facts, catalog, w.pipelinePtr())),
                              worker::hello_control_extra(catalog, w.pipelinePtr(), "").dump());
         link->setCommandHandler([&w, &catalog](const std::string& name, const std::string& args)
                                     -> WorkerLink::CommandResult {

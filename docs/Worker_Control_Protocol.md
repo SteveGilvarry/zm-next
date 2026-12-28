@@ -169,7 +169,7 @@ Sent to every peer right after accept, before the cached HELLO/snapshot/keyframe
   Schemas are fetched on demand (below) so the hello stays small. The list is read once, when the
   worker starts.
 - `plugins_rejected`: present only when a plugin folder can't be used. Each entry has the folder's
-  name as `kind`, its `dir` and the `reason`.
+  name as `kind`, its `origin`, its `dir` and the `reason`.
 - `hw.backends`: hardware detection backends compiled in (`cuda`, `metal`, `vaapi`, `vulkan`,
   `openvino`). Available decoders aren't reported yet.
 - `catalog_error`: present only if the bundled plugin directory couldn't be read.
@@ -221,10 +221,13 @@ A folder with a `plugin.json` is rejected, and reported with the reason, when:
 - `plugin_abi` is not the host's,
 - `zm_next_min` is newer than this zm-next,
 - the library is missing,
-- it is in `plugins-third-party/` and has the name of a folder in `plugins/`,
+- it is in `plugins-third-party/` and `plugins/` has a folder of that name, a plugin or not,
 - a kind in `requires` is not installed.
 
 A folder without a `plugin.json` is not a plugin and is skipped.
+
+A pipeline node's `kind` opens the library the catalog listed for it, so what runs is what the hello
+described.
 
 The host also checks the ABI of every library it loads, whatever named it: one whose
 `zm_plugin_t.version` is not `ZM_PLUGIN_ABI_VERSION` is closed and the pipeline does not start.
@@ -243,7 +246,8 @@ plugins check them for null, as they do `frame_analysed`.
      "schema_sha256": "sha256:…", "schema": {…}}
   ],
   "plugins_rejected": [
-    {"kind": "acme_counter", "dir": "/usr/lib/zm-next/plugins-third-party/acme_counter",
+    {"kind": "acme_counter", "origin": "third_party",
+     "dir": "/usr/lib/zm-next/plugins-third-party/acme_counter",
      "reason": "built for plugin ABI 2, this zm-next has 1"}
   ]
 }
