@@ -15,9 +15,10 @@
 #
 # FFmpeg is the system's: the one ZoneMinder itself uses there. On Rocky and
 # Fedora that is RPM Fusion's and on openSUSE Packman's, since those
-# distributions' own cannot decode H.264 or H.265 in software. It has to be 6.1 or later, which leaves out Ubuntu
-# 22.04. ONNX Runtime is Microsoft's release, shipped inside zm-next-plugins-ai,
-# because few systems package it and the detectors are tested against one version.
+# distributions' own cannot decode H.264 or H.265 in software. It has to be 6.1
+# or later, which leaves out Ubuntu 22.04. ONNX Runtime is Microsoft's release,
+# shipped inside zm-next-plugins-ai, because few systems package it and the
+# detectors are tested against one version.
 #
 # Everything installs under /usr/lib/zm-next, the tree zm-core expects:
 #
@@ -30,7 +31,20 @@
 # ours and anyone else's, so the package manager refuses a plugin built for
 # another plugin ABI.
 #
-# CPU only. The CUDA build (decode_detect on NVDEC, zm-infer) is not packaged yet.
+# CUDA=1 makes the NVIDIA build instead (decode on NVDEC, detection on the GPU,
+# zm-infer), for Ubuntu 24.04 on x86-64, into /out/ubuntu-24.04-cuda:
+#
+#   zm-next-cuda             takes the place of zm-next
+#   zm-next-plugins-ai-cuda  takes the place of zm-next-plugins-ai; has zm-infer
+#                            and ONNX Runtime's GPU release
+#
+# The two sets differ in zm-core (it reports the cuda backend), decode_ffmpeg
+# (it waits for NVDEC surfaces) and everything that links ONNX Runtime, so they
+# are two builds and not one build with an add-on. Each -cuda package provides
+# and conflicts with the package it replaces. The CUDA libraries are not in the
+# packages: they are dependencies, on the packages in NVIDIA's own repository
+# (developer.download.nvidia.com/compute/cuda/repos). The driver is not a
+# dependency, since a container is given it by its host.
 set -euo pipefail
 
 SRC="${SRC:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)}"
@@ -43,6 +57,11 @@ ORT_VERSION="${ORT_VERSION:-1.24.1}"
 MAINTAINER="${MAINTAINER:-Steve Gilvarry <SteveGilvarry@users.noreply.github.com>}"
 HOMEPAGE="https://github.com/SteveGilvarry/zm-next"
 RELEASE="${RELEASE:-1}"
+CUDA="${CUDA:-0}"
+# The CUDA release built against, as NVIDIA's package names spell it. The
+# packages run on any 12.x that is already installed, and ask for this one
+# when none is.
+CUDA_PKG="${CUDA_PKG:-12-9}"
 
 # The plugins that link ONNX Runtime. They and the runtime go in their own
 # package: together they are most of the download, and a recorder that only
@@ -75,7 +94,14 @@ case "$(uname -m)" in
     aarch64) DEB_ARCH=arm64 PAC_ARCH=aarch64 ORT_ARCH=aarch64 ;;
     *) fail "no package names for $(uname -m)" ;;
 esac
-OUT="$OUT/$SYSTEM"
+FLAVOUR="" ORT_KIND=""
+if [ "$CUDA" = 1 ]; then
+    [ "$SYSTEM" = ubuntu-24.04 ] && [ "$DEB_ARCH" = amd64 ] ||
+        fail "the CUDA build is packaged for Ubuntu 24.04 on x86-64 only, not $SYSTEM on $(uname -m)"
+    FLAVOUR=-cuda ORT_KIND=-gpu
+    CUDA_HOME="/usr/local/cuda-${CUDA_PKG/-/.}"
+fi
+OUT="$OUT/$SYSTEM$FLAVOUR"
 
 # ---- what the build needs ------------------------------------------------------
 
@@ -88,7 +114,26 @@ if [ "${SKIP_DEPS:-0}" != 1 ]; then
             quiet apt-get install -y --no-install-recommends \
                 build-essential cmake pkg-config git ca-certificates curl python3 file patchelf dpkg-dev \
                 ffmpeg libavformat-dev libavcodec-dev libavutil-dev libavfilter-dev libswscale-dev libswresample-dev \
-                libxsimd-dev nlohmann-json3-dev libboost-dev libmosquitto-dev libcurl4-openssl-dev ;;
+                libxsimd-dev nlohmann-json3-dev libboost-dev libmosquitto-dev libcurl4-openssl-dev
+            if [ "$CUDA" = 1 ]; then
+                # From NVIDIA's repository: the CUDA compiler, and the runtime
+                # library the plugins link with its headers. No GPU is needed
+                # to build.
+                quiet curl -fsSL -o /tmp/cuda-keyring.deb \
+                    "https://developer.download.nvidia.com/compute/cuda/repos/ubuntu${VERSION_ID//./}/x86_64/cuda-keyring_1.1-1_all.deb"
+                quiet dpkg -i /tmp/cuda-keyring.deb
+                quiet apt-get update
+                quiet apt-get install -y --no-install-recommends "cuda-nvcc-$CUDA_PKG" "cuda-cudart-dev-$CUDA_PKG"
+                # With a GPU in the container the tests run on it, and ONNX
+                # Runtime's CUDA provider needs the rest of the libraries.
+                if [ -e /dev/nvidiactl ]; then
+                    quiet apt-get install -y --no-install-recommends "libcublas-$CUDA_PKG" "libcufft-$CUDA_PKG" \
+                        "libcurand-$CUDA_PKG" "cuda-nvrtc-$CUDA_PKG" libcudnn9-cuda-12
+                    # NVIDIA's packages do not ask dpkg to refresh the loader's
+                    # cache, so the libraries are installed and not found.
+                    ldconfig
+                fi
+            fi ;;
         rocky|almalinux|rhel|centos)
             # EPEL, CRB and RPM Fusion: what ZoneMinder's own packages need here.
             el="${VERSION_ID%%.*}"
@@ -125,17 +170,27 @@ if [ "${SKIP_DEPS:-0}" != 1 ]; then
                 ffmpeg xsimd nlohmann-json boost mosquitto curl ;;
     esac
     if [ ! -e "$ORT/lib" ]; then
-        quiet curl -fsSL "https://github.com/microsoft/onnxruntime/releases/download/v$ORT_VERSION/onnxruntime-linux-$ORT_ARCH-$ORT_VERSION.tgz" -o /tmp/ort.tgz
+        quiet curl -fsSL "https://github.com/microsoft/onnxruntime/releases/download/v$ORT_VERSION/onnxruntime-linux-$ORT_ARCH$ORT_KIND-$ORT_VERSION.tgz" -o /tmp/ort.tgz
         mkdir -p "$ORT" && tar -xzf /tmp/ort.tgz -C "$ORT" --strip-components=1 && rm /tmp/ort.tgz
     fi
 fi
 
-step "build (Release, portable)"
-cmake -S "$SRC" -B "$BUILD" -DCMAKE_BUILD_TYPE=Release -DZM_PORTABLE=ON -DONNXRUNTIME_ROOT="$ORT"
+step "build (Release, portable${FLAVOUR:+, CUDA})"
+cmake_args=(-DCMAKE_BUILD_TYPE=Release -DZM_PORTABLE=ON -DONNXRUNTIME_ROOT="$ORT")
+if [ "$CUDA" = 1 ]; then
+    # No CMAKE_CUDA_ARCHITECTURES: nvcc's default runs on every GPU the CUDA
+    # release supports, where naming one would leave the older ones out.
+    cmake_args+=(-DZM_WITH_CUDA=ON -DCMAKE_CUDA_COMPILER="$CUDA_HOME/bin/nvcc" -DCUDAToolkit_ROOT="$CUDA_HOME")
+fi
+cmake -S "$SRC" -B "$BUILD" "${cmake_args[@]}"
 cmake --build "$BUILD" -j"$(nproc)"
 if [ "${SKIP_TESTS:-0}" != 1 ]; then
     step "test"
-    ctest --test-dir "$BUILD" --output-on-failure -j4
+    ctest_args=()
+    # DecodeFfmpegCudaTest links the driver's own library, so where there is no
+    # driver it cannot start, let alone skip. The other GPU tests skip.
+    [ "$CUDA" != 1 ] || [ -e /dev/nvidiactl ] || ctest_args+=(-E '^DecodeFfmpegCudaTest$')
+    ctest --test-dir "$BUILD" --output-on-failure -j4 "${ctest_args[@]}"
 fi
 
 # What this build is, from the binary itself.
@@ -149,8 +204,8 @@ step "zm-next $VERSION, plugin ABI $ABI, FFmpeg $FFMPEG_VERSION (libavcodec $(pk
 # ---- the three trees ------------------------------------------------------------
 
 rm -rf "$STAGE" "$WORK"
-core="$STAGE/zm-next"
-ai="$STAGE/zm-next-plugins-ai"
+core="$STAGE/zm-next$FLAVOUR"
+ai="$STAGE/zm-next-plugins-ai$FLAVOUR"
 dev="$STAGE/zm-next-dev"
 tree=usr/lib/zm-next
 mkdir -p "$core/$tree/plugins" "$core/$tree/plugins-third-party" "$core/usr/bin" \
@@ -164,6 +219,16 @@ ln -s ../lib/zm-next/zm-core "$core/usr/bin/zm-core"
 install -m 0644 "$BUILD/plugins/manifest.json" "$core/$tree/plugins/"
 # By its soname files only: no .so link, no headers.
 cp -a "$ORT"/lib/libonnxruntime.so.* "$ai/$tree/lib/"
+if [ "$CUDA" = 1 ]; then
+    # ONNX Runtime loads its CUDA provider from its own folder, by these names.
+    install -m 0755 "$ORT"/lib/libonnxruntime_providers_shared.so "$ORT"/lib/libonnxruntime_providers_cuda.so "$ai/$tree/lib/"
+    # zm-api runs zm-infer from beside zm-core.
+    install -m 0755 "$BUILD/zm-infer" "$ai/$tree/"
+    strip --strip-unneeded "$ai/$tree/zm-infer"
+    patchelf --set-rpath '$ORIGIN/lib' "$ai/$tree/zm-infer"
+    printf '%s' "$catalog" | python3 -c 'import json,sys; sys.exit("cuda" not in json.load(sys.stdin)["hw"]["backends"])' ||
+        fail "this zm-core does not report the cuda backend"
+fi
 
 kinds=""
 for dir in "$BUILD"/plugins/*/; do
@@ -194,7 +259,7 @@ for so in "$core/$tree"/plugins/*/*.so "$ai/$tree"/plugins/*/*.so; do
     strip --strip-unneeded "$so"
     patchelf --set-rpath '$ORIGIN:$ORIGIN/../../lib' "$so"
 done
-for so in "$ai/$tree"/lib/*.so.*; do
+for so in "$ai/$tree"/lib/*.so*; do
     [ -L "$so" ] || patchelf --set-rpath '$ORIGIN' "$so"
 done
 
@@ -215,19 +280,19 @@ copyright() {   # <stage dir> <package>; the text on stdin
 }
 ours="zm-next: GNU Affero General Public License version 3, $HOMEPAGE/blob/main/LICENSE
 A commercial licence is available: $HOMEPAGE/blob/main/LICENSE-COMMERCIAL.md"
-copyright "$core" zm-next <<< "$ours"
+copyright "$core" "zm-next$FLAVOUR" <<< "$ours"
 copyright "$dev" zm-next-dev <<< "$ours"
-copyright "$ai" zm-next-plugins-ai <<EOF
+copyright "$ai" "zm-next-plugins-ai$FLAVOUR" <<EOF
 $ours
 
-Also in this package, in /usr/lib/zm-next/lib: ONNX Runtime $ORT_VERSION, MIT licence, as
+Also in this package, in /usr/lib/zm-next/lib: ONNX Runtime $ORT_VERSION${FLAVOUR:+, the GPU release}, MIT licence, as
 released at https://github.com/microsoft/onnxruntime/releases
 EOF
 
 # ---- what each package is ---------------------------------------------------------
 
 PACKAGES="core ai dev"
-declare -A DIR NAME LICENSE SUMMARY DESC REQ PROV REC
+declare -A DIR NAME LICENSE SUMMARY DESC REQ PROV REC SWAP
 DIR=([core]="$core" [ai]="$ai" [dev]="$dev")
 NAME=([core]=zm-next [ai]=zm-next-plugins-ai [dev]=zm-next-dev)
 LICENSE=([core]=AGPL-3.0-only [ai]="AGPL-3.0-only AND MIT" [dev]=AGPL-3.0-only)
@@ -253,6 +318,48 @@ Models are not included."
 the schema checker and a template plugin. Built for plugin ABI $ABI.
 The guide is /usr/share/zm-next/sdk/README.md.")
 
+# SWAP names the package a package takes the place of: it provides that name at
+# its own version and conflicts with the real one.
+SWAP=([core]="" [ai]="" [dev]="")
+if [ "$CUDA" = 1 ]; then
+    # The dev kit is the same for both builds. It comes from the CPU build.
+    PACKAGES="core ai"
+    NAME[core]=zm-next-cuda NAME[ai]=zm-next-plugins-ai-cuda
+    SWAP[core]=zm-next SWAP[ai]=zm-next-plugins-ai
+    REQ[ai]="zm-next-cuda>=$VERSION zm-next-plugin-abi-$ABI"
+    REC[core]=zm-next-plugins-ai-cuda
+    SUMMARY[core]="${SUMMARY[core]}, NVIDIA build"
+    SUMMARY[ai]="${SUMMARY[ai]}, on an NVIDIA GPU"
+    DESC[core]="${DESC[core]}
+
+This is the build for NVIDIA GPUs. It takes the place of zm-next. zm-core
+reports the cuda backend and decode_ffmpeg can hand NVDEC surfaces to a
+detector. It needs no NVIDIA library itself."
+    DESC[ai]="The zm-next plugins that run ONNX models, built for NVIDIA GPUs: decode
+on NVDEC and detection on the GPU in decode_detect, the shared inference
+daemon zm-infer, and ONNX Runtime's GPU release. It takes the place of
+zm-next-plugins-ai. Models are not included.
+
+The CUDA 12 and cuDNN 9 libraries come from NVIDIA's repository. The NVIDIA
+driver has to be installed already (in a container, the host gives it)."
+fi
+
+# The CUDA libraries, which NVIDIA's packages hold without telling dpkg what
+# they hold. Each is asked for as NVIDIA's package for the release built
+# against, or any package that says it has the library.
+nvidia_owner() {
+    case "$1" in
+        libcudart.so.12)                    echo "cuda-cudart-$CUDA_PKG | libcudart.so.12" ;;
+        libcublas.so.12|libcublasLt.so.12)  echo "libcublas-$CUDA_PKG | libcublas.so.12" ;;
+        libcufft.so.11)                     echo "libcufft-$CUDA_PKG | libcufft.so.11" ;;
+        libcurand.so.10)                    echo "libcurand-$CUDA_PKG | libcurand.so.10" ;;
+        libnvrtc.so.12)                     echo "cuda-nvrtc-$CUDA_PKG | libnvrtc.so.12" ;;
+        libcudnn.so.9)                      echo "libcudnn9-cuda-12" ;;
+        libcuda.so.1)                       ;;   # the driver's
+        *) return 1 ;;
+    esac
+}
+
 arch_dependent() { [ "$1" != dev ]; }
 elf_files() { find "$1" -type f -exec sh -c 'file -b "$1" | grep -q "^ELF"' _ {} \; -print; }
 # The libraries in these packages themselves: ONNX Runtime and the plugins.
@@ -265,7 +372,7 @@ RELOAD='if [ -d /run/systemd/system ]; then systemctl daemon-reload || true; fi'
 # ---- .deb --------------------------------------------------------------------------
 
 pack_deb() {    # <key>
-    local key="$1" name="${NAME[$1]}" dir="$WORK/deb/${NAME[$1]}" arch=all depends="" dep libs="" files
+    local key="$1" name="${NAME[$1]}" dir="$WORK/deb/${NAME[$1]}" arch=all depends="" dep libs="" files so provides
     arch_dependent "$key" && arch="$DEB_ARCH"
     mkdir -p "$WORK/deb" && cp -a "${DIR[$key]}" "$dir" && mkdir "$dir/DEBIAN"
     for dep in ${REQ[$key]}; do
@@ -279,11 +386,23 @@ pack_deb() {    # <key>
         mkdir -p "$WORK/deb/shlibdeps/debian"
         printf 'Source: zm-next\n\nPackage: zm-next\nArchitecture: any\n' > "$WORK/deb/shlibdeps/debian/control"
         # shellcheck disable=SC2086
-        libs="$(cd "$WORK/deb/shlibdeps" && dpkg-shlibdeps -O --ignore-missing-info -l"$ai/$tree/lib" $files 2> "$WORK/deb/shlibdeps.log" \
+        # ONNX Runtime's CUDA provider is left out here: it links CUDA
+        # libraries the build machine need not have, which stops dpkg-shlibdeps.
+        # shellcheck disable=SC2086,SC2046
+        libs="$(cd "$WORK/deb/shlibdeps" && dpkg-shlibdeps -O --ignore-missing-info -l"$ai/$tree/lib" \
+                    $(printf '%s\n' $files | grep -v 'libonnxruntime_providers_cuda') 2> "$WORK/deb/shlibdeps.log" \
                 | sed -n 's/^shlibs:Depends=//p')"
         [ -n "$libs" ] || { cat "$WORK/deb/shlibdeps.log" >&2; fail "dpkg-shlibdeps found nothing for $name"; }
         depends="${depends:+$depends, }$libs"
+        # shellcheck disable=SC2086
+        for so in $(readelf -d $files | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' | sort -u | grep -E '^lib(cuda|cudart|cublas|cublasLt|cufft|cufftw|curand|cusolver|cusparse|cudnn[a-z_]*|cupti|nv[A-Za-z_-]+|npp[a-z]+)\.so' || true); do
+            dep="$(nvidia_owner "$so")" || fail "$name links $so, and nvidia_owner names no package for it"
+            [ -n "$dep" ] || continue
+            case ", $depends, " in *", $dep, "*) ;; *) depends="$depends, $dep" ;; esac
+        done
     fi
+    provides="${PROV[$key]// /, }"
+    [ -z "${SWAP[$key]}" ] || provides="${provides:+$provides, }${SWAP[$key]} (= $VERSION-$RELEASE$TAG)"
     {
         echo "Package: $name"
         echo "Version: $VERSION-$RELEASE$TAG"
@@ -292,13 +411,18 @@ pack_deb() {    # <key>
         echo "Installed-Size: $(du -sk --exclude=DEBIAN "$dir" | cut -f1)"
         [ -z "$depends" ] || echo "Depends: $depends"
         [ -z "${REC[$key]}" ] || echo "Recommends: ${REC[$key]// /, }"
-        [ -z "${PROV[$key]}" ] || echo "Provides: ${PROV[$key]// /, }"
+        [ -z "$provides" ] || echo "Provides: $provides"
+        [ -z "${SWAP[$key]}" ] || printf 'Conflicts: %s\nReplaces: %s\n' "${SWAP[$key]}" "${SWAP[$key]}"
         echo "Section: video"
         echo "Priority: optional"
         echo "Homepage: $HOMEPAGE"
         echo "Description: ${SUMMARY[$key]}"
         printf '%s\n' "${DESC[$key]}" | sed 's/^$/./; s/^/ /'
     } > "$dir/DEBIAN/control"
+    # NVIDIA's CUDA packages do not refresh the loader's cache when they are
+    # installed, so ONNX Runtime then fails to load its CUDA provider. This
+    # package asks dpkg to, at the end of the run that installs it and them.
+    [ "$key:$CUDA" != ai:1 ] || echo "activate-noawait ldconfig" > "$dir/DEBIAN/triggers"
     if [ "$key" = core ]; then
         printf '#!/bin/sh\nset -e\n%s\n' "$RELOAD" > "$dir/DEBIAN/postinst"
         cp "$dir/DEBIAN/postinst" "$dir/DEBIAN/postrm"
