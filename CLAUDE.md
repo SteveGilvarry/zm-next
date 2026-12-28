@@ -116,6 +116,13 @@ Plugin logging/event helpers (`zm_plugin_log_info`, `ZM_LOG_*` C++ macros, `zm_p
   nothing but `zm_plugin.h`), the schema checker (`--plugin DIR` mode) and the template plugin
   `sdk/template`. `DevKitTemplateTest` builds the template against the installed kit alone and runs
   it in a worker. Author guide: `sdk/README.md`.
+- **Linux packages** (`packaging/linux/`) — `Dockerfile.build` is Ubuntu 24.04 with FFmpeg 7 built
+  from source and ONNX Runtime; `build-packages.sh` builds there with `-DZM_PORTABLE=ON` (no
+  `-march=native`) and writes `zm-next`, `zm-next-plugins-ai` and `zm-next-dev` debs that install
+  one tree under `/usr/lib/zm-next` (bundled libraries in `lib/`, found by RUNPATH only);
+  `test-packages.sh` installs them in a clean container and uses them. CI job "Linux packages" runs
+  both on Ubuntu 24.04, 26.04 and Debian 13. A new plugin that links ONNX Runtime goes in
+  `AI_KINDS` in `build-packages.sh`. CPU only; the CUDA build is not packaged.
 
 ### Plugins (`plugins/`, each builds a `SHARED`/`MODULE` lib with `PREFIX ""`)
 

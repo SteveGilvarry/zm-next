@@ -183,6 +183,22 @@ a sink would be safer.
 - The core package adds a zm-api drop-in that points `APP_ZMNEXT__WORKER__BINARY` at
   `/usr/lib/zm-next/zm-core`.
 
+*Built 2026-12-28 as step 3* (`packaging/linux/`), Debian packages only. What was decided there:
+
+- One set of packages, built on Ubuntu 24.04, for Ubuntu 24.04, 26.04 and Debian 13. libx264 is
+  bundled beside FFmpeg because its soname differs between them.
+- Three packages: `zm-next` (core, FFmpeg, 20 plugins), `zm-next-plugins-ai` (the 8 plugins that
+  link ONNX Runtime, and the runtime) and `zm-next-dev`.
+- FFmpeg is built with `--enable-gpl --enable-libx264`, since `encode_ffmpeg` (masked video) uses
+  libx264 for software encoding. That makes the bundled FFmpeg GPL, which sits fine with the AGPL
+  but not with a commercial licence.
+- Built with `-DZM_PORTABLE=ON`: no `-march=native`, so the baseline CPU of the architecture.
+- `zm-next` also provides `zm-next-libavcodec-61`, for plugin packages that link the bundled FFmpeg.
+- A third-party author gets the package from `zm_plugin_package()` and `cpack -G DEB`.
+
+Not done: RPM and Arch packages, the CUDA build (`decode_detect` on NVDEC, `zm-infer`), models,
+and a package repository to install from.
+
 ## Order of work
 
 Each is its own plan and pull request.

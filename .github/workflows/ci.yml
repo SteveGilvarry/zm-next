@@ -135,3 +135,47 @@ jobs:
           path: ${{ runner.temp }}\zm-next
           if-no-files-found: error
           retention-days: 14
+
+  packages:
+    # zm-next's Debian packages (packaging/linux): built in an Ubuntu 24.04 image
+    # with FFmpeg 7 and ONNX Runtime inside, then installed on a clean copy of
+    # each system they are meant for and used there: a worker runs a pipeline, a
+    # third-party plugin is built with the dev kit, packaged, installed and
+    # removed, and apt refuses a plugin for another plugin ABI.
+    name: Linux packages
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      # The image is FFmpeg built from source; it changes only with its Dockerfile.
+      - name: Restore build image
+        id: image
+        uses: actions/cache@v4
+        with:
+          path: zm-next-build.tar.zst
+          key: zm-next-build-${{ hashFiles('packaging/linux/Dockerfile.build') }}
+      - name: Build image
+        if: steps.image.outputs.cache-hit != 'true'
+        run: |
+          docker build -t zm-next-build -f packaging/linux/Dockerfile.build packaging/linux
+          docker save zm-next-build | zstd -T0 -3 -o zm-next-build.tar.zst
+      - name: Load image
+        if: steps.image.outputs.cache-hit == 'true'
+        run: zstd -dc zm-next-build.tar.zst | docker load
+      - name: Build packages
+        run: |
+          mkdir dist
+          docker run --rm -v "$PWD":/src:ro -v "$PWD/dist":/out zm-next-build /src/packaging/linux/build-packages.sh
+      - name: Install and use them
+        run: |
+          for image in ubuntu:24.04 ubuntu:26.04 debian:13; do
+            echo "::group::$image"
+            docker run --rm -v "$PWD":/src:ro -v "$PWD/dist":/debs:ro "$image" /src/packaging/linux/test-packages.sh
+            echo "::endgroup::"
+          done
+      - name: Upload packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: zm-next-debs-amd64
+          path: dist/*.deb
+          if-no-files-found: error
+          retention-days: 14

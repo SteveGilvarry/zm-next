@@ -1,0 +1,46 @@
+# The build environment for zm-next's Linux packages (packaging/linux/build-packages.sh).
+#
+# Ubuntu 24.04 is the oldest system the packages are meant for, so what is built
+# here also runs on Debian 13 and newer Ubuntus. Its own FFmpeg is 6.1 and the
+# build needs 7, so FFmpeg is built here and shipped inside the package, as is
+# ONNX Runtime, which Ubuntu does not package.
+#
+#   docker build -t zm-next-build -f packaging/linux/Dockerfile.build packaging/linux
+FROM ubuntu:24.04
+
+ARG FFMPEG_VERSION=7.1.1
+ARG ORT_VERSION=1.24.1
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential cmake pkg-config git ca-certificates curl xz-utils python3 \
+        nasm patchelf dpkg-dev fakeroot file \
+        libx264-dev libva-dev libdrm-dev libgnutls28-dev zlib1g-dev \
+        libxsimd-dev nlohmann-json3-dev libboost-dev libmosquitto-dev libcurl4-openssl-dev \
+    && rm -rf /var/lib/apt/lists/*
+
+# FFmpeg: shared libraries only, into /opt/zm-ffmpeg. GPL because the software
+# H.264 encoder (encode_ffmpeg, for masked video) is libx264. VAAPI for Intel and
+# AMD decode; NVIDIA paths need the CUDA build, which these packages are not.
+RUN curl -fsSL "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz" -o /tmp/ffmpeg.tar.xz \
+    && mkdir /tmp/ffmpeg && tar -xJf /tmp/ffmpeg.tar.xz -C /tmp/ffmpeg --strip-components=1 \
+    && cd /tmp/ffmpeg \
+    && ./configure --prefix=/opt/zm-ffmpeg --enable-shared --disable-static \
+         --disable-programs --disable-doc --disable-debug \
+         --disable-autodetect --enable-zlib --enable-gnutls --enable-vaapi --enable-libdrm \
+         --enable-gpl --enable-libx264 \
+    && make -j"$(nproc)" && make install \
+    && cd / && rm -rf /tmp/ffmpeg /tmp/ffmpeg.tar.xz
+
+# ONNX Runtime, CPU build, as Microsoft releases it.
+RUN arch="$(dpkg --print-architecture)" \
+    && case "$arch" in amd64) ort=x64 ;; arm64) ort=aarch64 ;; *) echo "no ONNX Runtime for $arch" >&2; exit 1 ;; esac \
+    && curl -fsSL "https://github.com/microsoft/onnxruntime/releases/download/v${ORT_VERSION}/onnxruntime-linux-${ort}-${ORT_VERSION}.tgz" -o /tmp/ort.tgz \
+    && mkdir -p /opt/onnxruntime && tar -xzf /tmp/ort.tgz -C /opt/onnxruntime --strip-components=1 \
+    && rm /tmp/ort.tgz
+
+# FFmpeg's libraries need each other (libavcodec loads libswresample), and a
+# program's own RUNPATH does not reach that far. Let them look beside themselves.
+RUN for so in /opt/zm-ffmpeg/lib/lib*.so.*; do [ -L "$so" ] || patchelf --set-rpath '$ORIGIN' "$so"; done
+
+ENV PKG_CONFIG_PATH=/opt/zm-ffmpeg/lib/pkgconfig

@@ -57,7 +57,13 @@ if(MSVC)
 else()
     target_compile_options(zmcore PRIVATE -Wall -Werror)
     set(CMAKE_CXX_FLAGS_DEBUG "-g -O0")
-    set(CMAKE_CXX_FLAGS_RELEASE "-O3 -march=native -flto")
+    # -march=native ties the binaries to this machine's CPU. ZM_PORTABLE leaves
+    # it out, for a build that is packaged and run elsewhere.
+    if(ZM_PORTABLE)
+        set(CMAKE_CXX_FLAGS_RELEASE "-O3 -flto")
+    else()
+        set(CMAKE_CXX_FLAGS_RELEASE "-O3 -march=native -flto")
+    endif()
 endif()
 target_link_libraries(zmcore PRIVATE Threads::Threads nlohmann_json::nlohmann_json)
 # WorkerLink.cpp uses Winsock2 (AF_UNIX socket, WSAPoll, WSASend) on Windows;

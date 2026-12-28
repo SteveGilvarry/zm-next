@@ -48,6 +48,22 @@ Copy the folder into `plugins-third-party` beside `zm-core`, or install it there
 cmake --install build --prefix /usr     # to /usr/lib/zm-next/plugins-third-party/my_plugin
 ```
 
+## Package it
+
+```cmake
+zm_plugin_package(my_plugin MAINTAINER "Your name <you@example.com>" SUMMARY "What it does")
+```
+
+after `zm_plugin()`, and then in the build folder:
+
+```bash
+cpack -G DEB        # zm-next-plugin-my-plugin_<version>_<arch>.deb
+```
+
+The package installs the plugin's folder and depends on `zm-next-plugin-abi-<n>`, which the
+`zm-next` package provides. apt then refuses to install it beside a zm-next with another plugin
+ABI, and removing the package removes the plugin. The package version is the plugin's version.
+
 `ZM_PLUGIN_INSTALL_DIR` (default `lib/zm-next/plugins-third-party`) is the folder under the prefix.
 
 ```bash
@@ -122,9 +138,10 @@ explains every keyword.
 - zm-api and zm-web: today zm-api builds pipelines only from the plugins and settings on its
   own list, so a third-party plugin runs in a pipeline given to zm-core directly but can't yet be
   added to a monitor from the web interface. That is the next piece of work on the zm-api side.
-- Packages: the plan is one package per plugin, named `zm-next-plugin-<kind>`, that installs
-  the folder and depends on `zm-next-plugin-abi-<n>`, which the zm-next core package will provide.
-  zm-next's own Linux packages don't exist yet.
+- Packages: Debian packages only so far. `cpack -G RPM` carries the same requirement, but
+  zm-next itself has no RPM yet to provide it.
+- FFmpeg: a plugin that uses FFmpeg has to use the one zm-next ships, and the dev kit doesn't
+  carry its headers yet.
 - Event shapes: the events the bundled plugins publish are described in prose, not as schemas
   with versions.
 

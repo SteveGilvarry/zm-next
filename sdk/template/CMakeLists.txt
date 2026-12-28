@@ -18,3 +18,9 @@ zm_plugin(example_tally
     SCHEMA  example_tally.schema.json
     VENDOR  "Your name here")
 target_link_libraries(example_tally PRIVATE nlohmann_json::nlohmann_json)
+
+# `cpack -G DEB` in the build folder then makes zm-next-plugin-example-tally,
+# which depends on the plugin ABI this was built for.
+zm_plugin_package(example_tally
+    MAINTAINER "Your name <you@example.com>"
+    SUMMARY    "Counts what the detector finds, for zm-next")

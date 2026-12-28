@@ -154,6 +154,28 @@ and finishes with a smoke test that loads every plugin. `-ServiceAccount` grants
 access to the socket folder; `-Model` copies an ONNX model in and checks DirectML runs it. Run
 `Get-Help .\packaging\windows\install-zmnext.ps1 -Full` for the rest.
 
+**Linux packages** (Debian 13, Ubuntu 24.04 and 26.04; CPU only for now) are built by
+`packaging/linux/build-packages.sh` in the image from `packaging/linux/Dockerfile.build`:
+
+```bash
+docker build -t zm-next-build -f packaging/linux/Dockerfile.build packaging/linux
+docker run --rm -v "$PWD":/src:ro -v "$PWD/dist":/out zm-next-build /src/packaging/linux/build-packages.sh
+sudo apt install ./dist/zm-next_*.deb ./dist/zm-next-plugins-ai_*.deb
+```
+
+| Package | What is in it |
+|---|---|
+| `zm-next` | `zm-core`, FFmpeg 7, the plugins that need no ONNX Runtime, and a drop-in that points zm-api at `/usr/lib/zm-next/zm-core` |
+| `zm-next-plugins-ai` | The detectors and ONNX Runtime. Models are not included. |
+| `zm-next-dev` | The plugin dev kit ([sdk/README.md](sdk/README.md)) |
+
+Everything lives under `/usr/lib/zm-next`; a plugin from another author installs its folder into
+`/usr/lib/zm-next/plugins-third-party`. `zm-next` provides `zm-next-plugin-abi-1`, which every
+plugin package depends on, so apt refuses a plugin built for another plugin ABI. Installing or
+upgrading a package restarts nothing: a worker uses what is installed when it next starts.
+`packaging/linux/test-packages.sh` installs the packages on a clean system and uses them; CI runs
+it on all three systems.
+
 ## 🧱 A pipeline is just JSON
 
 Pipelines are declarative trees of plugin nodes — `id`, `kind` (resolves to `plugins/<kind>/<kind>.dylib`),

@@ -187,3 +187,46 @@ function(zm_plugin kind)
     endforeach()
     zm_write_plugin_json(${kind} ${_json_args})
 endfunction()
+
+# zm_plugin_package(<kind> MAINTAINER <"Name <email>"> [SUMMARY <text>])
+#
+# Makes the project's package the plugin's package. Call it once, after
+# zm_plugin(), in a project that builds one plugin; then, in the build folder:
+#
+#   cpack -G DEB        ->  zm-next-plugin-<kind>_<version>_<arch>.deb
+#
+# The package installs the plugin's folder under
+# /usr/${ZM_PLUGIN_INSTALL_DIR} and depends on zm-next-plugin-abi-<n>, which
+# the zm-next package provides, so it can't be installed beside a zm-next with
+# another plugin ABI. The version is the plugin's own. `cpack -G RPM` carries
+# the same requirement.
+function(zm_plugin_package kind)
+    cmake_parse_arguments(ARG "" "MAINTAINER;SUMMARY" "" ${ARGN})
+    if(NOT ARG_MAINTAINER)
+        message(FATAL_ERROR "zm_plugin_package(${kind}): MAINTAINER \"Name <email>\" is required")
+    endif()
+    set(_meta "${CMAKE_CURRENT_BINARY_DIR}/${kind}/plugin.json")
+    if(NOT EXISTS "${_meta}")
+        message(FATAL_ERROR "zm_plugin_package(${kind}): call zm_plugin(${kind} ...) first")
+    endif()
+    file(READ "${_meta}" _json)
+    string(JSON _version GET "${_json}" "version")
+    string(JSON _abi GET "${_json}" "plugin_abi")
+    if(NOT ARG_SUMMARY)
+        set(ARG_SUMMARY "${kind} plugin for zm-next")
+    endif()
+    string(REPLACE "_" "-" _name "zm-next-plugin-${kind}")   # no _ in a package name
+
+    set(CPACK_PACKAGE_NAME "${_name}")
+    set(CPACK_PACKAGE_VERSION "${_version}")
+    set(CPACK_PACKAGE_CONTACT "${ARG_MAINTAINER}")
+    set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "${ARG_SUMMARY}")
+    set(CPACK_PACKAGING_INSTALL_PREFIX "/usr")
+    set(CPACK_DEBIAN_FILE_NAME DEB-DEFAULT)
+    set(CPACK_DEBIAN_PACKAGE_SECTION "video")
+    set(CPACK_DEBIAN_PACKAGE_DEPENDS "zm-next-plugin-abi-${_abi}")
+    set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)   # plus the system libraries it links
+    set(CPACK_RPM_FILE_NAME RPM-DEFAULT)
+    set(CPACK_RPM_PACKAGE_REQUIRES "zm-next-plugin-abi-${_abi}")
+    include(CPack)
+endfunction()
