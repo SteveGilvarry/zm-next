@@ -185,24 +185,28 @@ a sink would be safer.
 
 *Built 2026-12-28 as step 3* (`packaging/linux/`). What was decided there:
 
-- One build, on Rocky 9, for every system zm-api supports: Rocky 9 and 10, Fedora, openSUSE
-  Tumbleweed, Ubuntu 22.04, 24.04 and 26.04, Debian 13 and Arch. Rocky 9 has the oldest C library
-  of them, so what is built there runs on the rest. The same files are wrapped as `.deb`, `.rpm`
-  and Arch packages. FFmpeg links libva 2.14, Ubuntu 22.04's, not Rocky's newer one.
-- Four packages: `zm-next` (core and 20 plugins), `zm-next-ffmpeg` (FFmpeg 7 and x264),
-  `zm-next-plugins-ai` (the 8 plugins that link ONNX Runtime, and the runtime) and `zm-next-dev`
-  (`zm-next-devel` as an rpm).
-- FFmpeg is built with `--enable-gpl --enable-libx264`, since `encode_ffmpeg` (masked video) uses
-  libx264 for software encoding. That makes it GPL, which sits fine with the AGPL but not with a
-  commercial licence. So it is a package of its own that `zm-next` depends on through
-  `zm-next-libavcodec-61`: a build without x264 that provides the same name can replace it, and
-  `zm-next` itself carries no GPL code.
-- Built with `-DZM_PORTABLE=ON`: no `-march=native`, so the compiler's own baseline. On x86-64
-  Rocky 9's is x86-64-v2 (SSE4.2), which leaves out CPUs older than about 2009.
-- rpm names the system libraries a package needs by soname, the same on every rpm system. The
-  `.deb` and Arch packages name them through a short table in `build-packages.sh`.
+- One set of packages per system, built on that system against its own FFmpeg: Debian 13 (7.1),
+  Ubuntu 24.04 (6.1) and 26.04 (8.0), Rocky 9 and 10 (7.1 from RPM Fusion), Fedora 45 (9.0 from RPM
+  Fusion), openSUSE Tumbleweed (9.1 from Packman) and Arch. These are the systems zm-api supports,
+  less Ubuntu 22.04, whose FFmpeg is 4.4.
+- FFmpeg is the system's and is never bundled. Two earlier versions shipped FFmpeg 7 built from
+  source (inside `zm-next`, then as `zm-next-ffmpeg`). That made one build serve every system, but
+  it meant shipping GPL code, owning FFmpeg's security fixes, and running a different FFmpeg from
+  the ZoneMinder beside it. zm-next builds unchanged against FFmpeg 6.1 to 9.1, so there was no
+  need.
+- On Rocky, Fedora and openSUSE the distribution's own FFmpeg has no software H.264 or H.265
+  decoder, and it answers to the same library names as the full one. The rpm asks for RPM Fusion's
+  `ffmpeg-libs` by name on Rocky and Fedora. On openSUSE the names do not differ, so Packman has to
+  be set up first; the build's own decode test fails without it.
+- Three packages: `zm-next` (core and 20 plugins), `zm-next-plugins-ai` (the 8 plugins that link
+  ONNX Runtime, and Microsoft's release of the runtime) and `zm-next-dev` (`zm-next-devel` as an
+  rpm).
+- Built with `-DZM_PORTABLE=ON`: no `-march=native`, so each system's own compiler baseline.
+- Each format's own tool works out the system libraries a package needs (`dpkg-shlibdeps`, rpm's
+  dependency generator). The Arch package is written by hand and names them through a short table.
 - A third-party author gets the package from `zm_plugin_package()` and `cpack -G DEB` or
-  `cpack -G RPM`; on Arch, from a PKGBUILD of their own.
+  `cpack -G RPM`; on Arch, from a PKGBUILD of their own. A plugin that links FFmpeg gets its
+  FFmpeg dependency the same way zm-next does.
 
 Not done: the CUDA build (`decode_detect` on NVDEC, `zm-infer`), models, signed packages and a
 package repository to install from.

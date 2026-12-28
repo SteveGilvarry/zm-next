@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
-# Install zm-next's packages on a clean system and use them. Run as root in a
-# fresh container of each system the packages are meant for:
+# Install the packages build-packages.sh made for a system on a clean copy of
+# that system, and use them. Run as root in a fresh container:
 #
-#   docker run --rm -v "$PWD":/src:ro -v "$PWD/dist":/pkgs:ro ubuntu:24.04 \
+#   docker run --rm -v "$PWD":/src:ro -v "$PWD/dist/ubuntu-24.04":/pkgs:ro ubuntu:24.04 \
 #       /src/packaging/linux/test-packages.sh
 #
 # It picks the .deb, .rpm or Arch packages by the package manager it finds.
 #
 # Checks, in order:
 #   * the package manager installs zm-next and zm-next-plugins-ai from the files
-#     alone, bringing zm-next-ffmpeg with them
-#   * FFmpeg and x264 are in zm-next-ffmpeg and in no other package
-#   * every binary finds all its libraries and every function it calls in them,
-#     and FFmpeg and ONNX Runtime come from /usr/lib/zm-next/lib
+#     alone, bringing the system's FFmpeg with them
+#   * the packages carry no FFmpeg of their own
+#   * every binary finds all its libraries and every function it calls in them;
+#     FFmpeg is the system's and ONNX Runtime comes from /usr/lib/zm-next/lib
 #   * zm-core lists every packaged plugin and rejects none
 #   * a worker takes a pipeline over its socket: file -> decode -> motion + detect
 #   * with the dev kit, the template plugin builds and packages; its package
@@ -58,8 +58,13 @@ elif command -v pacman > /dev/null; then
     pkg_file()  { ls "$PKGS"/"$1"-[0-9]*.pkg.tar.zst 2> /dev/null | head -1; }
 elif command -v zypper > /dev/null; then
     PM=zypper FORMAT=rpm CPACK=RPM DEV=zm-next-devel
-    BASICS="python3 file" BUILD_TOOLS="gcc-c++ make cmake nlohmann_json-devel rpm-build"
-    pm_setup()  { zypper --non-interactive refresh; }
+    BASICS="python3 file findutils" BUILD_TOOLS="gcc-c++ make cmake nlohmann_json-devel rpm-build"
+    # Packman, for the FFmpeg that can decode H.264 and H.265.
+    pm_setup()  {
+        zypper --non-interactive addrepo -cfp 90 \
+            "https://ftp.gwdg.de/pub/linux/misc/packman/suse/openSUSE_Tumbleweed/Essentials/" packman-essentials &&
+        zypper --non-interactive --gpg-auto-import-keys refresh
+    }
     pm_names()  { zypper --non-interactive install --no-recommends "$@"; }
     pm_files()  { zypper --non-interactive --no-gpg-checks install --no-recommends --allow-unsigned-rpm "$@"; }
     pm_remove() { zypper --non-interactive remove "$@"; }
@@ -68,9 +73,16 @@ elif command -v zypper > /dev/null; then
 elif command -v dnf > /dev/null; then
     PM=dnf FORMAT=rpm CPACK=RPM DEV=zm-next-devel
     BASICS="python3 file" BUILD_TOOLS="gcc-c++ make cmake json-devel rpm-build"
-    # On Rocky, libmosquitto and the JSON headers are in EPEL, as ZoneMinder's
-    # own dependencies are.
-    pm_setup()  { if ! grep -q '^ID=fedora' /etc/os-release; then dnf -y install epel-release; fi; }
+    # The repositories ZoneMinder's own packages need: RPM Fusion for the full
+    # FFmpeg, and on Rocky also EPEL and CRB.
+    pm_setup()  {
+        if grep -q '^ID=fedora' /etc/os-release; then
+            dnf -y install --nogpgcheck "https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$(rpm -E %fedora).noarch.rpm"
+        else
+            dnf -y install epel-release dnf-plugins-core && dnf config-manager --set-enabled crb &&
+            dnf -y install --nogpgcheck "https://mirrors.rpmfusion.org/free/el/rpmfusion-free-release-$(rpm -E %rhel).noarch.rpm"
+        fi
+    }
     pm_names()  { dnf -y install --setopt=install_weak_deps=False "$@"; }
     pm_files()  { pm_names "$@"; }
     pm_remove() { dnf -y remove "$@"; }
@@ -83,43 +95,57 @@ quiet() { "$@" > "$log" 2>&1; }
 . /etc/os-release
 echo "$PRETTY_NAME, $PM, $(uname -m)"
 
-core_pkg="$(pkg_file zm-next)" ffmpeg_pkg="$(pkg_file zm-next-ffmpeg)"
-ai_pkg="$(pkg_file zm-next-plugins-ai)" dev_pkg="$(pkg_file "$DEV")"
-for f in "$core_pkg" "$ffmpeg_pkg" "$ai_pkg" "$dev_pkg"; do
+core_pkg="$(pkg_file zm-next)" ai_pkg="$(pkg_file zm-next-plugins-ai)" dev_pkg="$(pkg_file "$DEV")"
+for f in "$core_pkg" "$ai_pkg" "$dev_pkg"; do
     [ -n "$f" ] || { echo "the $FORMAT packages are not all in $PKGS" >&2; ls "$PKGS" >&2; exit 2; }
 done
 
 step "install"
 quiet pm_setup || { fail "the package manager works"; tail -20 "$log"; exit 1; }
 quiet pm_names $BASICS || { fail "$BASICS install"; tail -20 "$log"; exit 1; }
-if quiet pm_files "$core_pkg" "$ffmpeg_pkg" "$ai_pkg"; then
-    pass "$PM installs zm-next, zm-next-ffmpeg and zm-next-plugins-ai"
+if quiet pm_files "$core_pkg" "$ai_pkg"; then
+    pass "$PM installs zm-next and zm-next-plugins-ai"
 else
-    fail "$PM installs zm-next, zm-next-ffmpeg and zm-next-plugins-ai"; tail -30 "$log"; exit 1
+    fail "$PM installs zm-next and zm-next-plugins-ai"; tail -30 "$log"; exit 1
 fi
 check '[ "$(readlink -f /usr/bin/zm-core)" = "$TREE/zm-core" ]' "zm-core is on PATH"
 check 'grep -q "APP_ZMNEXT__WORKER__BINARY=$TREE/zm-core" /usr/lib/systemd/system/zm-api.service.d/20-zm-next.conf' \
       "the zm-api drop-in names the worker"
 check '[ -d "$TREE/plugins-third-party" ]' "plugins-third-party exists"
-gpl='/lib(av[a-z]+|sw[a-z]+|postproc|x264)\.so'
-check 'owns zm-next-ffmpeg | grep -Eq "$gpl"' "FFmpeg and x264 are in zm-next-ffmpeg"
-check '! { owns zm-next; owns zm-next-plugins-ai; } | grep -E "$gpl"' "and in no other package"
+check '! { owns zm-next; owns zm-next-plugins-ai; } | grep -E "/lib(av[a-z]+|sw[a-z]+|postproc|x264)\.so"' \
+      "the packages carry no FFmpeg of their own"
+if [ "$PM" = dnf ]; then
+    check 'rpm -q ffmpeg-libs > /dev/null' "the FFmpeg installed with them is RPM Fusion's ($(rpm -q ffmpeg-libs 2>&1))"
+elif [ "$PM" = zypper ]; then
+    from="$(rpm -qa --qf '%{name} %{vendor}\n' 'libavcodec*' | tr '\n' ';')"
+    check 'echo "$from" | grep -q packman' "the FFmpeg installed with them is Packman's ($from)"
+fi
 
 step "libraries"
-missing="" outside="" unresolved=""
+missing="" outside="" unresolved="" bundled="" ffmpeg_from="" ort_seen="" binaries=0
 while IFS= read -r f; do
     file -b "$f" 2>/dev/null | grep -q ELF || continue
+    binaries=$((binaries + 1))
     out="$(ldd -r "$f" 2>&1)"
     echo "$out" | grep -q "not found" && missing="$missing\n$f: $(echo "$out" | grep 'not found' | tr -s ' \t' ' ' | tr '\n' ';')"
     echo "$out" | grep -q "^undefined symbol\|symbol lookup error" && unresolved="$unresolved\n$f: $(echo "$out" | grep 'undefined symbol\|symbol lookup error' | head -3 | tr -s ' \t' ' ' | tr '\n' ';')"
     # ldd gives the path as the loader built it: .../plugins/x/../../lib/libavcodec.so.61
+    # sed, not awk: a bare openSUSE has no awk, and a check that finds nothing
+    # to look at must not pass for that reason.
     while read -r lib; do
-        case "$(realpath -m "$lib")" in "$TREE"/lib/*) ;; *) outside="$outside\n$f: $lib" ;; esac
-    done < <(echo "$out" | awk '/lib(av|sw)[a-z]+\.so|libx264|libonnxruntime/ && $2 == "=>" {print $3}')
+        case "$(realpath -m "$lib")" in "$TREE"/lib/*) ort_seen=yes ;; *) outside="$outside\n$f: $lib" ;; esac
+    done < <(echo "$out" | sed -n 's|^[[:space:]]*libonnxruntime[^ ]* => \(/[^ ]*\) .*|\1|p')
+    while read -r lib; do
+        case "$(realpath -m "$lib")" in "$TREE"/*) bundled="$bundled\n$f: $lib" ;; *) ffmpeg_from="$(dirname "$lib")" ;; esac
+    done < <(echo "$out" | sed -n 's|^[[:space:]]*lib[as][vw][a-z]*\.so[^ ]* => \(/[^ ]*\) .*|\1|p')
 done < <(find "$TREE" -type f)
+# A bare image can lack find or file; then the loop looks at nothing and every
+# check below would pass. The count makes that a failure.
+check '[ "$binaries" -ge 10 ]' "the check looked at the binaries ($binaries of them)"
 check '[ -z "$missing" ]' "every binary finds its libraries$(printf '%b' "$missing")"
 check '[ -z "$unresolved" ]' "and every function it calls in them$(printf '%b' "$unresolved")"
-check '[ -z "$outside" ]' "FFmpeg, x264 and ONNX Runtime come from $TREE/lib$(printf '%b' "$outside")"
+check '[ -n "$ort_seen" ] && [ -z "$outside" ]' "ONNX Runtime comes from $TREE/lib$(printf '%b' "$outside")"
+check '[ -n "$ffmpeg_from" ] && [ -z "$bundled" ]' "FFmpeg is the system's, from ${ffmpeg_from:-nowhere}$(printf '%b' "$bundled")"
 
 step "catalog"
 zm-core --catalog > /tmp/catalog.json 2> /tmp/catalog.err || fail "zm-core --catalog exits 0: $(cat /tmp/catalog.err)"
@@ -250,7 +276,7 @@ fi
 check '[ ! -e "$TREE/plugins-third-party/future" ]' "and nothing of it is installed"
 
 step "remove"
-quiet pm_remove zm-next zm-next-ffmpeg zm-next-plugins-ai "$DEV" || { fail "$PM removes the packages"; tail -20 "$log"; }
+quiet pm_remove zm-next zm-next-plugins-ai "$DEV" || { fail "$PM removes the packages"; tail -20 "$log"; }
 check '[ ! -e "$TREE" ] && [ ! -e /usr/bin/zm-core ] && [ ! -e /usr/share/zm-next ] && [ ! -e /usr/lib/systemd/system/zm-api.service.d ]' \
       "nothing is left behind ($(ls -A "$TREE" 2> /dev/null | tr '\n' ' '))"
 

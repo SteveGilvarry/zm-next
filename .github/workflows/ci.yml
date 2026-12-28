@@ -195,51 +195,41 @@ jobs:
           retention-days: 14
 
   packages:
-    # zm-next's Linux packages (packaging/linux): built once in a Rocky 9 image,
-    # the oldest system zm-api supports, with FFmpeg 7 and ONNX Runtime inside,
-    # and wrapped as .deb, .rpm and Arch packages. Then installed on a clean copy
-    # of each of those systems and used there: a worker runs a pipeline, a
-    # third-party plugin is built with the dev kit, packaged, installed and
-    # removed, and the package manager refuses a plugin for another plugin ABI.
-    name: Linux packages
+    # zm-next's Linux packages (packaging/linux), one set per system, each built
+    # on that system against its own FFmpeg (RPM Fusion's on Rocky and Fedora,
+    # as ZoneMinder uses). Then installed on a clean copy of the same system and
+    # used there: a worker runs a pipeline, a third-party plugin is built with
+    # the dev kit, packaged, installed and removed, and the package manager
+    # refuses a plugin for another plugin ABI. The systems are those zm-api's
+    # packages are tested on (its packaging/e2e/distros.sh), less Ubuntu 22.04,
+    # whose FFmpeg is 4.4.
+    name: Packages (${{ matrix.system }})
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: debian-13, image: "debian:13" }
+          - { system: ubuntu-24.04, image: "ubuntu:24.04" }
+          - { system: ubuntu-26.04, image: "ubuntu:26.04" }
+          - { system: rocky-9, image: "rockylinux/rockylinux:9" }
+          - { system: rocky-10, image: "rockylinux/rockylinux:10" }
+          - { system: fedora-45, image: "fedora:45" }
+          - { system: opensuse-tumbleweed, image: "opensuse/tumbleweed:latest" }
+          - { system: arch, image: "archlinux:latest" }
     steps:
       - uses: actions/checkout@v4
-      # The image is FFmpeg built from source; it changes only with its Dockerfile.
-      - name: Restore build image
-        id: image
-        uses: actions/cache@v4
-        with:
-          path: zm-next-build.tar.zst
-          key: zm-next-build-${{ hashFiles('packaging/linux/Dockerfile.build') }}
-      - name: Build image
-        if: steps.image.outputs.cache-hit != 'true'
-        run: |
-          docker build -t zm-next-build -f packaging/linux/Dockerfile.build packaging/linux
-          docker save zm-next-build | zstd -T0 -3 -o zm-next-build.tar.zst
-      - name: Load image
-        if: steps.image.outputs.cache-hit == 'true'
-        run: zstd -dc zm-next-build.tar.zst | docker load
       - name: Build packages
         run: |
           mkdir dist
-          docker run --rm -v "$PWD":/src:ro -v "$PWD/dist":/out zm-next-build /src/packaging/linux/build-packages.sh
-      # The systems zm-api's own packages are tested on (its packaging/e2e/distros.sh).
+          docker run --rm -v "$PWD":/src:ro -v "$PWD/dist":/out "${{ matrix.image }}" /src/packaging/linux/build-packages.sh
       - name: Install and use them
         run: |
-          failed=""
-          for image in rockylinux/rockylinux:9 rockylinux/rockylinux:10 fedora:45 opensuse/tumbleweed:latest \
-                       ubuntu:22.04 ubuntu:24.04 ubuntu:26.04 debian:13 archlinux:latest; do
-            echo "::group::$image"
-            docker run --rm -v "$PWD":/src:ro -v "$PWD/dist":/pkgs:ro "$image" /src/packaging/linux/test-packages.sh \
-              || failed="$failed $image"
-            echo "::endgroup::"
-          done
-          if [ -n "$failed" ]; then echo "::error::failed on:$failed"; exit 1; fi
+          docker run --rm -v "$PWD":/src:ro -v "$PWD/dist/${{ matrix.system }}":/pkgs:ro "${{ matrix.image }}" /src/packaging/linux/test-packages.sh
       - name: Upload packages
         uses: actions/upload-artifact@v4
         with:
-          name: zm-next-packages-amd64
-          path: dist/
+          name: zm-next-${{ matrix.system }}-amd64
+          path: dist/${{ matrix.system }}/
           if-no-files-found: error
           retention-days: 14

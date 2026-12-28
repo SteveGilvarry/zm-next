@@ -154,31 +154,33 @@ and finishes with a smoke test that loads every plugin. `-ServiceAccount` grants
 access to the socket folder; `-Model` copies an ONNX model in and checks DirectML runs it. Run
 `Get-Help .\packaging\windows\install-zmnext.ps1 -Full` for the rest.
 
-**Linux packages** (CPU only for now) are built by `packaging/linux/build-packages.sh` in the
-image from `packaging/linux/Dockerfile.build`. One build on Rocky 9, the oldest of the systems
-zm-api supports, is wrapped as `.deb`, `.rpm` and Arch packages:
+**Linux packages** (CPU only for now) are built by `packaging/linux/build-packages.sh`, run in a
+clean container of the system they are for. It builds against that system's own FFmpeg and writes
+`.deb`, `.rpm` or Arch packages to `dist/<system>`:
 
 ```bash
-docker build -t zm-next-build -f packaging/linux/Dockerfile.build packaging/linux
-docker run --rm -v "$PWD":/src:ro -v "$PWD/dist":/out zm-next-build /src/packaging/linux/build-packages.sh
-sudo apt install ./dist/zm-next_*.deb ./dist/zm-next-ffmpeg_*.deb ./dist/zm-next-plugins-ai_*.deb   # Debian, Ubuntu
-sudo dnf install ./dist/zm-next-[0-9]*.rpm ./dist/zm-next-ffmpeg-*.rpm ./dist/zm-next-plugins-ai-*.rpm   # Rocky (with EPEL), Fedora
+docker run --rm -v "$PWD":/src:ro -v "$PWD/dist":/out ubuntu:24.04 /src/packaging/linux/build-packages.sh
+sudo apt install ./dist/ubuntu-24.04/zm-next_*.deb ./dist/ubuntu-24.04/zm-next-plugins-ai_*.deb
 ```
 
 | Package | What is in it |
 |---|---|
 | `zm-next` | `zm-core`, the plugins that need no ONNX Runtime, and a drop-in that points zm-api at `/usr/lib/zm-next/zm-core` |
-| `zm-next-ffmpeg` | FFmpeg 7 and x264, which `zm-next` needs. The only GPL code, kept apart so a build under other terms can take its place. |
 | `zm-next-plugins-ai` | The detectors and ONNX Runtime. Models are not included. |
 | `zm-next-dev` (`zm-next-devel` as an rpm) | The plugin dev kit ([sdk/README.md](sdk/README.md)) |
+
+FFmpeg is not in the packages. They use the one ZoneMinder uses on that system, 6.1 or later: the
+distribution's on Debian, Ubuntu and Arch, RPM Fusion's on Rocky and Fedora (with EPEL and CRB on
+Rocky), Packman's on openSUSE. The last three matter because those distributions' own FFmpeg
+cannot decode H.264 or H.265 in software. Ubuntu 22.04 has FFmpeg 4.4 and gets no packages.
 
 Everything lives under `/usr/lib/zm-next`; a plugin from another author installs its folder into
 `/usr/lib/zm-next/plugins-third-party`. `zm-next` provides `zm-next-plugin-abi-1`, which every
 plugin package depends on, so the package manager refuses a plugin built for another plugin ABI.
 Installing or upgrading a package restarts nothing: a worker uses what is installed when it next
 starts. `packaging/linux/test-packages.sh` installs the packages on a clean system and uses them;
-CI runs it on Rocky 9 and 10, Fedora 45, openSUSE Tumbleweed, Ubuntu 22.04, 24.04 and 26.04,
-Debian 13 and Arch.
+CI builds and tests them on Debian 13, Ubuntu 24.04 and 26.04, Rocky 9 and 10, Fedora 45, openSUSE
+Tumbleweed and Arch.
 
 ## 🧱 A pipeline is just JSON
 
