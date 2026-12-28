@@ -15,7 +15,7 @@ The dev kit builds that folder for you. It holds:
 | File | What it is |
 |---|---|
 | `include/zm-next/zm_plugin.h` | The plugin interface. The only header a plugin needs. |
-| `lib/cmake/zm-next/` | `find_package(zm-next)` and the `zm_plugin()` function. |
+| `share/cmake/zm-next/` | `find_package(zm-next)` and the `zm_plugin()` function. |
 | `share/zm-next/sdk/plugin_utils.cpp` | The code behind `zm_plugin_log_*` and `zm_plugin_publish_*`. `zm_plugin()` compiles it into your plugin, so a plugin links no zm-next library. |
 | `share/zm-next/sdk/check_plugin_schemas.py` | Checks a schema against the plugin's source. |
 | `share/zm-next/sdk/template/` | `example_tally`, a small working plugin to copy. |
