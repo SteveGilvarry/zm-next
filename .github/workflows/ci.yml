@@ -53,6 +53,53 @@ jobs:
       - name: Test
         run: ctest --test-dir build --output-on-failure -j4
 
+  ffmpeg:
+    # The same build and tests against the newer FFmpeg releases that supported
+    # systems ship, so a release that breaks the build is seen here and not on a
+    # client's server. Debian 13's 7.1 is the job above. On Fedora the FFmpeg is
+    # RPM Fusion's, the full build ZoneMinder itself uses there; Fedora's own
+    # has no H.264 or H.265 software decoder.
+    name: FFmpeg ${{ matrix.ffmpeg }} (${{ matrix.image }})
+    runs-on: ubuntu-24.04
+    container: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { image: "ubuntu:26.04", ffmpeg: 8, avcodec: 62 }
+          - { image: "fedora:45", ffmpeg: 9, avcodec: 63 }
+    steps:
+      - name: Install dependencies (Ubuntu)
+        if: startsWith(matrix.image, 'ubuntu')
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config git ca-certificates curl python3 ffmpeg \
+            libavformat-dev libavcodec-dev libavutil-dev libavfilter-dev \
+            libswscale-dev libswresample-dev \
+            libxsimd-dev nlohmann-json3-dev libboost-dev libmosquitto-dev \
+            libcurl4-openssl-dev libonnxruntime-dev
+      - name: Install dependencies (Fedora)
+        if: startsWith(matrix.image, 'fedora')
+        run: |
+          dnf -y install "https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$(rpm -E %fedora).noarch.rpm"
+          dnf -y install --allowerasing \
+            gcc-c++ make cmake pkgconf-pkg-config git python3 ffmpeg ffmpeg-devel \
+            xsimd-devel json-devel boost-devel mosquitto-devel libcurl-devel onnxruntime-devel
+      - uses: actions/checkout@v4
+      # If the image moves to another FFmpeg, say so; don't test the wrong one quietly.
+      - name: Check the FFmpeg under test
+        run: |
+          have="$(pkg-config --modversion libavcodec)"
+          echo "libavcodec $have"
+          [ "${have%%.*}" = "${{ matrix.avcodec }}" ] || { echo "::error::expected libavcodec ${{ matrix.avcodec }} (FFmpeg ${{ matrix.ffmpeg }}), found $have"; exit 1; }
+      - name: Configure
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DONNXRUNTIME_ROOT=/usr
+      - name: Build
+        run: cmake --build build -j"$(nproc)"
+      - name: Test
+        run: ctest --test-dir build --output-on-failure -j4
+
   windows:
     # MSVC + vcpkg, every plugin. Debug runs the tests on CPU ONNX Runtime.
     # Release also builds the DirectML and OpenVINO paths (they compile and
