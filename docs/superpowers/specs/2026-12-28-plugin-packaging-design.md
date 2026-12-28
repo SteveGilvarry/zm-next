@@ -140,6 +140,29 @@ and a template plugin. CI builds the template outside the source tree and loads 
 The shapes of the events plugins exchange (`detection`, `tracked_detection`, ...) become versioned
 JSON schemas in that package. They are a table in `Plugin_Config_Reference.md` today.
 
+### What a third-party schema must say (for step 2, not decided)
+
+Raised by the zm-api agent on 2026-12-28 after reading step 1. zm-api refuses any plugin or setting
+that isn't on its own list (`KNOWN_KINDS` and `CFG_KEYS` in `src/service/zmnext/graph.rs`), so that
+someone who may edit a monitor can't make the worker read or write any file, load a library or
+connect to an address of their choosing. Reading `--catalog` does not lift that. For a third-party
+plugin the schema has to carry the same information, and the dev kit's checker has to enforce it:
+
+- a schema is required, with `additionalProperties: false`, nested objects included,
+- `x-server` on every setting that names a file, folder or library,
+- `x-secret` on secrets and `x-choices: "models"` on model files, as now,
+- a new keyword for a setting that names a host to connect to (proposed: `x-destination`),
+- a new keyword that says a free string is harmless (proposed: `x-text`). zm-api would refuse to set
+  any string with no `enum` and none of these marks, so a forgotten mark gives a setting nobody can
+  use, and not a hole.
+
+Our own schemas have the same gap in places (`lpr.log_dir` has no `x-server`), covered today by
+zm-api's list. These marks guard against mistakes and against users, not against a hostile plugin.
+
+Also for later: a third-party plugin that writes video or stills without declaring
+`x-privacy: "sink"` gets past the mask rules. Treating a third-party plugin that declares nothing as
+a sink would be safer.
+
 ### Linux packages
 
 - zm-next installs as one tree under `/usr/lib/zm-next`: `zm-core`, `zm-infer`, `plugins/`,
