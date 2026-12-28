@@ -28,10 +28,10 @@ jobs:
         run: ctest --test-dir build --output-on-failure -j4
 
   linux:
-    # Debian 13 because its FFmpeg is 7.1; Ubuntu 24.04 ships 6.1, below the
-    # libavformat>=61 the build requires. Release build, since -Werror with
-    # optimisation catches glibc warn_unused_result errors a Debug build hides.
-    # ONNX Runtime is Debian's package (1.21).
+    # Debian 13, whose FFmpeg is 7.1; the job "FFmpeg" below covers the other
+    # releases. Release build, since -Werror with optimisation catches glibc
+    # warn_unused_result errors a Debug build hides. ONNX Runtime is Debian's
+    # package (1.21).
     name: Linux CPU (Release)
     runs-on: ubuntu-24.04
     container: debian:trixie
@@ -54,11 +54,11 @@ jobs:
         run: ctest --test-dir build --output-on-failure -j4
 
   ffmpeg:
-    # The same build and tests against the newer FFmpeg releases that supported
-    # systems ship, so a release that breaks the build is seen here and not on a
-    # client's server. Debian 13's 7.1 is the job above. On Fedora the FFmpeg is
-    # RPM Fusion's, the full build ZoneMinder itself uses there; Fedora's own
-    # has no H.264 or H.265 software decoder.
+    # The same build and tests against the other FFmpeg releases that supported
+    # systems ship, oldest to newest, so a release that breaks the build is seen
+    # here and not on a client's server. Debian 13's 7.1 is the job above. On
+    # Fedora the FFmpeg is RPM Fusion's, the full build ZoneMinder itself uses
+    # there; Fedora's own has no H.264 or H.265 software decoder.
     name: FFmpeg ${{ matrix.ffmpeg }} (${{ matrix.image }})
     runs-on: ubuntu-24.04
     container: ${{ matrix.image }}
@@ -66,6 +66,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - { image: "ubuntu:24.04", ffmpeg: "6.1", avcodec: 60 }
           - { image: "ubuntu:26.04", ffmpeg: 8, avcodec: 62 }
           - { image: "fedora:45", ffmpeg: 9, avcodec: 63 }
     steps:
@@ -78,7 +79,16 @@ jobs:
             libavformat-dev libavcodec-dev libavutil-dev libavfilter-dev \
             libswscale-dev libswresample-dev \
             libxsimd-dev nlohmann-json3-dev libboost-dev libmosquitto-dev \
-            libcurl4-openssl-dev libonnxruntime-dev
+            libcurl4-openssl-dev
+          # Ubuntu packages ONNX Runtime from 26.04 on; before that, Microsoft's release.
+          if apt-get install -y --no-install-recommends libonnxruntime-dev; then
+            echo "ONNXRUNTIME_ROOT=/usr" >> "$GITHUB_ENV"
+          else
+            curl -fsSL https://github.com/microsoft/onnxruntime/releases/download/v1.24.1/onnxruntime-linux-x64-1.24.1.tgz -o /tmp/ort.tgz
+            mkdir -p /opt/onnxruntime && tar -xzf /tmp/ort.tgz -C /opt/onnxruntime --strip-components=1
+            echo "ONNXRUNTIME_ROOT=/opt/onnxruntime" >> "$GITHUB_ENV"
+            echo "LD_LIBRARY_PATH=/opt/onnxruntime/lib" >> "$GITHUB_ENV"
+          fi
       - name: Install dependencies (Fedora)
         if: startsWith(matrix.image, 'fedora')
         run: |
@@ -86,6 +96,7 @@ jobs:
           dnf -y install --allowerasing \
             gcc-c++ make cmake pkgconf-pkg-config git python3 ffmpeg ffmpeg-devel \
             xsimd-devel json-devel boost-devel mosquitto-devel libcurl-devel onnxruntime-devel
+          echo "ONNXRUNTIME_ROOT=/usr" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
       # If the image moves to another FFmpeg, say so; don't test the wrong one quietly.
       - name: Check the FFmpeg under test
@@ -94,7 +105,7 @@ jobs:
           echo "libavcodec $have"
           [ "${have%%.*}" = "${{ matrix.avcodec }}" ] || { echo "::error::expected libavcodec ${{ matrix.avcodec }} (FFmpeg ${{ matrix.ffmpeg }}), found $have"; exit 1; }
       - name: Configure
-        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DONNXRUNTIME_ROOT=/usr
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DONNXRUNTIME_ROOT="$ONNXRUNTIME_ROOT"
       - name: Build
         run: cmake --build build -j"$(nproc)"
       - name: Test
