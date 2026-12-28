@@ -123,7 +123,7 @@ foreach ($dir in Get-ChildItem "$BuildDir\plugins" -Directory) {
     # A DLL without a plugin.json is left over from a configuration that built
     # that plugin; this one doesn't, and zm-core wouldn't list it.
     if (-not (Test-Path "$($dir.FullName)\plugin.json")) {
-        Write-Warning "$kind: no plugin.json in $($dir.FullName); not built by this configuration, left out"
+        Write-Warning "${kind}: no plugin.json in $($dir.FullName); not built by this configuration, left out"
         continue
     }
     $to = New-Item -ItemType Directory -Force "$stage\plugins\$kind"
