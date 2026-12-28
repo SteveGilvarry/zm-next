@@ -7,8 +7,8 @@ The Windows counterpart of bench/compare/install_zmnext_opt.sh. The install hold
 everything zm-core needs, so nothing depends on the build tree, PATH or System32:
 
   <Dest>\zm-core.exe, wl_dump.exe   + the DLLs they import and the VC++ runtime
-  <Dest>\plugins\manifest.json
-  <Dest>\plugins\<kind>\<kind>.dll  + <kind>.schema.json + that plugin's own DLLs
+  <Dest>\plugins\manifest.json     (for zm-api up to 3.0.0-alpha.3; zm-core doesn't read it)
+  <Dest>\plugins\<kind>\<kind>.dll  + plugin.json + <kind>.schema.json + that plugin's own DLLs
                                       (FFmpeg, onnxruntime, DirectML, OpenVINO, ...)
   <Dest>\models\                    the -Model file, if given
 
@@ -121,8 +121,11 @@ foreach ($dir in Get-ChildItem "$BuildDir\plugins" -Directory) {
     if (-not (Test-Path "$($dir.FullName)\$kind.dll")) { continue }
     $to = New-Item -ItemType Directory -Force "$stage\plugins\$kind"
     Get-ChildItem $dir.FullName -File | Where-Object {
-        ($_.Extension -eq '.dll' -and -not (& $isTestDll $_.Name)) -or $_.Name -eq "$kind.schema.json"
+        ($_.Extension -eq '.dll' -and -not (& $isTestDll $_.Name)) -or
+            $_.Name -eq "$kind.schema.json" -or $_.Name -eq 'plugin.json'
     } | Copy-Item -Destination $to
+    # Without its plugin.json zm-core doesn't list a plugin at all.
+    if (-not (Test-Path "$to\plugin.json")) { Fail "$kind has no plugin.json in $($dir.FullName); re-run cmake" }
     $kinds += $kind
 }
 Step ("plugins: " + ($kinds -join ', '))

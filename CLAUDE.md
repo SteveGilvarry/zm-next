@@ -52,6 +52,7 @@ cd build
 ./zm-core --socket /tmp/zm.sock --monitor-id 1  # no pipeline: starts unconfigured, waits for
 ./wl_dump /tmp/zm.sock 3 '{"cmd":"configure","request_id":1,"pipeline":{...},"secrets":{...}}'  # this
 ./zm-core --pipelines-dir ../pipelines        # picks first .json found
+./zm-core --catalog                           # what is installed: plugins, versions, rejected folders
 ```
 
 ## Architecture
@@ -85,10 +86,12 @@ Plugin logging/event helpers (`zm_plugin_log_info`, `ZM_LOG_*` C++ macros, `zm_p
   tree of plugin nodes, each with `id`, `kind` (or explicit `path`), `cfg` (or `config`), and `children`;
   the loader **flattens** this tree into an ordered `vector<PluginConfig>`. When `kind` is given (not an
   explicit `path`), the `.so`/`.dylib` is resolved as `plugins/<kind>/<kind><ext>` next to the
-  executable (`zm::plugins_dir()` in `core/src/platform.cpp`), or relative to the working directory
-  if there's no `plugins/` beside the binary.
-- **PluginManager** — `dlopen`s each plugin, calls `zm_plugin_init`, owns the `CaptureThread` and one
-  `StageRunner` per other plugin, and drives `startAll()` / `stopAll()`.
+  executable (`zm::plugins_dir()` in `core/src/platform.cpp`), then in `plugins-third-party/` beside
+  it (`zm::plugin_library_path`), or relative to the working directory if there's no `plugins/`
+  beside the binary.
+- **PluginManager** — `dlopen`s each plugin, calls `zm_plugin_init`, refuses one built for another
+  `ZM_PLUGIN_ABI_VERSION`, owns the `CaptureThread` and one `StageRunner` per other plugin, and drives
+  `startAll()` / `stopAll()`.
 - **CaptureThread** — runs the input plugin and hands each captured frame straight from the plugin's
   callback to the worker link (skipped when no client wants media, except keyframes) and to the input's
   child stages. Nothing is buffered there; the shared-memory ring it used was removed 2026-09-15.
@@ -101,10 +104,17 @@ Plugin logging/event helpers (`zm_plugin_log_info`, `ZM_LOG_*` C++ macros, `zm_p
   the hello (0x14) and plugin catalog, `configure` validation against `plugins/<kind>/<kind>.schema.json`
   with `$secret` resolution, and the secret filter on host log, `publish_evt` and the worker link.
   Adding or renaming a plugin config key means updating its schema (`PluginSchemaCheck` fails otherwise).
+- **Plugin catalog** (`load_catalog` in `core/src/WorkerHello.cpp`) — a plugin is a folder with a
+  `plugin.json` (kind, version, ABI), written by `zm_add_plugin` through `cmake/ZmPlugin.cmake`.
+  zm-core scans `plugins/` (bundled) and `plugins-third-party/` beside its executable once at start,
+  rejects folders it can't use with a reason, and prints the result for `zm-core --catalog`. See
+  "Plugin folders" in `docs/Worker_Control_Protocol.md` and
+  `docs/superpowers/specs/2026-12-28-plugin-packaging-design.md` for the packaging plan.
 
 ### Plugins (`plugins/`, each builds a `SHARED`/`MODULE` lib with `PREFIX ""`)
 
-Registered in `plugins/CMakeLists.txt`. Capture/decode/output plugins consume the parent's FFmpeg
+Registered in `plugins/CMakeLists.txt` with `zm_add_plugin(<kind>)`, which also writes the folder's
+`plugin.json`. Capture/decode/output plugins consume the parent's FFmpeg
 settings via the cached `ZM_FFMPEG_INCLUDES` / `ZM_FFMPEG_LIBDIRS` / `ZM_FFMPEG_LIBS` variables.
 
 - `capture_rtsp_multi` — multi-stream RTSP input (`stream_manager`).

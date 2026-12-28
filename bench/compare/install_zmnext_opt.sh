@@ -2,7 +2,7 @@
 # Install a zm-next build self-contained under /opt/zm-next so zm-api (running as
 # its own service user, without access to the builder's home) can spawn it:
 #   /opt/zm-next/zm-core, zm-infer (the per-GPU shared inference daemon, in CUDA
-#   builds), plugins/ (with manifest.json and schemas), lib/ (the
+#   builds), plugins/ (each folder with its plugin.json and schema), lib/ (the
 #   non-system shared libraries it resolves from the build: vcpkg FFmpeg,
 #   ONNX Runtime and its execution providers), models/.
 # RUNPATHs are rewritten to $ORIGIN-relative so nothing points back at the build.

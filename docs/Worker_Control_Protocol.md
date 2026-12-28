@@ -136,13 +136,13 @@ Sent to every peer right after accept, before the cached HELLO/snapshot/keyframe
 ```json
 {
   "protocol": {"canonical": 1, "control": 1},
-  "zm_next": {"version": "0.1.0", "commit": "525a391", "plugin_abi": 1},
+  "zm_next": {"version": "0.2.0", "commit": "525a391", "plugin_abi": 1},
   "monitor_id": 21,
   "state": "running",
   "pipeline_hash": "sha256:fa7a5e2e…",
   "plugins": [
-    {"kind": "capture_rtsp_multi", "version": "1.0.0", "schema_sha256": "sha256:9ab2…"},
-    {"kind": "capture_file", "version": null, "schema_sha256": null}
+    {"kind": "capture_file", "origin": "bundled", "version": "0.2.0", "schema_sha256": null},
+    {"kind": "capture_rtsp_multi", "origin": "bundled", "version": "1.0.0", "schema_sha256": "sha256:9ab2…"}
   ],
   "hw": {"backends": ["metal"]},
   "secrets_fingerprint": "sha256:8489f816…",
@@ -163,19 +163,94 @@ Sent to every peer right after accept, before the cached HELLO/snapshot/keyframe
   already has the secrets it would send. The salt is `secrets_salt` from the last configure (empty
   when the worker was started with `--pipeline`). Observers never receive it: unsalted, a hash of
   a short password can be brute-forced.
-- `plugins`: every plugin in this build's `plugins/manifest.json` (written by CMake), whether or not
-  the pipeline uses it; `version` and `schema_sha256` are `null` for plugins without a schema.
-  Libraries left over in the plugin directory from older builds are not listed. Schemas are fetched
-  on demand (below) so the hello stays small.
-  The manifest also has the zm-next `version`, for a reader with no worker running.
+- `plugins`: every installed plugin the worker can use, sorted by `kind`, whether or not the
+  pipeline uses it (see Plugin folders). `origin` is `bundled` or `third_party`. `version` is the
+  plugin's own, from its `plugin.json`. `schema_sha256` is `null` for a plugin without a schema.
+  Schemas are fetched on demand (below) so the hello stays small. The list is read once, when the
+  worker starts.
+- `plugins_rejected`: present only when a plugin folder can't be used. Each entry has the folder's
+  name as `kind`, its `dir` and the `reason`.
 - `hw.backends`: hardware detection backends compiled in (`cuda`, `metal`, `vaapi`, `vulkan`,
   `openvino`). Available decoders aren't reported yet.
-- `catalog_error`: present only if `manifest.json` couldn't be read.
+- `catalog_error`: present only if the bundled plugin directory couldn't be read.
 
 *Implemented 2026-09-14:* message type `0x14`, `zm/WorkerHello.{hpp,cpp}`, `WorkerLink::setWorkerHello`.
 zm-core rebuilds it on every state change; peers already connected see the change as a
 `worker_state` event. `commit` is taken when CMake configures, so it can lag a rebuild without
 reconfiguring.
+
+### Plugin folders
+
+*Implemented 2026-12-28, zm-next 0.2.0.* A plugin is one folder that describes itself:
+
+```
+plugins/tracker/
+  plugin.json            written by the build (cmake/ZmPlugin.cmake)
+  tracker.so             .dylib on macOS, .dll on Windows
+  tracker.schema.json    settings schema, optional
+```
+
+```json
+{"kind": "tracker", "version": "1.0.0", "plugin_abi": 1,
+ "zm_next_min": "0.2.0", "requires": ["decode_ffmpeg"], "vendor": "zm-next"}
+```
+
+| Key | Required | Meaning |
+|---|---|---|
+| `kind` | yes | The plugin's name. It must be the folder's name: lower-case letters, digits and `_`. |
+| `version` | yes | The plugin's own version. For ours it is the schema's `x-plugin-version`, or the zm-next version without a schema. |
+| `plugin_abi` | yes | The `ZM_PLUGIN_ABI_VERSION` it was built with. |
+| `zm_next_min` | no | The oldest zm-next it works with. |
+| `requires` | no | Other plugin kinds it loads itself. `decode_detect` lists `decode_ffmpeg`. |
+| `vendor` | no | Text for display. Nothing trusts it. |
+
+zm-core looks in two directories beside its executable:
+
+- `plugins/` holds the plugins from zm-next's own packages. Their origin is `bundled`.
+- `plugins-third-party/` holds everything else. Their origin is `third_party`. The directory need
+  not exist.
+
+The directory decides the origin, never the plugin. Installing a plugin adds a folder, removing one
+deletes it, upgrading replaces it. A worker reads the folders once, at start, so a change takes
+effect when that worker restarts.
+
+A folder with a `plugin.json` is rejected, and reported with the reason, when:
+
+- `plugin.json` is not JSON or lacks a required key,
+- `kind` is not the folder's name,
+- `plugin_abi` is not the host's,
+- `zm_next_min` is newer than this zm-next,
+- the library is missing,
+- it is in `plugins-third-party/` and has the name of a folder in `plugins/`,
+- a kind in `requires` is not installed.
+
+A folder without a `plugin.json` is not a plugin and is skipped.
+
+The host also checks the ABI of every library it loads, whatever named it: one whose
+`zm_plugin_t.version` is not `ZM_PLUGIN_ABI_VERSION` is closed and the pipeline does not start.
+The ABI number changes only for a breaking change. New host functions go in the reserved slots and
+plugins check them for null, as they do `frame_analysed`.
+
+`zm-core --catalog` prints what is installed and exits, for a reader with no worker running:
+
+```json
+{
+  "zm_next": {"version": "0.2.0", "commit": "525a391", "plugin_abi": 1},
+  "hw": {"backends": ["cuda"]},
+  "plugins": [
+    {"kind": "tracker", "version": "1.0.0", "origin": "bundled", "vendor": "zm-next",
+     "dir": "/usr/lib/zm-next/plugins/tracker", "requires": [],
+     "schema_sha256": "sha256:…", "schema": {…}}
+  ],
+  "plugins_rejected": [
+    {"kind": "acme_counter", "dir": "/usr/lib/zm-next/plugins-third-party/acme_counter",
+     "reason": "built for plugin ABI 2, this zm-next has 1"}
+  ]
+}
+```
+
+`plugins/manifest.json` is still written by the build for zm-api up to 3.0.0-alpha.3, which reads
+it. zm-core does not, and it lists no third-party plugin. zm-api should call `--catalog` instead.
 
 ### Plugin schemas
 
@@ -283,7 +358,10 @@ The same message rotates a password: configure again with a new `secrets` map.
   rejected, so a control peer can't make the worker load an arbitrary library. Error messages never
   include the rejected value.
 - Other failures: `message` `"apply_failed"` with `data.error` when the pipeline validates but a
-  plugin library won't load (state becomes `failed`), and `"stopping"` if a stop is in progress.
+  plugin library won't load or was built for another plugin ABI (state becomes `failed`;
+  `data.error` names the library), and `"stopping"` if a stop is in progress.
+- A `kind` that isn't installed is `invalid_config` with "plugin 'x' is not installed", or
+  "plugin 'x' is installed but can't be used: <reason>" for a rejected folder.
 - Events: `worker_state` `configuring` (reason `configure`), then `running` (reason `configured`)
   or `failed` (reason = the error). They are enqueued before the Response.
 - Apply restarts the plugins in the same process; the socket and its clients stay connected. The
@@ -411,7 +489,7 @@ error. Fixed codes so a supervisor can decide whether a restart can help:
 | Code | Meaning | Restart? |
 |---|---|---|
 | 0 | stopped on request | no |
-| 64 | bad command line, or a `--pipeline` that doesn't parse or whose plugins don't load | no |
+| 64 | bad command line, or a `--pipeline` that doesn't parse, names a plugin that isn't installed or was rejected (stderr names it and says why), or whose plugins don't load | no |
 | 69 | socket path unusable (permissions, in use) | after operator action |
 | 70 | internal error / crash | yes, with backoff |
 
