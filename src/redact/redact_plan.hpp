@@ -83,7 +83,7 @@ struct Rules {
     float spread = 0.2f;         // a person can turn: this share of their height wider each second, on both sides
     double bridge = 4.0;         // gaps up to this long are filled
     double bridge_still = 60.0;  // and up to this long where it is found again in the same place
-    double jitter = 0.4;        // each box also covers where it was this long before and after
+    double jitter = 0.4;         // each box also covers where it was this long before and after
     float pad = 0.15f;           // of the box, on every side
     float pad_least = 0.004f;    // of the picture's height
     double number_gap = 0.7;     // a track not seen for this long gets a new number

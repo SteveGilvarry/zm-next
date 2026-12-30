@@ -131,6 +131,13 @@ Job read_job(std::istream& in) {
         fail("nothing to cover: name people, faces, plates or vehicles");
     if (!job.objects.is_object() || job.objects.value("model_path", std::string()).empty())
         fail("no object detection model is set");
+    // A filter could leave out what must be covered.
+    job.objects.erase("class_filter");
+    if (const auto names = job.objects.value("class_names", std::vector<std::string>()); !names.empty()) {
+        const auto knows = [&](const std::string& name) { return std::find(names.begin(), names.end(), name) != names.end(); };
+        if ((job.choice.people || job.choice.faces) && !knows("person")) fail("the object detection model doesn't find people");
+        if ((job.choice.vehicles || job.choice.plates) && !knows("car")) fail("the object detection model doesn't find vehicles");
+    }
     return job;
 }
 

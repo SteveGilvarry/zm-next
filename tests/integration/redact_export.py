@@ -126,6 +126,7 @@ with tempfile.TemporaryDirectory() as tmp:
         "a model that does not load": {"objects": {"model_path": str(broken)}},
         "a model that is not there": {"objects": {"model_path": str(tmp / "none.onnx")}},
         "no model": {"objects": None},
+        "a model that knows no people": {"objects": {"model_path": str(MODEL), "class_names": ["cat", "dog"]}},
         "a recording that is not there": {"input": str(tmp / "none.mp4")},
         "something that is not a recording": {"input": str(broken)},
         "another recording than the preview's": {"input": str(other), "scan_file": str(scan)},
