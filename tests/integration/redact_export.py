@@ -81,9 +81,9 @@ with tempfile.TemporaryDirectory() as tmp:
     corner, middle, zone = luma(copy, 8, 8), luma(copy, 200, 200), luma(copy, 800, 800)
     check(len(corner) == 8 * FPS == end["result"]["frames"], f"every picture is in the copy ({len(corner)})")
     check(max(corner[4 * FPS:]) < 30, "covered while the detector sees it")
-    check(max(corner[21:4 * FPS]) < 24 < min(corner[:15]), f"covered for two seconds before that, and not at the start {corner[:40]}")
+    check(max(corner[21:4 * FPS]) < 10 < min(corner[:15]), f"covered for two seconds before that, and not at the start {corner[:40]}")
     check(min(middle[4 * FPS + 5:]) > 150, "the rest of the picture is still there")
-    check(max(zone) < 30, "the privacy zone is covered throughout")
+    check(max(zone) < 10, "the privacy zone is covered throughout")
     facts = streams(copy)
     check(len(facts["streams"]) == 1, "there is no sound")
     check("Front door" not in json.dumps(facts) and "-37.8" not in json.dumps(facts), "the names stay out")
@@ -114,6 +114,9 @@ with tempfile.TemporaryDirectory() as tmp:
     print("[5] no copy when something is wrong")
     shutil.rmtree(out)
     broken = tmp / "broken.onnx"
+    # One more byte at the end is an unknown field to protobuf: another file that still loads.
+    changed = tmp / "changed.onnx"
+    changed.write_bytes(MODEL.read_bytes() + b"\x98\x06\x01")
     broken.write_bytes(b"not a model")
     other = tmp / "other.mp4"
     ffmpeg("-i", clip, "-c", "copy", "-t", "5", other)
@@ -126,6 +129,7 @@ with tempfile.TemporaryDirectory() as tmp:
         "a recording that is not there": {"input": str(tmp / "none.mp4")},
         "something that is not a recording": {"input": str(broken)},
         "another recording than the preview's": {"input": str(other), "scan_file": str(scan)},
+        "another model than the preview's": {"objects": {"model_path": str(changed)}, "scan_file": str(scan)},
         "a recording that players turn": {"input": str(turned)},
         "nothing to cover": {"cover": []},
         "something unknown to cover": {"cover": ["dogs"]},

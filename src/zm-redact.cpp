@@ -224,6 +224,7 @@ int even(int n) { return std::max(2, n & ~1); }
 struct Scanned {
     Scan scan;
     std::map<std::string, std::vector<bool>> checked;   // by detector
+    json models = json::object();                       // what made the looks, as models() gives it
     int64_t source_bytes = 0;
 };
 
@@ -353,7 +354,7 @@ void save_scan(const Scanned& s, const std::string& file) {
     for (const auto& l : s.scan.looks)
         looks.push_back({l.frame, static_cast<int>(l.kind), l.track, l.box.x, l.box.y, l.box.w, l.box.h, l.score});
     const json j = {{"version", 1}, {"source_bytes", s.source_bytes}, {"width", s.scan.width}, {"height", s.scan.height},
-                    {"times", s.scan.times}, {"checked", s.checked}, {"looks", std::move(looks)}};
+                    {"times", s.scan.times}, {"checked", s.checked}, {"models", s.models}, {"looks", std::move(looks)}};
     std::ofstream out(file);
     out << j.dump();
     out.close();
@@ -370,6 +371,7 @@ Scanned load_scan(const std::string& file) {
     s.scan.width = j.at("width");
     s.scan.height = j.at("height");
     s.scan.times = j.at("times").get<std::vector<int64_t>>();
+    s.models = j.at("models");
     s.checked = j.at("checked").get<std::map<std::string, std::vector<bool>>>();
     for (const auto& [kind, ok] : s.checked)
         if (ok.size() != s.scan.times.size()) fail("the preview's scan is damaged; make a new preview");
@@ -610,6 +612,9 @@ json run(const Job& job, Report& report) {
     s.source_bytes = bytes;
     const auto needed = detectors(job);
     const json used = models(job, needed);
+    for (const auto& [what, model] : used.items())
+        if (s.models.contains(what) && s.models[what] != model) fail("the detection model changed since the preview; make a new preview");
+    s.models.update(used);
     std::set<std::string> missing;
     for (const auto& k : needed)
         if (!s.checked.count(k)) missing.insert(k);

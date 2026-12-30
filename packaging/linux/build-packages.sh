@@ -22,7 +22,7 @@
 #
 # Everything installs under /usr/lib/zm-next, the tree zm-core expects:
 #
-#   zm-core  wl_dump
+#   zm-core  wl_dump  zm-redact
 #   lib/                    ONNX Runtime, found through RUNPATH only
 #   plugins/<kind>/         one folder per plugin
 #   plugins-third-party/    for packages from other authors
@@ -212,7 +212,7 @@ mkdir -p "$core/$tree/plugins" "$core/$tree/plugins-third-party" "$core/usr/bin"
          "$ai/$tree/lib" "$ai/$tree/plugins" "$OUT" "$WORK"
 
 step "stage"
-install -m 0755 "$BUILD/zm-core" "$BUILD/wl_dump" "$core/$tree/"
+install -m 0755 "$BUILD/zm-core" "$BUILD/wl_dump" "$BUILD/zm-redact" "$core/$tree/"
 # zm-core finds its plugins beside the real file, so a link on PATH works.
 ln -s ../lib/zm-next/zm-core "$core/usr/bin/zm-core"
 # For zm-api up to 3.0.0-alpha.3, which reads this list and not `zm-core --catalog`.
@@ -253,8 +253,8 @@ echo "plugins:$kinds"
 
 # No binary may look for a library in the build machine. ONNX Runtime is found
 # from the plugin's own folder; everything else is the system's.
-strip --strip-unneeded "$core/$tree/zm-core" "$core/$tree/wl_dump"
-patchelf --remove-rpath "$core/$tree/zm-core" "$core/$tree/wl_dump"
+strip --strip-unneeded "$core/$tree/zm-core" "$core/$tree/wl_dump" "$core/$tree/zm-redact"
+patchelf --remove-rpath "$core/$tree/zm-core" "$core/$tree/wl_dump" "$core/$tree/zm-redact"
 for so in "$core/$tree"/plugins/*/*.so "$ai/$tree"/plugins/*/*.so; do
     strip --strip-unneeded "$so"
     patchelf --set-rpath '$ORIGIN:$ORIGIN/../../lib' "$so"
