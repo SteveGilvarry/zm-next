@@ -101,6 +101,19 @@ TEST(GateTunerTest, ScaleStaysInsideItsLimits) {
     EXPECT_DOUBLE_EQ(t.scale(), 0.6);
 }
 
+// The same parked car has other pixels then, and has not moved.
+TEST(GateTunerTest, StartsOverForAPictureOfAnotherSize) {
+    Config c;
+    c.teach = true;
+    Tuner tuner(c);
+    double t = 0;
+    for (; t < 10; t += 1) tuner.probe(t, {{2, 0.9f, 400, 400, 200, 100}});
+    tuner.start_over();
+    const auto r = tuner.probe(t, {{2, 0.9f, 200, 200, 100, 50}});
+    EXPECT_FALSE(r.moved);
+    EXPECT_FALSE(r.scale);
+}
+
 TEST(GateTunerTest, ClockRestartForgetsOldInferences) {
     Tuner t(teaching());
     t.fired(1000, {car(500)});

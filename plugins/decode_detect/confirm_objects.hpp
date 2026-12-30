@@ -31,6 +31,12 @@ public:
 
     bool on() const { return looks_ > 1; }
 
+    // The picture has another size now: nothing is where it was.
+    void start_over() {
+        things_.clear();
+        stood_.clear();
+    }
+
     // One look at time `t` found `boxes`, `kinds[i]` naming boxes[i]. Returns which of
     // them don't count yet. Give it the looks that found nothing too. `pixel`: the size
     // of one pixel of the detector's input, in the units of the boxes. `still[i]`:

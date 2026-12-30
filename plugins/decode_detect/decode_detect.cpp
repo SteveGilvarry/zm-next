@@ -99,8 +99,10 @@ struct Ctx {
     zm::gate::StillObjects still{kStillAfter};   // parked cars and the like
     zm::gate::ConfirmObjects confirm;            // what has been seen too few times to count
     bool lookedOnce = false;
+    int width = 0, height = 0;   // of the picture before; all of the above is in its pixels
     zm::hw::FaultPolicy faults;
     int cfgCells = 0, cfgDownsample = 0, baseCells = 0;
+    bool scaled = false;   // the gate has its min_cells from the tuner
     int maxRegions = 8;          // looks for one frame
     FILE* gateDump = nullptr;   // ZM_GATE_DUMP: per-frame gate histogram and detections, for tuning work
 };
@@ -204,6 +206,7 @@ void applyGateScale(Ctx* c, double scale) {
     zm::hw::MotionParams p;
     p.min_cells = std::max(1, static_cast<int>(std::lround(c->baseCells * scale)));
     c->be->set_motion_params(p);
+    c->scaled = true;
     ZM_LOG_INFO("decode_detect: gate self-tune: min_cells %d (x%.2f)", p.min_cells, scale);
 }
 
@@ -229,6 +232,18 @@ void onFault(Ctx* c, const std::string& why) {
     std::_Exit(70);
 }
 
+// The camera changed the size of its picture, so nothing is where it was.
+void startOver(Ctx* c, int width, int height) {
+    if (c->width) ZM_LOG_INFO("decode_detect: the picture is %dx%d now, it was %dx%d", width, height, c->width, c->height);
+    c->width = width;
+    c->height = height;
+    c->tuner.start_over();
+    c->still.start_over();
+    c->confirm.start_over();
+    c->lookedOnce = false;
+    c->baseCells = 0;
+}
+
 // Called by the internal decoder for each decoded surface — SYNCHRONOUS, same
 // thread as on_frame(), so the GPU surface is valid for the whole detect.
 void detectFrame(Ctx* c, const void* buf, size_t size) {
@@ -252,6 +267,7 @@ void detectFrame(Ctx* c, const void* buf, size_t size) {
     if (zoned) c->zones.resolve(s.width, s.height);
     const double now = static_cast<double>(hdr->pts_usec) / 1e6;
     bool fired = false, probed = false;
+    if (sw != c->width || sh != c->height) startOver(c, sw, sh);
     if (c->roiMotion) {
         if (c->baseCells == 0) {
             const bool movers = c->motion.regions > 0;
@@ -259,6 +275,7 @@ void detectFrame(Ctx* c, const void* buf, size_t size) {
             const int cells = (s.width / ds) * (s.height / ds);
             c->baseCells = c->cfgCells > 0 ? c->cfgCells
                          : movers ? zm::motion::default_mover_cells(cells) : zm::motion::default_gate_cells(cells);
+            if (c->scaled) applyGateScale(c, c->tuner.scale());
         }
         auto regions = be.motion(s);
         if (!c->tuner.accept(!regions.empty())) regions.clear();

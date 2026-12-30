@@ -310,6 +310,17 @@ TEST(ConfirmObjects, WhatWasThereMinutesAgoDoesntCount) {
     EXPECT_EQ(confirm.tentative(5, {person(100)}, {"person"}, kPixel), Marks({true}));   // the clock went back
 }
 
+TEST(ConfirmObjects, StartsOverForAPictureOfAnotherSize) {
+    ConfirmObjects confirm(3);
+    Watch w{confirm};
+    w.look({person(100)});
+    w.look({person(120)});
+    confirm.start_over();
+    EXPECT_FALSE(confirm.wants_another_look());
+    EXPECT_TRUE(confirm.look_again().empty());
+    EXPECT_EQ(w.look({person(140)}), Marks({true}));
+}
+
 // Looks can be seconds apart when the rate is limited that far.
 TEST(ConfirmObjects, WorksWithALookEveryTwentySeconds) {
     ConfirmObjects confirm(2, 20);

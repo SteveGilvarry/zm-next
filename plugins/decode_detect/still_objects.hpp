@@ -29,6 +29,9 @@ public:
     explicit StillObjects(double after_s = 0, double period_s = 0, double gap_s = 0)
         : after_(after_s), sighting_(std::max(1.0, 2.5 * period_s)), gap_(gap_s) {}
 
+    // The picture has another size now: no place is where it was.
+    void start_over() { places_.clear(); }
+
     // One inference at time `t` found `boxes`, `kinds[i]` naming boxes[i].
     // Returns which of them are still.
     std::vector<bool> seen(double t, const std::vector<Box>& boxes, const std::vector<std::string>& kinds) {

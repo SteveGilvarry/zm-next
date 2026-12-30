@@ -103,6 +103,7 @@ struct DecodeDetect : ::testing::Test {
     std::string sock = "/tmp/zm_decode_detect_" + std::to_string(::getpid()) + ".sock";
     std::atomic<int> infers{0};
     std::atomic<int> finds{2};   // the class of what is in every part of the picture: a car
+    std::atomic<int> only_below{100000};   // and in how wide a part at most
     std::unique_ptr<zm::infer::InferServer> srv;
     void* lib = nullptr;
     zm_plugin_t plugin{};
@@ -115,6 +116,7 @@ struct DecodeDetect : ::testing::Test {
             [](const zm::detect::ModelRef&, std::string&) { return true; },
             [this](const zm::detect::ModelRef&, const float*, const zm::detect::Letterbox& lb, float, const std::vector<int>&) {
                 ++infers;
+                if (lb.src_w >= only_below) return std::vector<zm::detect::Box>{};
                 zm::detect::Box b;
                 b.w = static_cast<float>(lb.src_w);
                 b.h = static_cast<float>(lb.src_h);
@@ -285,6 +287,25 @@ TEST_F(DecodeDetect, SomebodyWhoStandsThereFromTheStartCounts) {
     EXPECT_EQ(dets.front()["detections"][0].value("tentative", false), true);
     EXPECT_FALSE(dets.back()["detections"][0].contains("tentative")) << dets.back();
     EXPECT_NEAR(dets.back()["pts_usec"].get<double>() / 1e6, 3.1, 0.2);   // nobody looks any more after that
+}
+
+// The camera comes back with a smaller picture while somebody is unsure. Where they were is
+// outside of it now, and five failures in a row end the worker.
+TEST_F(DecodeDetect, ASmallerPictureStartsOver) {
+    finds = 0;
+    only_below = 300;   // pixels wide: where the block is, but not in all of the picture
+    start({{"hw", "cpu"}, {"infer_endpoint", sock}, {"roi_motion", true}, {"confirm_looks", 3}});
+    metadata(0, 640, 360, 1);
+    uint64_t t = 0;
+    for (const auto& pkt : clip(640, 360, 3, 2, true, 96, 180)) feed(0, pkt, t += 200000);
+    ASSERT_EQ(host.of("detection").size(), 1u) << host.log;
+    EXPECT_GT(host.of("detection")[0]["detections"][0]["bbox"][0], 320);
+    only_below = 1000;
+    for (const auto& pkt : clip(320, 180, 30, 99)) feed(0, pkt, t += 200000);
+    const auto dets = host.of("detection");
+    EXPECT_EQ(host.log.find("rror"), std::string::npos) << host.log;
+    EXPECT_EQ(dets.back()["frame_w"], 320) << host.log;
+    EXPECT_FALSE(dets.back()["detections"][0].contains("tentative")) << dets.back();   // it looked at the new picture for them
 }
 
 TEST_F(DecodeDetect, AutoKeepsTheGpuForALargeStream) {
