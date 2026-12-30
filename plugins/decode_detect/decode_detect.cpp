@@ -21,6 +21,7 @@
 #include "zone_filter.hpp"
 #include "gate_tuner.hpp"
 #include "pace.hpp"
+#include "confirm_objects.hpp"
 #include "still_objects.hpp"
 #include "stream_choice.hpp"
 #include "zm/platform.hpp"
@@ -95,6 +96,8 @@ struct Ctx {
     zm::gate::Tuner tuner;
     zm::gate::Pace pace;   // max_fps
     zm::gate::StillObjects still{kStillAfter};   // parked cars and the like
+    zm::gate::ConfirmObjects confirm;            // what has been seen too few times to count
+    bool lookedOnce = false;
     zm::hw::FaultPolicy faults;
     int cfgCells = 0, cfgDownsample = 0, baseCells = 0;
     bool multiRegion = false;
@@ -133,18 +136,24 @@ std::vector<zm::gate::Box> tunerBoxes(const std::vector<zm::hw::Detection>& dets
 }
 
 // Boxes and regions are in the decoded surface's pixels (`w`x`h`), published as
-// frame_w/frame_h so a consumer can scale them onto another stream.
-void publish(Ctx* c, const zm_frame_hdr_t* hdr, const std::vector<zm::hw::Detection>& dets, int w, int h) {
-    if (dets.empty() || !c->host || !c->host->publish_evt) return;
+// frame_w/frame_h so a consumer can scale them onto another stream. Call it for the
+// looks that found nothing too. `parts`: where it looked; none = everywhere.
+void publish(Ctx* c, const zm_frame_hdr_t* hdr, const std::vector<zm::hw::Detection>& dets, int w, int h,
+             const std::vector<zm::gate::Box>& parts) {
     std::vector<std::string> labels;
     for (const auto& d : dets) labels.push_back(className(c, d.class_id));
-    const auto still = c->still.seen(static_cast<double>(hdr->pts_usec) / 1e6, tunerBoxes(dets), labels);
+    const double now = static_cast<double>(hdr->pts_usec) / 1e6;
+    const auto boxes = tunerBoxes(dets);
+    const auto still = dets.empty() ? std::vector<bool>() : c->still.seen(now, boxes, labels);
+    const auto tentative = c->confirm.tentative(now, boxes, labels, static_cast<float>(std::max(w, h)) / static_cast<float>(c->net), still, parts);
+    if (dets.empty() || !c->host || !c->host->publish_evt) return;
     json arr = json::array();
     for (size_t i = 0; i < dets.size(); ++i) {
         const auto& d = dets[i];
         json o = {{"label", labels[i]}, {"confidence", d.confidence},
                   {"bbox", {d.x, d.y, d.w, d.h}}, {"class_id", d.class_id}};
         if (still[i]) o["still"] = true;
+        if (tentative[i]) o["tentative"] = true;
         if (!c->zones.empty()) o["zones"] = c->zones.names({d.x, d.y, d.w, d.h});
         arr.push_back(std::move(o));
     }
@@ -234,7 +243,8 @@ void detectFrame(Ctx* c, const void* buf, size_t size) {
     if (!held) return;
     const zm::hw::Surface& s = held.get();
     const int sw = s.width, sh = s.height;  // the surface is released before publish
-    std::vector<zm::hw::Detection> dets;
+    std::vector<zm::hw::Detection> dets, more;   // `more`: found while looking again for something
+    std::vector<zm::gate::Box> parts;            // of the picture that were looked at; none = all of it
     c->framesIn++;
     zm_frame_analysed(c->host, c->hostCtx);
     const bool zoned = !c->zones.empty();
@@ -257,32 +267,39 @@ void detectFrame(Ctx* c, const void* buf, size_t size) {
         }
         if (c->motionEvents && !regions.empty()) publishMotion(c, hdr, regions, sw, sh);
         fired = !regions.empty();
-        for (const auto& r : regions) {
-            auto d = zm::hw::detect(be, s, r, c->conf, c->classes);
+        const auto look = [&](int x, int y, int rw, int rh, std::vector<zm::hw::Detection>& into) {
+            const auto d = zm::hw::detect(be, s, {x, y, rw, rh}, c->conf, c->classes);
             c->infers++;
-            dets.insert(dets.end(), d.begin(), d.end());
-        }
-        if (!fired && c->tuner.probe_due(now)) {
-            // The gate is quiet: look at the whole frame for what it may have missed.
-            dets = zm::hw::detect(be, s, {}, c->conf, c->classes);
-            c->infers++;
-            probed = true;
-        }
+            into.insert(into.end(), d.begin(), d.end());
+            parts.push_back({-1, 0, static_cast<float>(x), static_cast<float>(y), static_cast<float>(rw), static_cast<float>(rh)});
+        };
+        for (const auto& r : regions) look(r.x, r.y, r.w, r.h, dets);
+        // The gate doesn't fire for somebody who stands there already.
+        if (!fired && !c->lookedOnce && c->confirm.on()) look(0, 0, 0, 0, more);
+        for (const auto& p : c->confirm.look_again(parts))
+            look(static_cast<int>(p.x), static_cast<int>(p.y), static_cast<int>(p.w), static_cast<int>(p.h), more);
+        probed = parts.empty() && c->tuner.probe_due(now);
+        // The gate is quiet: look at the whole frame for what it may have missed.
+        if (probed) look(0, 0, 0, 0, dets);
+        c->lookedOnce = c->lookedOnce || !parts.empty();
     } else {
         if (c->gateDump) be.motion(s);   // statistics only; every frame is still inferred
         dets = zm::hw::detect(be, s, {}, c->conf, c->classes);
         c->infers++;
     }
     held.release();
-    if ((fired || probed || !c->roiMotion) && c->faults.worked()) publishDegraded(c, false, "detection works again");
+    const bool looked = !parts.empty() || !c->roiMotion;
+    if (looked && c->faults.worked()) publishDegraded(c, false, "detection works again");
     if (c->gateDump) dumpGate(c, hdr, dets);
     if (zoned) {
         // A region or a full frame can hold objects outside the zones.
-        const size_t before = dets.size();
-        dets.erase(std::remove_if(dets.begin(), dets.end(), [c](const zm::hw::Detection& d) {
-                       return !c->zones.counts({d.x, d.y, d.w, d.h});
-                   }), dets.end());
-        c->zoneDets += before - dets.size();
+        for (auto* found : {&dets, &more}) {
+            const size_t before = found->size();
+            found->erase(std::remove_if(found->begin(), found->end(), [c](const zm::hw::Detection& d) {
+                             return !c->zones.counts({d.x, d.y, d.w, d.h});
+                         }), found->end());
+            c->zoneDets += before - found->size();
+        }
     }
     if (fired) {
         if (auto scale = c->tuner.fired(now, tunerBoxes(dets))) applyGateScale(c, *scale);
@@ -291,9 +308,13 @@ void detectFrame(Ctx* c, const void* buf, size_t size) {
         if (r.scale) applyGateScale(c, *r.scale);
         if (!r.moved) dets.clear();   // fixtures only: nothing to report
     }
+    if (!more.empty()) {   // two parts of the picture can hold the same object
+        dets.insert(dets.end(), more.begin(), more.end());
+        dets = zm::detect::merge_overlapping(dets, 0.5f);
+    }
     c->dets += dets.size();
     if (c->framesIn % kStatsEvery == 0) logStats(c, "periodic");
-    publish(c, hdr, dets, sw, sh);
+    if (looked) publish(c, hdr, dets, sw, sh, parts);
 }
 
 void on_decoded(void* vc, const void* buf, size_t size) {
@@ -471,6 +492,7 @@ int start(zm_plugin_t* plugin, zm_host_api_t* host, void* host_ctx, const char* 
         c->motionEvents = j.value("motion_events", false);
         c->pace = zm::gate::Pace(j.value("max_fps", 0.0));
         c->still = zm::gate::StillObjects(j.value("still_after", kStillAfter), c->pace.period());
+        c->confirm = zm::gate::ConfirmObjects(j.value("confirm_looks", 1), c->pace.period());
         if (j.contains("motion") && j["motion"].is_object()) {
             const auto& m = j["motion"];
             mp.downsample      = m.value("downsample", 0);

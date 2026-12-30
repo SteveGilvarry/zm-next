@@ -25,6 +25,7 @@
 
 #include <array>
 #include <memory>
+#include <map>
 #include <string>
 #include <vector>
 #include <cstdint>
@@ -32,6 +33,7 @@
 
 #include "zm_plugin.h"
 #include "../common/ort_path.hpp"  // Ort::Session path type (wchar_t on Windows)
+#include "../decode_detect/confirm_objects.hpp"
 #include "../decode_detect/zone_filter.hpp"
 
 using json = nlohmann::json;
@@ -90,6 +92,8 @@ struct DetectSegCtx {
     std::vector<int> streamFilter;       // empty = all
     std::vector<std::string> classNames; // empty = use COCO-80
     zm::zones::ZoneSet zones;            // as in decode_detect; empty = the whole picture counts
+    int confirmLooks = 1;                // as in decode_detect; 1 = everything counts at once
+    std::map<uint32_t, zm::gate::ConfirmObjects> confirm;   // by stream
 
     bool warnedShape = false;
 };
@@ -139,6 +143,7 @@ static int detect_seg_start(zm_plugin_t* plugin, zm_host_api_t* host, void* host
             ctx->eventType = j.value("event_type", std::string("segmentation"));
             ctx->emitSoftMask = j.value("emit_soft_mask", false);
             ctx->softMaskMaxEdge = j.value("soft_mask_max_edge", 64);
+            ctx->confirmLooks = j.value("confirm_looks", 1);
             if (j.contains("class_filter") && j["class_filter"].is_array())
                 ctx->classFilter = j["class_filter"].get<std::vector<int>>();
             if (j.contains("stream_filter") && j["stream_filter"].is_array())
@@ -346,6 +351,17 @@ static void detect_seg_on_frame(zm_plugin_t* plugin, const void* buf, size_t siz
                        }), objs.end());
         }
 
+        std::vector<zm::gate::Box> places;
+        std::vector<std::string> labels;
+        for (const auto& o : objs) {
+            std::string scratch;
+            labels.push_back(className(ctx, o.class_id, scratch));
+            places.push_back({o.class_id, o.confidence, o.x, o.y, o.w, o.h});
+        }
+        auto& confirm = ctx->confirm.try_emplace(hdr->stream_id, ctx->confirmLooks).first->second;
+        const auto tentative = confirm.tentative(static_cast<double>(hdr->pts_usec) / 1e6, places, labels,
+                                                 static_cast<float>(std::max(w, h)) / static_cast<float>(ctx->net));
+
         if (objs.empty()) {
             forwardFrame(ctx, buf, size);
             return;
@@ -355,19 +371,20 @@ static void detect_seg_on_frame(zm_plugin_t* plugin, const void* buf, size_t siz
         const bool wantPolygon = (ctx->maskFormat != "none") && !wantAlpha;
 
         json objsJson = json::array();
-        for (auto& o : objs) {
+        for (size_t i = 0; i < objs.size(); ++i) {
+            auto& o = objs[i];
             // The soft sigmoid mask feeds either the alpha matte (P4) or the
             // coarse polygon; compute it once if either is wanted.
             std::vector<float> softmask;
             if (wantAlpha || wantPolygon)
                 softmask = zm::seg::build_mask(proto, maskDim, mh, mw, o.coeffs);
 
-            std::string scratch;
             json od;
-            od["label"] = className(ctx, o.class_id, scratch);
+            od["label"] = labels[i];
             od["confidence"] = o.confidence;
             od["bbox"] = {o.x, o.y, o.w, o.h};
             od["class_id"] = o.class_id;
+            if (tentative[i]) od["tentative"] = true;
             if (zoned) od["zones"] = ctx->zones.names({o.x, o.y, o.w, o.h});
             if (wantAlpha) {
                 zm::seg::AlphaMask am =
@@ -392,6 +409,7 @@ static void detect_seg_on_frame(zm_plugin_t* plugin, const void* buf, size_t siz
         // onto another stream.
         evt["frame_w"] = w;
         evt["frame_h"] = h;
+        if (confirm.wants_another_look()) evt["look_again"] = true;   // for motion_gate
         // In "detection" mode emit a tracker-compatible event (type "detection",
         // key "detections") so the tracker attaches track_ids and passes the
         // polygon through to "tracked_detection" (consumed by review_export for

@@ -15,6 +15,11 @@
 
 namespace zm::gate {
 
+// The detector calls one vehicle a car in one frame and a truck in the next.
+inline std::string same_thing(const std::string& kind) {
+    return kind == "truck" || kind == "bus" ? "car" : kind;
+}
+
 class StillObjects {
 public:
     // `after_s`: seconds something must have been seen at rest. 0 marks nothing.
@@ -77,10 +82,6 @@ private:
 
     bool is_still(const Place& p) const { return p.rested >= after_; }
 
-    // The detector calls one vehicle a car in one frame and a truck in the next.
-    static std::string same_thing(const std::string& kind) {
-        return kind == "truck" || kind == "bus" ? "car" : kind;
-    }
     static float share_inside(const Box& a, const Box& b) {
         const float w = std::min(a.x + a.w, b.x + b.w) - std::max(a.x, b.x);
         const float h = std::min(a.y + a.h, b.y + b.h) - std::max(a.y, b.y);

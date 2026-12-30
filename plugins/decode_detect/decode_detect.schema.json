@@ -3,7 +3,7 @@
   "title": "decode_detect",
   "description": "Decodes video on the GPU, or on the CPU for a small stream with zm-infer, applies an optional motion gate and runs object detection in a single stage, publishing detection events.",
   "x-plugin-kind": "decode_detect",
-  "x-plugin-version": "1.1.0",
+  "x-plugin-version": "1.2.0",
   "x-ui": {
     "label": "Object detection",
     "group": "detect",
@@ -92,6 +92,15 @@
       "description": "Something seen in one place for this long, such as a parked car, no longer raises an alarm or starts a recording. 0 never ignores anything.",
       "x-unit": "s",
       "$comment": "Seconds an object, such as a parked car, must be seen in one place before its detections are marked still. A detection event in which everything is still raises no alarm and starts no recording. 0 marks nothing."
+    },
+    "confirm_looks": {
+      "type": "integer",
+      "title": "Pictures before an object counts",
+      "default": 1,
+      "minimum": 1,
+      "maximum": 10,
+      "description": "An object must be found in this many pictures before it raises an alarm or starts a recording. It must also move, unless it is a person who stays for 3 seconds. 1 counts everything at once.",
+      "$comment": "Looks in which an object must have been found, each near where it was in the one before. It must also have moved, both sides of it or its top and bottom. A person also counts without that, once found in half of the looks for 3 seconds; when that happens in one place again and again and nobody was seen to move there, only the first counts. Until then its detections are marked tentative, and raise no alarm and start no recording. The boxes are published at once either way. With roi_motion, the same part of the picture is looked at again when the movement stops before that."
     },
     "motion": {
       "type": "object",
@@ -346,6 +355,7 @@
     "threads",
     "width",
     "frame_w",
-    "frame_h"
+    "frame_h",
+    "tentative"
   ]
 }

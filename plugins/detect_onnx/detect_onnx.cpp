@@ -13,6 +13,7 @@
 #include "../common/thread_priority.hpp"
 #include "../common/ort_path.hpp"  // Ort::Session path type (wchar_t on Windows)
 #include "../decode_detect/pace.hpp"
+#include "../decode_detect/confirm_objects.hpp"
 #include "../decode_detect/still_objects.hpp"
 #include "../decode_detect/zone_filter.hpp"
 
@@ -131,7 +132,8 @@ struct DetectOnnxCtx {
     zm::zones::ZoneSet zones;           // empty = the whole picture counts
     double maxFps = 0;                  // 0 = look at every picture
     double stillAfter = 0;              // 0 = mark nothing
-    struct Stream { zm::gate::Pace pace; zm::gate::StillObjects still; };
+    int confirmLooks = 1;               // 1 = everything counts at once
+    struct Stream { zm::gate::Pace pace; zm::gate::StillObjects still; zm::gate::ConfirmObjects confirm; };
     std::map<uint32_t, Stream> streams;
     bool lowPriority = false;           // let recording go first when the processor is busy
     bool lowered = false;               // the thread that runs on_frame is
@@ -173,7 +175,8 @@ DetectOnnxCtx::Stream& streamOf(DetectOnnxCtx* ctx, uint32_t id) {
     const zm::gate::Pace pace(ctx->maxFps);
     // A motion_gate above passes pictures on in bursts, with one now and then in between.
     constexpr double kGap = 60;
-    return ctx->streams.try_emplace(id, DetectOnnxCtx::Stream{pace, zm::gate::StillObjects(ctx->stillAfter, pace.period(), kGap)})
+    return ctx->streams.try_emplace(id, DetectOnnxCtx::Stream{pace, zm::gate::StillObjects(ctx->stillAfter, pace.period(), kGap),
+                                                                      zm::gate::ConfirmObjects(ctx->confirmLooks, pace.period())})
         .first->second;
 }
 
@@ -233,6 +236,7 @@ static void read_config(DetectOnnxCtx* ctx, const char* json_cfg) {
             if (j.contains("threads")) ctx->openvinoThreads = ctx->threads;
             ctx->maxFps = j.value("max_fps", 0.0);
             ctx->stillAfter = j.value("still_after", 0.0);
+            ctx->confirmLooks = j.value("confirm_looks", 1);
             ctx->lowPriority = j.value("low_priority", false);
             ctx->tiles = std::clamp(j.value("tiles", 1), 1, 4);
             if (j.contains("class_filter") && j["class_filter"].is_array())
@@ -584,10 +588,11 @@ static std::vector<float> appearanceEmbed(const uint8_t* rgb, int fw, int fh,
 // consumer drawing them over another stream (the main stream's recording when
 // detection ran on the sub stream) can scale them. `rgb` (CPU frames) enables ReID.
 // Boxes that don't count in the zones are left out. Call it for the looks that found
-// nothing too, but not for pictures nobody looked at.
+// nothing too, but not for pictures nobody looked at. `parts`: where it looked; none =
+// everywhere.
 static void publishBoxes(DetectOnnxCtx* ctx, const zm_frame_hdr_t* hdr,
                          std::vector<zm::detect::Box> boxes, int fw, int fh,
-                         const uint8_t* rgb = nullptr) {
+                         const uint8_t* rgb = nullptr, const std::vector<zm::gate::Box>& parts = {}) {
     const bool zoned = !ctx->zones.empty();
     if (zoned) {
         ctx->zones.resolve(fw, fh);
@@ -602,7 +607,10 @@ static void publishBoxes(DetectOnnxCtx* ctx, const zm_frame_hdr_t* hdr,
         labels.push_back(className(ctx, b.class_id, scratch));
         places.push_back({b.class_id, b.confidence, b.x, b.y, b.w, b.h});
     }
-    const auto still = streamOf(ctx, hdr->stream_id).still.seen(static_cast<double>(hdr->pts_usec) / 1e6, places, labels);
+    auto& stream = streamOf(ctx, hdr->stream_id);
+    const double now = static_cast<double>(hdr->pts_usec) / 1e6;
+    const auto still = stream.still.seen(now, places, labels);
+    const auto tentative = stream.confirm.tentative(now, places, labels, static_cast<float>(std::max(fw, fh)) / static_cast<float>(ctx->net), still, parts);
     if (boxes.empty()) return;
     const bool doReid = ctx->reid && rgb && fw > 0 && fh > 0;
     json detections = json::array();
@@ -614,6 +622,7 @@ static void publishBoxes(DetectOnnxCtx* ctx, const zm_frame_hdr_t* hdr,
         d["bbox"] = {b.x, b.y, b.w, b.h};
         d["class_id"] = b.class_id;
         if (still[i]) d["still"] = true;
+        if (tentative[i]) d["tentative"] = true;
         if (zoned) d["zones"] = ctx->zones.names({b.x, b.y, b.w, b.h});
         if (doReid) {
             // Learned ReID embedding when a model is loaded, else colour histogram.
@@ -632,6 +641,7 @@ static void publishBoxes(DetectOnnxCtx* ctx, const zm_frame_hdr_t* hdr,
     evt["frame_w"] = fw;
     evt["frame_h"] = fh;
     evt["detections"] = std::move(detections);
+    if (stream.confirm.wants_another_look()) evt["look_again"] = true;   // for motion_gate
     if (ctx->host && ctx->host->publish_evt)
         ctx->host->publish_evt(ctx->hostCtx, evt.dump().c_str());
 }
@@ -677,7 +687,7 @@ static void detect_onnx_on_frame(zm_plugin_t* plugin, const void* buf, size_t si
                     const auto m = zm::detect::cuda_motion_bbox_gpudiff(
                         g->plane_ptr[0], yp, gw, gh, ctx->gpuDiff,
                         ctx->motionDownscale, ctx->motionThreshold, minCells);
-                    const bool sweep = !ctx->sweptOnce ||
+                    const bool sweep = !ctx->sweptOnce || streamOf(ctx, hdr->stream_id).confirm.wants_another_look() ||
                         hdr->pts_usec >= ctx->lastSweepUsec + static_cast<uint64_t>(ctx->fullSweepSec * 1e6);
                     if (sweep) { ctx->lastSweepUsec = hdr->pts_usec; ctx->sweptOnce = true; }
                     run = (m.active && !ctx->zones.filter_motion(std::vector{m}).empty()) || sweep;
@@ -741,7 +751,7 @@ static void detect_onnx_on_frame(zm_plugin_t* plugin, const void* buf, size_t si
                     if (m.active) regions.push_back(m);
                 }
                 regions = ctx->zones.filter_motion(regions);
-                const bool sweep = !ctx->sweptOnce ||
+                const bool sweep = !ctx->sweptOnce || streamOf(ctx, hdr->stream_id).confirm.wants_another_look() ||
                     hdr->pts_usec >= ctx->lastSweepUsec + static_cast<uint64_t>(ctx->fullSweepSec * 1e6);
                 std::vector<zm::detect::Box> boxes;
                 if (!regions.empty()) {  // detect each mover's crop in one batched pass
@@ -759,7 +769,11 @@ static void detect_onnx_on_frame(zm_plugin_t* plugin, const void* buf, size_t si
                     boxes.insert(boxes.end(), fb.begin(), fb.end());
                 }
                 if (!boxes.empty()) boxes = zm::detect::merge_overlapping(boxes, 0.5f);
-                if (sweep || !regions.empty()) publishBoxes(ctx, hdr, boxes, gw, gh);
+                std::vector<zm::gate::Box> parts;
+                if (!sweep)
+                    for (const auto& r : regions)
+                        parts.push_back({-1, 0, static_cast<float>(r.x), static_cast<float>(r.y), static_cast<float>(r.w), static_cast<float>(r.h)});
+                if (sweep || !regions.empty()) publishBoxes(ctx, hdr, boxes, gw, gh, nullptr, parts);
             } else if (ctx->engineReady) {
                 // Shared batched engine: preprocess the surface zero-copy, then
                 // submit the tensor (coalesced with other streams into one Run).

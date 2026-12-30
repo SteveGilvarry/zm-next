@@ -1,0 +1,318 @@
+#include "../confirm_objects.hpp"
+
+#include <gtest/gtest.h>
+
+using zm::gate::Box;
+using zm::gate::ConfirmObjects;
+
+namespace {
+using Marks = std::vector<bool>;
+constexpr float kPixel = 3;   // a 1920 wide picture for a detector that takes 640
+constexpr float kPersonW = 40, kPersonH = 120;
+Box person(float x, float y = 300, float score = 0.6f) { return {0, score, x, y, kPersonW, kPersonH}; }
+Box car(float x, float y = 500) { return {2, 0.6f, x, y, 300, 180}; }
+
+// One look every `step` seconds, each with these people in it.
+struct Watch {
+    ConfirmObjects& confirm;
+    double t = 0, step = 0.2;
+    Marks look(const std::vector<Box>& boxes) {
+        std::vector<std::string> kinds;
+        for (const auto& b : boxes) kinds.push_back(b.class_id == 0 ? "person" : "car");
+        return look(boxes, kinds);
+    }
+    Marks look(const std::vector<Box>& boxes, const std::vector<std::string>& kinds) {
+        t += step;
+        return confirm.tentative(t, boxes, kinds, kPixel);
+    }
+};
+}  // namespace
+
+TEST(ConfirmObjects, OneLookIsEnoughByDefault) {
+    ConfirmObjects confirm;
+    Watch w{confirm};
+    EXPECT_EQ(w.look({person(100)}), Marks({false}));
+    EXPECT_FALSE(confirm.wants_another_look());
+}
+
+TEST(ConfirmObjects, AFlickerOfOnePictureNeverCounts) {
+    ConfirmObjects confirm(3);
+    Watch w{confirm};
+    for (int i = 0; i < 50; ++i) {   // in the same place, but not often enough to be one thing
+        EXPECT_EQ(w.look({person(100)}), Marks({true})) << i;
+        for (int j = 0; j < 20; ++j) w.look({});
+    }
+}
+
+// Not even when there are many of them, all over the picture.
+TEST(ConfirmObjects, FlickersFarApartDontAddUp) {
+    ConfirmObjects confirm(3);
+    Watch w{confirm};
+    for (int i = 0; i < 50; ++i) EXPECT_EQ(w.look({person(static_cast<float>(i % 8) * 240)}), Marks({true})) << i;
+}
+
+TEST(ConfirmObjects, ASlowWalkCountsFromTheThirdLook) {
+    ConfirmObjects confirm(3);
+    Watch w{confirm};
+    EXPECT_EQ(w.look({person(100)}), Marks({true}));
+    EXPECT_EQ(w.look({person(114)}), Marks({true}));
+    for (int i = 2; i < 100; ++i) EXPECT_EQ(w.look({person(100 + 14.0f * i)}), Marks({false})) << i;
+}
+
+// Missing somebody who stands there is worse than an alarm too many. The pre-roll is 5 s,
+// at any rate of looks.
+TEST(ConfirmObjects, SomebodyWhoStandsThereCountsAfterThreeSeconds) {
+    for (const double step : {0.1, 0.2, 0.5, 1.0}) {
+        ConfirmObjects confirm(3);
+        Watch w{confirm, 0, step};
+        for (int i = 0; i < 60; ++i) EXPECT_EQ(w.look({person(100)}), Marks({i * step < 3 - 1e-6})) << step << " " << i;
+    }
+}
+
+// The recording must not end because the detector loses them for a moment.
+TEST(ConfirmObjects, SomebodyWhoStandsThereGoesOnCounting) {
+    ConfirmObjects confirm(3);
+    Watch w{confirm};
+    for (int i = 0; i < 20; ++i) w.look({person(100)});
+    for (int i = 0; i < 40; ++i) w.look({});   // 8 s
+    EXPECT_EQ(w.look({person(100)}), Marks({false}));
+}
+
+// Half hidden, so the detector finds them in every other look.
+TEST(ConfirmObjects, SomebodyFoundInHalfTheLooksCounts) {
+    ConfirmObjects confirm(3);
+    Watch w{confirm};
+    int first = -1;
+    for (int i = 0; i < 25 && first < 0; ++i) {
+        if (i % 2) w.look({});
+        else if (!w.look({person(100)})[0]) first = i;
+    }
+    EXPECT_GE(first, 15);
+    EXPECT_LE(first, 17);
+}
+
+TEST(ConfirmObjects, APersonFoundNowAndThenInOnePlaceDoesNot) {
+    ConfirmObjects confirm(3);
+    Watch w{confirm};
+    for (int i = 0; i < 300; ++i) {
+        if (i % 3) w.look({});
+        else EXPECT_EQ(w.look({person(100)}), Marks({true})) << i;
+    }
+}
+
+// Taken for a person as often as not. D-FINE S gave these boxes. It counts once, as nobody
+// can tell it from somebody who stands there, and then that place has had its alarm.
+TEST(ConfirmObjects, ALitWindowThatComesAndGoesCountsOnce) {
+    ConfirmObjects confirm(3);
+    Watch w{confirm};
+    const std::vector<Box> window = {{0, 0.61f, 1095, 231, 24, 54}, {0, 0.61f, 1093, 231, 29, 56}, {0, 0.51f, 1090, 228, 26, 55},
+                                     {0, 0.51f, 1092, 229, 27, 59}, {0, 0.51f, 1094, 229, 27, 54}};
+    int times = 0;
+    for (int round = 0; round < 20; ++round) {
+        bool counted = false;
+        for (size_t i = 0; i < 50; ++i) counted |= !w.look({window[i % 5]})[0];
+        times += counted;
+        for (int i = 0; i < 100; ++i) w.look({});
+    }
+    EXPECT_EQ(times, 1);
+    // Somebody who walks past it still counts.
+    w.look({{0, 0.6f, 1060, 230, 26, 55}});
+    w.look({{0, 0.6f, 1078, 230, 26, 55}});
+    EXPECT_EQ(w.look({{0, 0.6f, 1094, 230, 26, 55}}), Marks({false}));
+}
+
+// Somebody who left on their own feet doesn't use the place up for the next one.
+TEST(ConfirmObjects, TheNextOneToStandThereCountsToo) {
+    ConfirmObjects confirm(3);
+    Watch w{confirm};
+    for (int round = 0; round < 3; ++round) {
+        bool counted = false;
+        for (int i = 0; i < 25; ++i) counted |= !w.look({person(100)})[0];
+        EXPECT_TRUE(counted) << round;
+        for (int i = 0; i < 5; ++i) w.look({person(110 + 15.0f * i)});
+        for (int i = 0; i < 50; ++i) w.look({});
+    }
+}
+
+// The same detector on a parked car 14 by 8 of its own pixels large.
+TEST(ConfirmObjects, ASmallParkedCarNeverCounts) {
+    ConfirmObjects confirm(3);
+    Watch w{confirm};
+    const std::vector<std::vector<float>> boxes = {
+        {1554, 237, 41, 20}, {1554, 237, 42, 19}, {1555, 229, 40, 24}, {1554, 228, 41, 25}, {1552, 236, 43, 21}, {1555, 228, 41, 25},
+        {1556, 225, 38, 29}, {1553, 236, 41, 19}, {1554, 227, 40, 26}, {1554, 235, 38, 19}, {1554, 223, 41, 30}, {1555, 226, 40, 28},
+        {1555, 229, 41, 27}, {1556, 226, 38, 30}, {1555, 226, 38, 28}, {1553, 229, 42, 24}, {1555, 224, 39, 32}, {1554, 234, 39, 22}};
+    for (size_t i = 0; i < 500; ++i) {
+        const auto& b = boxes[i % boxes.size()];
+        EXPECT_EQ(w.look({{2, 0.6f, b[0], b[1], b[2], b[3]}}, {"car"}), Marks({true})) << i;
+    }
+}
+
+// The gate cuts out the part of the picture that changed, and that can end in the
+// middle of a parked car. Real boxes too.
+TEST(ConfirmObjects, AParkedCarThatIsCutOffHasNotMoved) {
+    ConfirmObjects confirm(3);
+    Watch w{confirm};
+    const std::vector<std::vector<float>> boxes = {
+        {1828.0f, 462.4f, 91.8f, 111.7f}, {1828.2f, 466.5f, 83.6f, 107.0f}, {1826.6f, 466.2f, 69.2f, 107.7f},
+        {1828.0f, 473.1f, 51.9f, 100.9f}, {1828.4f, 472.2f, 51.5f, 101.3f}, {1827.3f, 464.3f, 84.4f, 109.6f},
+        {1829.3f, 473.7f, 50.5f, 98.4f}, {1825.2f, 470.1f, 70.7f, 104.8f}, {1826.1f, 461.1f, 93.6f, 112.2f}};
+    for (size_t i = 0; i < 500; ++i) {
+        const auto& b = boxes[i % boxes.size()];
+        EXPECT_EQ(w.look({{2, 0.8f, b[0], b[1], b[2], b[3]}}, {"car"}), Marks({true})) << i;
+    }
+}
+
+TEST(ConfirmObjects, AParkedCarCountsOnceItMoves) {
+    ConfirmObjects confirm(3);
+    Watch w{confirm};
+    for (int i = 0; i < 100; ++i) EXPECT_EQ(w.look({car(100)}), Marks({true}));
+    EXPECT_EQ(w.look({car(120)}), Marks({false}));
+    for (int i = 0; i < 30; ++i) EXPECT_EQ(w.look({car(100)}), Marks({false}));   // and back again it still does
+}
+
+// 20 m away and coming at 1.4 m/s: the box only grows.
+TEST(ConfirmObjects, SomeoneComingStraightAtTheCameraCounts) {
+    ConfirmObjects confirm(3);
+    Watch w{confirm};
+    double after = -1;
+    for (int i = 0; i < 50 && after < 0; ++i) {
+        const float h = static_cast<float>(4000 / (20 - 1.4 * i * w.step));
+        if (!w.look({{0, 0.6f, 600 - h / 6, 300 - h / 2, h / 3, h}}, {"person"})[0]) after = i * w.step;
+    }
+    EXPECT_GT(after, 0);
+    EXPECT_LT(after, 4);   // the pre-roll is 5 s
+}
+
+// Two wrong finds beside each other, of very different sizes.
+TEST(ConfirmObjects, ABoxThreeTimesTheSizeIsSomethingElse) {
+    ConfirmObjects confirm(2);
+    Watch w{confirm};
+    for (int i = 0; i < 20; ++i) {
+        EXPECT_EQ(w.look({{2, 0.5f, 1190, 188, 39, 28}}, {"car"}), Marks({true}));
+        EXPECT_EQ(w.look({{2, 0.5f, 1188, 175, 102, 41}}, {"car"}), Marks({true}));
+    }
+}
+
+// Two looks a second at someone running past: the boxes don't touch.
+TEST(ConfirmObjects, AFastCrossingCounts) {
+    ConfirmObjects confirm(3);
+    Watch w{confirm, 0, 0.5};
+    EXPECT_EQ(w.look({person(0)}), Marks({true}));
+    EXPECT_EQ(w.look({person(170)}), Marks({true}));
+    EXPECT_EQ(w.look({person(340)}), Marks({false}));
+}
+
+TEST(ConfirmObjects, ACarThatComesIntoThePictureCounts) {
+    ConfirmObjects confirm(3);
+    Watch w{confirm};
+    w.look({{2, 0.6f, 0, 500, 60, 180}});   // the front of it
+    w.look({{2, 0.6f, 0, 500, 240, 180}});
+    EXPECT_EQ(w.look({car(150)}), Marks({false}));
+}
+
+TEST(ConfirmObjects, ALookThatMissesItDoesntStartOver) {
+    ConfirmObjects confirm(3);
+    Watch w{confirm};
+    w.look({person(100)});
+    w.look({});
+    w.look({person(120)});
+    w.look({});
+    w.look({});
+    EXPECT_EQ(w.look({person(150)}), Marks({false}));
+}
+
+TEST(ConfirmObjects, TwoObjectsEachCountForThemselves) {
+    ConfirmObjects confirm(3);
+    Watch w{confirm};
+    w.look({person(100)});
+    w.look({person(115)});
+    EXPECT_EQ(w.look({person(130), person(900)}), Marks({false, true}));
+    EXPECT_EQ(w.look({person(885), person(145)}), Marks({true, false}));   // in another order
+    EXPECT_EQ(w.look({person(160), person(870)}), Marks({false, false}));
+}
+
+// Two people beside each other are two in each look, not one seen twice.
+TEST(ConfirmObjects, BoxesOfOneLookDontVouchForEachOther) {
+    ConfirmObjects confirm(2);
+    Watch w{confirm};
+    EXPECT_EQ(w.look({person(100), person(130)}), Marks({true, true}));
+    EXPECT_EQ(w.look({person(114), person(144), person(172)}), Marks({false, false, true}));
+}
+
+TEST(ConfirmObjects, ACarThatIsATruckInTheNextPictureIsOneThing) {
+    ConfirmObjects confirm(2);
+    Watch w{confirm};
+    w.look({car(100)}, {"car"});
+    EXPECT_EQ(w.look({person(200, 500)}, {"person"}), Marks({true}));
+    EXPECT_EQ(w.look({car(200)}, {"truck"}), Marks({false}));
+}
+
+// The first look may have been the last before the gate shut.
+TEST(ConfirmObjects, AsksForAnotherLookAtWhatItHasSeenOnce) {
+    ConfirmObjects confirm(3);
+    Watch w{confirm};
+    EXPECT_FALSE(confirm.wants_another_look());
+    for (int i = 0; i < 2; ++i) {
+        w.look({car(100)});
+        EXPECT_TRUE(confirm.wants_another_look());
+    }
+    w.look({car(100)});
+    EXPECT_FALSE(confirm.wants_another_look());   // if it moves, the gate opens for it
+}
+
+// The gate doesn't open for somebody who stands still.
+TEST(ConfirmObjects, AsksForAPersonUntilTheyCount) {
+    ConfirmObjects confirm(3);
+    Watch w{confirm};
+    for (int i = 0; i < 15; ++i) {
+        w.look({person(100)});
+        EXPECT_TRUE(confirm.wants_another_look()) << i;
+    }
+    EXPECT_EQ(w.look({person(100)}), Marks({false}));
+    EXPECT_FALSE(confirm.wants_another_look());
+}
+
+TEST(ConfirmObjects, StopsAskingWhenItIsGone) {
+    ConfirmObjects confirm(3);
+    Watch w{confirm};
+    w.look({person(100)});
+    int more = 0;
+    while (confirm.wants_another_look() && more < 100) { w.look({}); ++more; }
+    EXPECT_EQ(more, 6);
+}
+
+// Something else moves at the other end of the picture, and the detector only looks there.
+TEST(ConfirmObjects, ALookElsewhereDoesntCountAgainstIt) {
+    ConfirmObjects confirm(3);
+    const Box here{-1, 0, 0, 200, 640, 640}, there{-1, 0, 1200, 200, 640, 640};
+    confirm.tentative(0, {person(100)}, {"person"}, kPixel, {}, {here});
+    for (int i = 1; i < 20; ++i) confirm.tentative(i * 0.1, {}, {}, kPixel, {}, {there});
+    const auto again = confirm.look_again({there});
+    ASSERT_EQ(again.size(), 1u);
+    EXPECT_EQ(again[0].x, here.x);
+    EXPECT_TRUE(confirm.look_again({there, here}).empty());
+    EXPECT_EQ(confirm.tentative(2.5, {person(100)}, {"person"}, kPixel, {}, {there, here}), Marks({true}));
+    EXPECT_EQ(confirm.tentative(3, {person(100)}, {"person"}, kPixel, {}, {there, here}), Marks({false}));
+}
+
+// A parked car that something woke the detector for.
+TEST(ConfirmObjects, DoesntAskForWhatIsStill) {
+    ConfirmObjects confirm(3);
+    confirm.tentative(1, {car(100)}, {"car"}, kPixel, {true});
+    EXPECT_FALSE(confirm.wants_another_look());
+}
+
+TEST(ConfirmObjects, WhatWasThereMinutesAgoDoesntCount) {
+    ConfirmObjects confirm(2);
+    EXPECT_EQ(confirm.tentative(0, {person(100)}, {"person"}, kPixel), Marks({true}));
+    EXPECT_EQ(confirm.tentative(60, {person(130)}, {"person"}, kPixel), Marks({true}));
+    EXPECT_EQ(confirm.tentative(5, {person(100)}, {"person"}, kPixel), Marks({true}));   // the clock went back
+}
+
+// Looks can be seconds apart when the rate is limited that far.
+TEST(ConfirmObjects, WorksWithALookEveryTwentySeconds) {
+    ConfirmObjects confirm(2, 20);
+    EXPECT_EQ(confirm.tentative(0, {person(100)}, {"person"}, kPixel), Marks({true}));
+    EXPECT_EQ(confirm.tentative(20, {person(120)}, {"person"}, kPixel), Marks({false}));
+}

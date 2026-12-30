@@ -96,6 +96,13 @@ target_link_libraries(test_still_objects PRIVATE GTest::gtest_main)
 set_target_properties(test_still_objects PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 add_test(NAME DecodeDetectStillObjectsTest COMMAND $<TARGET_FILE:test_still_objects>)
 
+# Which detections have been seen often enough to count (header-only as well).
+add_executable(test_confirm_objects tests/test_confirm_objects.cpp)
+target_include_directories(test_confirm_objects PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(test_confirm_objects PRIVATE GTest::gtest_main)
+set_target_properties(test_confirm_objects PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+add_test(NAME DecodeDetectConfirmObjectsTest COMMAND $<TARGET_FILE:test_confirm_objects>)
+
 # Which pictures to look at (header-only as well).
 add_executable(test_pace tests/test_pace.cpp)
 target_include_directories(test_pace PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})

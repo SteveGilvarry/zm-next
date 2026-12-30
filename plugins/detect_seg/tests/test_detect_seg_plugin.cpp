@@ -12,8 +12,8 @@ namespace {
 
 constexpr int kSide = 64;
 
-// The objects in the one event for one picture; null when there is none.
-json objects(json cfg) {
+// The one event for one picture; null when there is none.
+json event(json cfg) {
     LoadedPlugin p;
     cfg["model_path"] = std::string(TEST_DATA_DIR) + "/toy_seg.onnx";
     cfg["input_size"] = kSide;
@@ -29,7 +29,12 @@ json objects(json cfg) {
     p.plugin.on_frame(&p.plugin, buf.data(), buf.size());
     EXPECT_EQ(p.forwarded, 1u);
     EXPECT_LE(p.published.size(), 1u);
-    return p.published.empty() ? json() : p.published[0]["detections"];
+    return p.published.empty() ? json() : p.published[0];
+}
+
+json objects(const json& cfg) {
+    const json e = event(cfg);
+    return e.is_null() ? e : e["detections"];
 }
 
 json zones(const char* name, const char* units, const json& points) {
@@ -57,4 +62,13 @@ TEST(DetectSegPlugin, OnlyWhatOverlapsAZoneCounts) {
 
 TEST(DetectSegPlugin, NothingInAZoneIsNoEvent) {
     EXPECT_TRUE(objects(zones("sky", "pixels", {{0, 0}, {64, 0}, {64, 4}, {0, 4}})).is_null());
+}
+
+TEST(DetectSegPlugin, WhatIsSeenOnceIsTentative) {
+    const auto one = event({{"confirm_looks", 2}});
+    EXPECT_EQ(one["look_again"], true) << one;
+    for (const auto& o : one["detections"]) EXPECT_EQ(o["tentative"], true) << o;
+    const auto today = event(json::object());
+    EXPECT_FALSE(today.contains("look_again")) << today;
+    for (const auto& o : today["detections"]) EXPECT_FALSE(o.contains("tentative")) << o;
 }
