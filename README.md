@@ -154,7 +154,7 @@ and finishes with a smoke test that loads every plugin. `-ServiceAccount` grants
 access to the socket folder; `-Model` copies an ONNX model in and checks DirectML runs it. Run
 `Get-Help .\packaging\windows\install-zmnext.ps1 -Full` for the rest.
 
-**Linux packages** (CPU only for now) are built by `packaging/linux/build-packages.sh`, run in a
+**Linux packages** are built by `packaging/linux/build-packages.sh`, run in a
 clean container of the system they are for. It builds against that system's own FFmpeg and writes
 `.deb`, `.rpm` or Arch packages to `dist/<system>`:
 
@@ -173,6 +173,20 @@ FFmpeg is not in the packages. They use the one ZoneMinder uses on that system, 
 distribution's on Debian, Ubuntu and Arch, RPM Fusion's on Rocky and Fedora (with EPEL and CRB on
 Rocky), Packman's on openSUSE. The last three matter because those distributions' own FFmpeg
 cannot decode H.264 or H.265 in software. Ubuntu 22.04 has FFmpeg 4.4 and gets no packages.
+
+For an NVIDIA GPU there is a second build, for Ubuntu 24.04 so far. `CUDA=1` makes it:
+
+```bash
+docker run --rm -e CUDA=1 -v "$PWD":/src:ro -v "$PWD/dist":/out ubuntu:24.04 /src/packaging/linux/build-packages.sh
+sudo apt install ./dist/ubuntu-24.04-cuda/zm-next-cuda_*.deb ./dist/ubuntu-24.04-cuda/zm-next-plugins-ai-cuda_*.deb
+```
+
+`zm-next-cuda` and `zm-next-plugins-ai-cuda` take the place of `zm-next` and `zm-next-plugins-ai`:
+installing them removes those. They add decode on NVDEC and detection on the GPU in
+`decode_detect`, `zm-infer`, and ONNX Runtime's GPU release. The CUDA 12 and cuDNN 9 libraries are
+dependencies, so [NVIDIA's apt repository](https://developer.nvidia.com/cuda-downloads) has to be
+set up first; apt says which library it cannot find when it is not. The NVIDIA driver is not a
+dependency. The same `zm-next-dev` serves both builds.
 
 Everything lives under `/usr/lib/zm-next`; a plugin from another author installs its folder into
 `/usr/lib/zm-next/plugins-third-party`. `zm-next` provides `zm-next-plugin-abi-1`, which every

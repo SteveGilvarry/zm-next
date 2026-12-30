@@ -202,7 +202,9 @@ jobs:
     # the dev kit, packaged, installed and removed, and the package manager
     # refuses a plugin for another plugin ABI. The systems are those zm-api's
     # packages are tested on (its packaging/e2e/distros.sh), less Ubuntu 22.04,
-    # whose FFmpeg is 4.4.
+    # whose FFmpeg is 4.4. ubuntu-24.04-cuda is the NVIDIA build. A runner has
+    # no GPU, so there the packages are built, installed and checked, and the
+    # GPU paths themselves are not run.
     name: Packages (${{ matrix.system }})
     runs-on: ubuntu-24.04
     strategy:
@@ -211,6 +213,7 @@ jobs:
         include:
           - { system: debian-13, image: "debian:13" }
           - { system: ubuntu-24.04, image: "ubuntu:24.04" }
+          - { system: ubuntu-24.04-cuda, image: "ubuntu:24.04", cuda: 1 }
           - { system: ubuntu-26.04, image: "ubuntu:26.04" }
           - { system: rocky-9, image: "rockylinux/rockylinux:9" }
           - { system: rocky-10, image: "rockylinux/rockylinux:10" }
@@ -222,7 +225,7 @@ jobs:
       - name: Build packages
         run: |
           mkdir dist
-          docker run --rm -v "$PWD":/src:ro -v "$PWD/dist":/out "${{ matrix.image }}" /src/packaging/linux/build-packages.sh
+          docker run --rm -e CUDA=${{ matrix.cuda || 0 }} -v "$PWD":/src:ro -v "$PWD/dist":/out "${{ matrix.image }}" /src/packaging/linux/build-packages.sh
       - name: Install and use them
         run: |
           docker run --rm -v "$PWD":/src:ro -v "$PWD/dist/${{ matrix.system }}":/pkgs:ro "${{ matrix.image }}" /src/packaging/linux/test-packages.sh

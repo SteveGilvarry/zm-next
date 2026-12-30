@@ -124,8 +124,12 @@ Plugin logging/event helpers (`zm_plugin_log_info`, `ZM_LOG_*` C++ macros, `zm_p
   `zm-next-dev` (`zm-next-devel` as an rpm) to `/out/<system>`, as `.deb`, `.rpm` or Arch packages.
   One tree under `/usr/lib/zm-next`; FFmpeg is never bundled. `test-packages.sh` installs them in
   a clean container and uses them. CI job "Packages" does both for eight systems. A new plugin
-  that links ONNX Runtime goes in `AI_KINDS` (the build stops and says so). CPU only; the CUDA
-  build is not packaged.
+  that links ONNX Runtime goes in `AI_KINDS` (the build stops and says so). `CUDA=1` makes the
+  NVIDIA build (Ubuntu 24.04 only): `zm-next-cuda` and `zm-next-plugins-ai-cuda`, which provide and
+  conflict with the CPU pair, hold `zm-infer` and ONNX Runtime's GPU release, and depend on
+  NVIDIA's own CUDA 12 and cuDNN 9 packages (`nvidia_owner` in the script maps library to
+  package). The install test runs the GPU paths when the container has a GPU
+  (`--device nvidia.com/gpu=all`); CI has none and skips them.
 
 ### Plugins (`plugins/`, each builds a `SHARED`/`MODULE` lib with `PREFIX ""`)
 

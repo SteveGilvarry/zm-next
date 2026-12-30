@@ -208,8 +208,19 @@ a sink would be safer.
   `cpack -G RPM`; on Arch, from a PKGBUILD of their own. A plugin that links FFmpeg gets its
   FFmpeg dependency the same way zm-next does.
 
-Not done: the CUDA build (`decode_detect` on NVDEC, `zm-infer`), models, signed packages and a
-package repository to install from.
+- The NVIDIA build is a second pair of packages, `zm-next-cuda` and `zm-next-plugins-ai-cuda`,
+  for Ubuntu 24.04. Each provides and conflicts with the CPU package it replaces, so a
+  third-party plugin package installs against either. It is a whole second build and not an
+  add-on, because `ZM_WITH_CUDA` also changes zm-core (the backend list in the hello) and
+  `decode_ffmpeg` (the wait for an NVDEC surface). Making it an add-on means zm-core working out
+  its backends from the plugins installed, and `decode_ffmpeg` building its CUDA path without the
+  CUDA toolkit. Neither is done.
+- The CUDA and cuDNN libraries stay NVIDIA's packages, as dependencies. They are over 2 GB
+  installed and NVIDIA updates them. The driver is not a dependency: a container gets it from
+  its host, and a host may have it from NVIDIA's installer, which no package manager knows about.
+
+Not done: NVIDIA packages for the other systems, models, signed packages and a package repository
+to install from.
 
 ## Order of work
 
