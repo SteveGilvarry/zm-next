@@ -252,7 +252,8 @@ optional with the defaults shown. Common keys:
 ## Detect / recognize
 - **detect_onnx** — `model_path`, `input_size` (640), `conf_threshold` (0.25),
   `class_filter`, `class_names` (COCO-80), `frame_width`/`frame_height`, `ep`,
-  `stream_filter`. ReID (appearance embedding for the tracker): `reid` (false);
+  `stream_filter`. `tiles` (1): 2 also looks at four overlapping parts of the picture, which finds
+  smaller objects and takes five times as long (host memory frames only). `threads` (1) per look. ReID (appearance embedding for the tracker): `reid` (false);
   `reid_model_path` (optional OSNet-style ONNX — when set, emits a learned
   embedding per box, else falls back to an HSV colour histogram),
   `reid_input_w` (128) / `reid_input_h` (256).

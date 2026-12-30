@@ -27,6 +27,7 @@
 
 #include <array>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -109,6 +110,9 @@ struct DetectOnnxCtx {
     std::unique_ptr<Ort::Session> reidSession;
     std::string reidInputName, reidOutputName;
     bool reidReady = false;
+    int threads = 1;                    // processor threads for one look
+    int tiles = 1;                      // CPU path: also look at tiles x tiles parts
+    std::vector<uint8_t> tileRgb;       // one part's pixels
     std::vector<int> classFilter;       // empty = all
     std::vector<int> streamFilter;      // empty = all
     std::vector<std::string> classNames; // empty = use COCO-80
@@ -191,6 +195,8 @@ static int detect_onnx_start(zm_plugin_t* plugin, zm_host_api_t* host, void* hos
             ctx->reidH = j.value("reid_input_h", 256);
             ctx->ep = j.value("ep", std::string("cpu"));
             ctx->openvinoDevice = j.value("openvino_device", std::string("GPU"));
+            ctx->threads = std::max(0, j.value("threads", 1));
+            ctx->tiles = std::clamp(j.value("tiles", 1), 1, 4);
             if (j.contains("class_filter") && j["class_filter"].is_array())
                 ctx->classFilter = j["class_filter"].get<std::vector<int>>();
             if (j.contains("stream_filter") && j["stream_filter"].is_array())
@@ -216,7 +222,7 @@ static int detect_onnx_start(zm_plugin_t* plugin, zm_host_api_t* host, void* hos
     // Create the ONNX Runtime environment and session options.
     try {
         ctx->env = std::make_unique<Ort::Env>(ORT_LOGGING_LEVEL_WARNING, "detect_onnx");
-        ctx->sessionOptions.SetIntraOpNumThreads(1);
+        ctx->sessionOptions.SetIntraOpNumThreads(ctx->threads);
         ctx->sessionOptions.SetGraphOptimizationLevel(ORT_ENABLE_ALL);
     } catch (const std::exception& e) {
         ZM_LOG_ERROR("detect_onnx: failed to init ORT env: %s", e.what());
@@ -549,6 +555,75 @@ static void publishBoxes(DetectOnnxCtx* ctx, const zm_frame_hdr_t* hdr,
         ctx->host->publish_evt(ctx->hostCtx, evt.dump().c_str());
 }
 
+// What the model finds in one part of a w x h RGB24 picture, in the picture's
+// pixels. Nothing when it could not look: zm-infer is down or late, or inference failed.
+static std::optional<std::vector<zm::detect::Box>> lookAt(DetectOnnxCtx* ctx, const uint8_t* rgb, int w, int h,
+                                                          const zm::detect::Tile& tile) {
+    const bool whole = tile.w == w && tile.h == h;
+    if (!whole) {
+        const size_t row = static_cast<size_t>(tile.w) * 3;
+        ctx->tileRgb.resize(row * tile.h);
+        for (int y = 0; y < tile.h; ++y)
+            std::memcpy(ctx->tileRgb.data() + row * y,
+                        rgb + (static_cast<size_t>(tile.y + y) * w + tile.x) * 3, row);
+    }
+    const uint8_t* px = whole ? rgb : ctx->tileRgb.data();
+    std::vector<zm::detect::Box> boxes;
+    try {
+        const int net = ctx->net;
+        const zm::detect::Letterbox lb = zm::detect::compute_letterbox(tile.w, tile.h, net);
+        if (ctx->remote) {
+            ctx->remoteInput.resize(static_cast<size_t>(3) * net * net);
+            zm::detect::letterbox_rgb_to_chw(px, lb, ctx->remoteInput.data());
+            auto r = ctx->remote->infer(ctx->remoteInput.data(), lb, ctx->confThreshold, ctx->classFilter);
+            if (!r) return std::nullopt;
+            boxes = std::move(*r);
+        } else {
+            std::vector<float> input(static_cast<size_t>(3) * net * net);
+            zm::detect::letterbox_rgb_to_chw(px, lb, input.data());
+
+            Ort::MemoryInfo memInfo =
+                Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
+            std::array<int64_t, 4> inputShape{1, 3, net, net};
+            Ort::Value inputTensor = Ort::Value::CreateTensor<float>(
+                memInfo, input.data(), input.size(), inputShape.data(), inputShape.size());
+
+            const char* inputNames[] = {ctx->inputName.c_str()};
+            const char* outputNames[] = {ctx->outputName.c_str()};
+
+            auto outputs = ctx->session->Run(Ort::RunOptions{nullptr}, inputNames,
+                                             &inputTensor, 1, outputNames, 1);
+
+            const float* out = outputs[0].GetTensorData<float>();
+            auto shape = outputs[0].GetTensorTypeAndShapeInfo().GetShape();
+
+            // Only the YOLO26 NMS-free output [1, N, 6] is supported.
+            const int64_t lastDim = shape.empty() ? 0 : shape.back();
+            if (lastDim != 6) {
+                if (!ctx->warnedUnsupportedShape) {
+                    ZM_LOG_WARN("detect_onnx: unsupported output shape; only NMS-free [1,N,6] supported");
+                    ctx->warnedUnsupportedShape = true;
+                }
+                return std::nullopt;
+            }
+
+            int num = 0;
+            if (shape.size() == 3)      num = static_cast<int>(shape[1]);
+            else if (shape.size() == 2) num = static_cast<int>(shape[0]);
+
+            boxes = zm::detect::decode_nms_free(out, num, lb, ctx->confThreshold, ctx->classFilter);
+        }
+    } catch (const std::exception& e) {
+        ZM_LOG_ERROR("detect_onnx: inference error: %s", e.what());
+        return std::nullopt;
+    }
+    for (auto& b : boxes) {
+        b.x += static_cast<float>(tile.x);
+        b.y += static_cast<float>(tile.y);
+    }
+    return boxes;
+}
+
 static void detect_onnx_on_frame(zm_plugin_t* plugin, const void* buf, size_t size) {
     auto* ctx = static_cast<DetectOnnxCtx*>(plugin->instance);
     if (!ctx || !buf || size < sizeof(zm_frame_hdr_t)) {
@@ -714,63 +789,20 @@ static void detect_onnx_on_frame(zm_plugin_t* plugin, const void* buf, size_t si
         return;
     }
 
-    zm_frame_analysed(ctx->host, ctx->hostCtx);
+    // Count the frame only once the model has seen all of it: whoever asks which
+    // frames were checked must not be told of one that failed.
+    std::vector<zm::detect::TileBoxes> looks;
+    bool seen = true;
+    for (const auto& tile : zm::detect::tiles_of(w, h, ctx->tiles)) {
+        auto found = lookAt(ctx, payload, w, h, tile);
+        if (found) looks.push_back({tile, std::move(*found)});
+        else seen = false;
+    }
+    if (seen) zm_frame_analysed(ctx->host, ctx->hostCtx);
     try {
-        const int net = ctx->net;
-        zm::detect::Letterbox lb = zm::detect::compute_letterbox(w, h, net);
-
-        if (ctx->remote) {
-            // zm-infer returns decoded boxes in source pixels; a down or late
-            // daemon gives none for this frame.
-            ctx->remoteInput.resize(static_cast<size_t>(3) * net * net);
-            zm::detect::letterbox_rgb_to_chw(payload, lb, ctx->remoteInput.data());
-            std::vector<zm::detect::Box> boxes;
-            if (auto r = ctx->remote->infer(ctx->remoteInput.data(), lb, ctx->confThreshold, ctx->classFilter))
-                boxes = std::move(*r);
-            publishBoxes(ctx, hdr, boxes, w, h, payload);
-            forwardFrame(ctx, buf, size);
-            return;
-        }
-
-        std::vector<float> input(static_cast<size_t>(3) * net * net);
-        zm::detect::letterbox_rgb_to_chw(payload, lb, input.data());
-
-        Ort::MemoryInfo memInfo =
-            Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
-        std::array<int64_t, 4> inputShape{1, 3, net, net};
-        Ort::Value inputTensor = Ort::Value::CreateTensor<float>(
-            memInfo, input.data(), input.size(), inputShape.data(), inputShape.size());
-
-        const char* inputNames[] = {ctx->inputName.c_str()};
-        const char* outputNames[] = {ctx->outputName.c_str()};
-
-        auto outputs = ctx->session->Run(Ort::RunOptions{nullptr}, inputNames,
-                                         &inputTensor, 1, outputNames, 1);
-
-        const float* out = outputs[0].GetTensorData<float>();
-        auto shape = outputs[0].GetTensorTypeAndShapeInfo().GetShape();
-
-        // Only the YOLO26 NMS-free output [1, N, 6] is supported.
-        const int64_t lastDim = shape.empty() ? 0 : shape.back();
-        if (lastDim != 6) {
-            if (!ctx->warnedUnsupportedShape) {
-                ZM_LOG_WARN("detect_onnx: unsupported output shape; only NMS-free [1,N,6] supported");
-                ctx->warnedUnsupportedShape = true;
-            }
-            forwardFrame(ctx, buf, size);
-            return;
-        }
-
-        int num = 0;
-        if (shape.size() == 3)      num = static_cast<int>(shape[1]);
-        else if (shape.size() == 2) num = static_cast<int>(shape[0]);
-
-        std::vector<zm::detect::Box> boxes =
-            zm::detect::decode_nms_free(out, num, lb, ctx->confThreshold, ctx->classFilter);
-
-        publishBoxes(ctx, hdr, boxes, w, h, payload);
+        publishBoxes(ctx, hdr, zm::detect::join_tiles(looks, w, h), w, h, payload);
     } catch (const std::exception& e) {
-        ZM_LOG_ERROR("detect_onnx: inference error: %s", e.what());
+        ZM_LOG_ERROR("detect_onnx: %s", e.what());
     }
 
     forwardFrame(ctx, buf, size);
