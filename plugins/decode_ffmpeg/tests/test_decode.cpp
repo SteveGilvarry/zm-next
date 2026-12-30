@@ -277,6 +277,18 @@ TEST(DecodeFfmpeg, DecodesOneStreamPerNode) {
     EXPECT_EQ(named.at(0), alone0.at(0));
 }
 
+// Decoder threads hold pictures back. A recording must not lose its last ones.
+TEST(DecodeFfmpeg, FlushOnStopSendsTheLastPictures) {
+    const auto clip = encode_clip(0, 24);
+    std::vector<std::pair<uint32_t, const std::vector<uint8_t>*>> feed;
+    for (const auto& p : clip) feed.push_back({0, &p});
+    const std::string config = R"({"threads":4,"codec":"mpeg4","stream_filter":[0])";
+    const auto all = decode_with(config + R"(,"flush_on_stop":true})", feed);
+    ASSERT_TRUE(all.count(0));
+    EXPECT_EQ(all.at(0).size(), 24u);
+    EXPECT_LT(decode_with(config + "}", feed).at(0).size(), 24u);
+}
+
 // With gpu_output and no hardware decoder, the consumer gets the decoder's own
 // picture, valid during the call, instead of a copy. Always 8-bit 4:2:0, which is
 // what the CPU detector reads.

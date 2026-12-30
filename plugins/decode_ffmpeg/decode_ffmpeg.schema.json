@@ -93,6 +93,13 @@
       "x-advanced": true,
       "$comment": "Hardware decode device; frames are downloaded to CPU unless gpu_output is set, and unknown values mean none."
     },
+    "flush_on_stop": {
+      "type": "boolean",
+      "title": "Finish the last pictures",
+      "default": false,
+      "description": "Pass on the pictures the decoder still holds when it stops. Only useful when working through a recording.",
+      "x-advanced": true
+    },
     "gpu_output": {
       "type": "boolean",
       "title": "Keep pictures on the GPU",

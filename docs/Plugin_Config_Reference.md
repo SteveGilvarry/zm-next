@@ -104,7 +104,8 @@ optional with the defaults shown. Common keys:
   0x0101/0x0102/0x0105/0x0106) on transitions and `stream_auth_failed` (0x0402)
   per rejected login. (`retry_delay_ms` is parsed but the backoff above governs.)
 - **capture_file** — `path` (required), `stream_id` (0), `loop` (true),
-  `realtime` (true).
+  `realtime` (true), `forward_audio` (true). When it stops reading it publishes `input_ended` with the
+  number of video `frames` it sent and an `error`, empty at the end of the file.
 
 ## Decode / Encode (codec + hardware configurable)
 - **decode_ffmpeg** — input codec is **auto-detected** from the capture plugin's
@@ -121,6 +122,8 @@ optional with the defaults shown. Common keys:
   `hwaccel` "none", as descriptors instead. Those are only valid inside the decoder's own `on_frame` call, so don't
   set it in a pipeline (a queued child reads a freed frame); `decode_detect` sets
   it for its internal decoder. For zero-copy detection use `decode_detect`.
+  `flush_on_stop` (false) passes on the pictures the decoder still holds when it stops, for work on a
+  recording.
 - **decode_detect** — fused hardware decode + on-GPU motion gate + detect in one
   synchronous stage (see `docs/GPU_Pipeline.md`). `model_path`, `input_size` (640),
   `conf_threshold` (0.25), `hw` ("auto" | "cpu" | "cuda" | "metal" | "vaapi" |
