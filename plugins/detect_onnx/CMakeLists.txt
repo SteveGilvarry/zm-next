@@ -232,6 +232,18 @@ if(NOT WIN32)
     add_test(NAME DetectSessionTest COMMAND $<TARGET_FILE:test_detect_session>)
 endif()
 
+# The built plugin on the processor. The tracker is there to run behind it.
+if(NOT WIN32 AND ZM_ALL_PLUGINS)
+    add_executable(test_detect_onnx_plugin tests/test_detect_onnx_plugin.cpp)
+    target_compile_definitions(test_detect_onnx_plugin PRIVATE
+        TEST_CMAKE_BINARY_DIR="${CMAKE_BINARY_DIR}" TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
+    target_include_directories(test_detect_onnx_plugin PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/core/include)
+    target_link_libraries(test_detect_onnx_plugin PRIVATE nlohmann_json::nlohmann_json GTest::gtest_main ${CMAKE_DL_LIBS})
+    set_target_properties(test_detect_onnx_plugin PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+    add_dependencies(test_detect_onnx_plugin detect_onnx tracker)
+    add_test(NAME DetectOnnxPluginTest COMMAND $<TARGET_FILE:test_detect_onnx_plugin>)
+endif()
+
 # Region boxes, surface lifetime and the GPU fault policy, on a fake backend.
 add_executable(test_detect_run tests/test_detect_run.cpp)
 target_include_directories(test_detect_run PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})

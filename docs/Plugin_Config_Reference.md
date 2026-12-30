@@ -292,7 +292,18 @@ the log says which kind was found.
   [Detector models](#detector-models), `conf_threshold` (0.25),
   `class_filter`, `class_names` (COCO-80), `frame_width`/`frame_height`, `ep`,
   `stream_filter`. `tiles` (1): 2 also looks at four overlapping parts of the picture, which finds
-  smaller objects and takes five times as long (host memory frames only). `threads` (1) per look. ReID (appearance embedding for the tracker): `reid` (false);
+  smaller objects and takes five times as long (host memory frames only). `threads` (1) per look.
+  `max_fps` (0 = every picture; the most pictures looked at each second, per stream; the others are
+  passed on and cost no inference), `still_after` (0 = off; as in `decode_detect`, whose default is
+  30) and `zones`, which take the same list and mean the same as in `decode_detect`, except that:
+  - pixels are those of the picture this stage gets (`frame_width` by `frame_height`), so `percent`
+    is the safer unit;
+  - a Preclusive zone and `min_pixel_threshold` need `roi_motion`, which only works on pictures kept
+    on an NVIDIA GPU. Behind a `motion_gate` they do nothing: the gate says that something moved,
+    not where. For the same reason movement outside the zones still starts a look, but what the look
+    finds outside them is dropped.
+
+  ReID (appearance embedding for the tracker): `reid` (false);
   `reid_model_path` (optional OSNet-style ONNX — when set, emits a learned
   embedding per box, else falls back to an HSV colour histogram),
   `reid_input_w` (128) / `reid_input_h` (256).

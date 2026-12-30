@@ -48,6 +48,7 @@ SOURCE_SUFFIXES = {".cpp", ".cc", ".hpp", ".h", ".mm"}
 KEY_RE = re.compile(
     r"""(?:\.(?:value|contains|at|find|count)\s*\(\s*|\[\s*)"([A-Za-z_][A-Za-z0-9_]*)"\s*[,)\]]"""
 )
+SHARED_RE = re.compile(r'^\s*#include\s+"(\.\./[^"]+)"', re.M)
 
 # hello is a test fixture; capture_file is for tests and demos, not offered to anyone.
 NO_SCHEMA = {"hello", "capture_file"}
@@ -82,10 +83,26 @@ def plugin_sources(base: pathlib.Path) -> list[pathlib.Path]:
     return found
 
 
+def shared_headers(sources: list[pathlib.Path]) -> list[pathlib.Path]:
+    """Headers of other plugins these files include by path ("../other/x.hpp"),
+    and those headers' own. What they read, the including plugin reads."""
+    found: list[pathlib.Path] = []
+    waiting = list(sources)
+    while waiting:
+        path = waiting.pop()
+        for name in SHARED_RE.findall(path.read_text(errors="replace")):
+            header = (path.parent / name).resolve()
+            if header.is_file() and header not in found and header not in sources:
+                found.append(header)
+                waiting.append(header)
+    return sorted(found)
+
+
 def source_keys(kind: str, base: pathlib.Path | None = None) -> dict[str, list[str]]:
     """key -> ["file:line  text", ...]"""
     found: dict[str, list[str]] = {}
-    for path in plugin_sources(base or PLUGINS / kind):
+    sources = plugin_sources((base or PLUGINS / kind).resolve())
+    for path in sources + shared_headers(sources):
         for lineno, line in enumerate(path.read_text(errors="replace").splitlines(), 1):
             stripped = line.strip()
             if stripped.startswith("//") or stripped.startswith("*"):
