@@ -52,6 +52,7 @@ struct CaptureFileContext {
     std::atomic<bool> running{false};
 
     uint64_t frames_emitted = 0;
+    uint64_t video_emitted = 0;
 
     // Loop replay must present a MONOTONIC timeline: seeking back to the start
     // resets packet PTS to ~0, which would make downstream PTS go backwards (and
@@ -146,6 +147,7 @@ void emit_packet(CaptureFileContext* ctx, AVPacket* pkt, AVStream* stream, bool 
 
     ctx->host_api->on_frame(ctx->host_ctx, frame_buf.data(), frame_buf.size());
     ctx->frames_emitted++;
+    if (!is_audio) ctx->video_emitted++;
 }
 
 // Replay loop: demux video packets and forward them, optionally pacing to PTS
@@ -158,6 +160,7 @@ void replay_loop(CaptureFileContext* ctx) {
     }
 
     AVStream* stream = ctx->fmt_ctx->streams[ctx->video_stream_index];
+    std::string error = "stopped";   // why it ended early; empty at the end of the file
 
     // Wall-clock anchor for realtime pacing. Reset each time we (re)start from
     // the beginning of the file so the first packet emits immediately.
@@ -236,6 +239,7 @@ void replay_loop(CaptureFileContext* ctx) {
                 first_pts_usec = -1;
             } else {
                 ctx->log(ZM_LOG_INFO, "Stream %u: EOF reached, stopping", ctx->stream_id);
+                error.clear();
                 break;
             }
         } else if (ret == AVERROR(EAGAIN)) {
@@ -245,6 +249,7 @@ void replay_loop(CaptureFileContext* ctx) {
             av_strerror(ret, err_buf, sizeof(err_buf));
             ctx->log(ZM_LOG_WARN, "Stream %u: read error: %s, stopping",
                      ctx->stream_id, err_buf);
+            error = err_buf;
             break;
         }
     }
@@ -252,6 +257,12 @@ void replay_loop(CaptureFileContext* ctx) {
     av_packet_free(&pkt);
     ctx->log(ZM_LOG_INFO, "Replay loop ended for stream %u (%llu frames emitted)",
              ctx->stream_id, static_cast<unsigned long long>(ctx->frames_emitted));
+    // For whoever works through the file: every frame has been handed on.
+    if (ctx->host_api && ctx->host_api->publish_evt) {
+        const nlohmann::json ev = {{"type", "input_ended"}, {"stream_id", ctx->stream_id},
+                                   {"frames", ctx->video_emitted}, {"error", error}};
+        ctx->host_api->publish_evt(ctx->host_ctx, ev.dump().c_str());
+    }
 }
 
 // Open the file, find the first video stream, publish metadata.

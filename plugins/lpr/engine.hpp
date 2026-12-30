@@ -44,7 +44,8 @@ public:
     Engine(EngineConfig cfg, PlateModels& models, PassLog* log, EngineOut out);
 
     void on_tracked(const nlohmann::json& tracked_detection);        // event thread
-    void on_frame(int stream, uint64_t pts, const FrameView& frame);  // frame thread
+    // Frame thread. False when the models could not look at the frame.
+    bool on_frame(int stream, uint64_t pts, const FrameView& frame);
     void stop();                                                      // closes open visits
 
 private:

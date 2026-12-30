@@ -122,6 +122,9 @@ struct DecoderCtx {
     // pipeline the host copies the descriptor into a child's queue and the child
     // reads it after the frame is gone, so it stays off by default.
     bool gpu_output = false;
+    // Pass on the pictures the decoder still holds as the node stops. For a
+    // recording, whose last pictures would otherwise be lost.
+    bool flush_on_stop = false;
     AVBufferRef* hw_device_ctx = nullptr;
     AVPixelFormat out_pix_fmt = AV_PIX_FMT_YUV420P;
     std::vector<uint8_t> frame_buf;
@@ -333,6 +336,7 @@ static int process_start(zm_plugin_t* plugin, zm_host_api_t* host, void* host_ct
         ctx->hw_decode = cfg.value("hw_decode", false);
         ctx->hwaccel = cfg.value("hwaccel", std::string("none"));
         ctx->gpu_output = cfg.value("gpu_output", false);
+        ctx->flush_on_stop = cfg.value("flush_on_stop", false);
 
         if (ctx->output_format == "rgb24") {
             ctx->out_pix_fmt = AV_PIX_FMT_RGB24;
@@ -360,10 +364,17 @@ static int process_start(zm_plugin_t* plugin, zm_host_api_t* host, void* host_ct
     return 0;
 }
 
+static void send_decoded(DecoderCtx* ctx, StreamDecoder* dec, const zm_frame_hdr_t* hdr);
+
 static void process_stop(zm_plugin_t* plugin) {
     if (!plugin || !plugin->instance) return;
     auto ctx = static_cast<DecoderCtx*>(plugin->instance);
     ctx->running = false;
+    if (ctx->flush_on_stop && ctx->dec && avcodec_send_packet(ctx->dec->codec_ctx, nullptr) == 0) {
+        zm_frame_hdr_t hdr{};
+        hdr.stream_id = static_cast<uint32_t>(ctx->stream);
+        send_decoded(ctx, ctx->dec.get(), &hdr);
+    }
     // Stop metadata deliveries; the DecodeMeta is intentionally leaked so an
     // in-flight callback can't dereference freed memory.
     if (ctx->host && ctx->host->unsubscribe_evt && ctx->meta_sub)
@@ -498,7 +509,11 @@ static void process_on_frame(zm_plugin_t* plugin, const void* buf, size_t size) 
     }
     
     av_packet_free(&pkt);
-    
+    send_decoded(ctx, dec, hdr);
+}
+
+// Pass on every picture the decoder has ready, as `hdr`'s stream.
+static void send_decoded(DecoderCtx* ctx, StreamDecoder* dec, const zm_frame_hdr_t* hdr) {
     AVFrame* avf = av_frame_alloc();
     if (!avf) {
         log(ctx->host, ctx->host_ctx, 3, "decode_ffmpeg: failed to allocate frame");
@@ -699,7 +714,7 @@ static void process_on_frame(zm_plugin_t* plugin, const void* buf, size_t size) 
             uint8_t* dst_data[4];
             int dst_linesize[4];
             
-            ret = av_image_fill_arrays(dst_data, dst_linesize, ctx->frame_buf.data(), 
+            int ret = av_image_fill_arrays(dst_data, dst_linesize, ctx->frame_buf.data(), 
                                      ctx->out_pix_fmt, out_w, out_h, 1);
             if (ret < 0) {
                 log(ctx->host, ctx->host_ctx, 3, "decode_ffmpeg: failed to setup output arrays");

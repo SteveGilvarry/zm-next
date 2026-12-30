@@ -157,6 +157,7 @@ if [ -n "$cpu_core" ] && [ -n "$cpu_ai" ]; then
           "and they take the place of the CPU packages"
 fi
 check '[ "$(readlink -f /usr/bin/zm-core)" = "$TREE/zm-core" ]' "zm-core is on PATH"
+check '"$TREE/zm-redact" --help > /dev/null' "zm-redact is beside zm-core and starts"
 check 'grep -q "APP_ZMNEXT__WORKER__BINARY=$TREE/zm-core" /usr/lib/systemd/system/zm-api.service.d/20-zm-next.conf' \
       "the zm-api drop-in names the worker"
 check '[ -d "$TREE/plugins-third-party" ]' "plugins-third-party exists"

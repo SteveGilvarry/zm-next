@@ -375,6 +375,15 @@ TEST_F(LprEngine, BrokenModelStillEndsVisits) {
     EXPECT_EQ(warnings.size(), 1u);
 }
 
+TEST_F(LprEngine, SaysWhetherItLookedAtAFrame) {
+    make({}, nullptr);
+    size(640, 480);
+    tracked({{1, {100, 200, 300, 200}}});
+    EXPECT_TRUE(engine->on_frame(0, pts, {px.data(), fw, fh, false}));
+    models.broken = true;
+    EXPECT_FALSE(engine->on_frame(0, pts, {px.data(), fw, fh, false}));
+}
+
 TEST_F(LprEngine, WarnsWhenBoxesHaveNoFrames) {
     make();
     for (int i = 0; i < 2000; ++i) {

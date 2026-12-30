@@ -197,8 +197,9 @@ void look(Ctx& ctx, const void* buf, size_t size) {
         return;
     }
     const auto start = std::chrono::steady_clock::now();
-    ctx.reader->engine->on_frame(stream, hdr.pts_usec,
-                                 {static_cast<const uint8_t*>(buf) + sizeof hdr, frame.w, frame.h, yuv});
+    if (ctx.reader->engine->on_frame(stream, hdr.pts_usec,
+                                     {static_cast<const uint8_t*>(buf) + sizeof hdr, frame.w, frame.h, yuv}))
+        zm_frame_analysed(ctx.host, ctx.host_ctx);
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
     ++ctx.frames;
     ctx.total_ms += ms;

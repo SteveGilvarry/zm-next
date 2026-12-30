@@ -86,3 +86,52 @@ TEST(DetectSession, OnePictureClosesTheBatchSize) {
                      toy.expect(0.8f, 0.4f, 0.2f), toy.file);
     }
 }
+
+// A dark picture whose bottom right corner has the colours. The corner is a part of its
+// own among 2 by 2, so its objects come from that look alone, moved to where they are.
+TEST(DetectSession, EveryFamilyLooksAtPartsOfThePicture) {
+    constexpr int kSide = 200, kPart = 125, kAt = kSide - kPart;   // tiles_of(): 5/8 of the side
+    const float r = 0.8f, g = 0.4f, b = 0.6f;
+    std::vector<uint8_t> rgb(static_cast<size_t>(3) * kSide * kSide);
+    for (int y = kAt; y < kSide; ++y)
+        for (int x = kAt; x < kSide; ++x) {
+            uint8_t* px = rgb.data() + (static_cast<size_t>(y) * kSide + x) * 3;
+            px[0] = static_cast<uint8_t>(r * 255), px[1] = static_cast<uint8_t>(g * 255), px[2] = static_cast<uint8_t>(b * 255);
+        }
+    for (const auto& toy : kToyDetectors) {
+        Loaded m(toy.file);
+        const DetectModel model = identify(m.session, kNet, "");
+        auto want = toy.expect(r, g, b);
+        const float least = 0.9f * std::min_element(want.begin(), want.end(), [](const Box& x, const Box& y) {
+                                       return x.confidence < y.confidence; })->confidence;
+        for (Box& w : want) {
+            const float up = static_cast<float>(kPart) / kNet;
+            w = {kAt + w.x * up, kAt + w.y * up, w.w * up, w.h * up, w.confidence, w.class_id};
+        }
+        std::vector<float> scratch, chw;
+        std::vector<uint8_t> part;
+        int looks = 0;
+        const auto infer = [&](const float* in, const Letterbox& lb) -> std::optional<std::vector<Box>> {
+            ++looks;
+            return run_on_host(m.session, model, in, lb, least, {}, scratch);
+        };
+        const auto found = detect_tiled(rgb.data(), kSide, kSide, 2, kNet, part, chw, infer);
+        EXPECT_EQ(looks, 5) << toy.file;
+        EXPECT_TRUE(found.complete);
+        expect_boxes(found.boxes, want, toy.file);
+        EXPECT_TRUE(detect_tiled(rgb.data(), kSide, kSide, 1, kNet, part, chw, infer).boxes.empty())
+            << toy.file << " does not see it in the whole picture";
+    }
+}
+
+TEST(DetectSession, SaysWhenOnePartCouldNotBeLookedAt) {
+    std::vector<uint8_t> rgb(static_cast<size_t>(3) * 100 * 100), part;
+    std::vector<float> chw;
+    int looks = 0;
+    const auto infer = [&](const float*, const Letterbox&) -> std::optional<std::vector<Box>> {
+        if (++looks == 3) return std::nullopt;
+        return std::vector<Box>{};
+    };
+    EXPECT_FALSE(detect_tiled(rgb.data(), 100, 100, 2, kNet, part, chw, infer).complete);
+    EXPECT_EQ(looks, 5) << "the other parts still count";
+}

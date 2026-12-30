@@ -165,7 +165,7 @@ sudo apt install ./dist/ubuntu-24.04/zm-next_*.deb ./dist/ubuntu-24.04/zm-next-p
 
 | Package | What is in it |
 |---|---|
-| `zm-next` | `zm-core`, the plugins that need no ONNX Runtime, and a drop-in that points zm-api at `/usr/lib/zm-next/zm-core` |
+| `zm-next` | `zm-core`, `zm-redact`, the plugins that need no ONNX Runtime, and a drop-in that points zm-api at `/usr/lib/zm-next/zm-core` |
 | `zm-next-plugins-ai` | The detectors and ONNX Runtime. Models are not included. In `/usr/share/zm-next`, `fetch_detectors.sh` downloads detectors and `fetch_ced.py` the sound model. |
 | `zm-next-dev` (`zm-next-devel` as an rpm) | The plugin dev kit ([sdk/README.md](sdk/README.md)) |
 
@@ -262,6 +262,7 @@ gracefully when FFmpeg isn't on the host. See **[docs/End_To_End_Proof.md](docs/
 | [Plugin_Config_Reference.md](docs/Plugin_Config_Reference.md) | Every plugin's JSON config keys |
 | [AI_Architecture.md](docs/AI_Architecture.md) | The detection/VLM tier and runtime choices |
 | [GPU_Pipeline.md](docs/GPU_Pipeline.md) | Zero-copy decode → motion → inference on CUDA, Apple Metal/ANE, VAAPI/Vulkan; measured gate numbers |
+| [Redacted_Export.md](docs/Redacted_Export.md) | `zm-redact`: a copy of a recording with people, faces, plates or vehicles covered |
 | [Performance.md](docs/Performance.md) | Every measured performance number: date, commit, hardware, method |
 | [Worker_Control_Protocol.md](docs/Worker_Control_Protocol.md) | Proposal: authenticated worker hello, schema-validated configure, typed status and zm-api-independent worker lifetime |
 | [Motion_Architecture.md](docs/Motion_Architecture.md) | Modular `zones → motion → output` design |
@@ -281,7 +282,7 @@ pipelines/   declarative pipeline graphs (*.template.json are tracked)
 tools/       wl_dump (a ~100-line reference worker-socket consumer), speed_calibration.html (road calibration for vehicle_speed)
 tests/       integration smoke test
 docs/        architecture & reference docs
-src/         zm-core.cpp — the per-monitor worker entry point
+src/         zm-core.cpp — the per-monitor worker entry point; zm-redact.cpp — redacted copies of recordings
 ```
 
 ## 🗺️ Status & roadmap

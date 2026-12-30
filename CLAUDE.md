@@ -157,6 +157,10 @@ settings via the cached `ZM_FFMPEG_INCLUDES` / `ZM_FFMPEG_LIBDIRS` / `ZM_FFMPEG_
   calibration made with `tools/speed_calibration.html`. The maths is in `speed_core.hpp`; the page repeats
   the calibration part in JavaScript for its preview, so change both (`SpeedCalibrationPageTest`).
 - `privacy_mask` — static polygons and dynamic person/face/plate masking from detection events.
+- `zm-redact` (`src/zm-redact.cpp`, not on Windows): makes a redacted copy of a recording in two passes over
+  the same plugins. What to cover on each frame is plain maths in `src/redact/redact_plan.hpp` (`RedactPlanTest`);
+  `privacy_mask` covers it through its `plan` key. A missed frame is the failure that matters: when unsure, cover
+  more or fail the job. See `docs/Redacted_Export.md`.
 - `output_mqtt`, `output_webhook` — event outputs. There is no live-video output plugin: media goes
   over the worker socket to zm-api, which serves WebRTC / HLS / MSE. (`output_webrtc`, `output_mse`
   and the Node `signaling/` bridge were removed 2026-09-13.)

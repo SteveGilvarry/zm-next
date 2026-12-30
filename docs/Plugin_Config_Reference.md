@@ -105,7 +105,8 @@ optional with the defaults shown. Common keys:
   0x0101/0x0102/0x0105/0x0106) on transitions and `stream_auth_failed` (0x0402)
   per rejected login. (`retry_delay_ms` is parsed but the backoff above governs.)
 - **capture_file** — `path` (required), `stream_id` (0), `loop` (true),
-  `realtime` (true).
+  `realtime` (true), `forward_audio` (true). When it stops reading it publishes `input_ended` with the
+  number of video `frames` it sent and an `error`, empty at the end of the file.
 
 ## Decode / Encode (codec + hardware configurable)
 - **decode_ffmpeg** — input codec is **auto-detected** from the capture plugin's
@@ -122,6 +123,8 @@ optional with the defaults shown. Common keys:
   `hwaccel` "none", as descriptors instead. Those are only valid inside the decoder's own `on_frame` call, so don't
   set it in a pipeline (a queued child reads a freed frame); `decode_detect` sets
   it for its internal decoder. For zero-copy detection use `decode_detect`.
+  `flush_on_stop` (false) passes on the pictures the decoder still holds when it stops, for work on a
+  recording.
 - **decode_detect** — fused hardware decode + on-GPU motion gate + detect in one
   synchronous stage (see `docs/GPU_Pipeline.md`). `model_path`, `model_format` ("auto") and
   `input_size` (640) as under [Detector models](#detector-models),
@@ -216,7 +219,9 @@ optional with the defaults shown. Common keys:
   skipped or missed detections), `person_region` ("body" | "head"; head masks
   the top `head_fraction`, 0.3, of person boxes). Logs `privacy_mask stats`
   (frames/masked/boxes) every 500 frames and on stop. A frame the detectors
-  miss for longer than `hold_ms` passes unmasked.
+  miss for longer than `hold_ms` passes unmasked. `plan` names a file with the
+  boxes to cover on each frame of a recording; a frame the file leaves out is
+  covered whole. `zm-redact` writes it, see `docs/Redacted_Export.md`.
 
   **Prefer masks drawn by the camera** (`docs/ONVIF_Integration.md`): every
   stream then arrives masked and nothing here has to decode or encode. Use this
@@ -279,7 +284,8 @@ the log says which kind was found.
 - **detect_onnx** — `model_path`, `model_format` ("auto") and `input_size` (640) as under
   [Detector models](#detector-models), `conf_threshold` (0.25),
   `class_filter`, `class_names` (COCO-80), `frame_width`/`frame_height`, `ep`,
-  `stream_filter`. ReID (appearance embedding for the tracker): `reid` (false);
+  `stream_filter`. `tiles` (1): 2 also looks at four overlapping parts of the picture, which finds
+  smaller objects and takes five times as long (host memory frames only). `threads` (1) per look. ReID (appearance embedding for the tracker): `reid` (false);
   `reid_model_path` (optional OSNet-style ONNX — when set, emits a learned
   embedding per box, else falls back to an HSV colour histogram),
   `reid_input_w` (128) / `reid_input_h` (256).

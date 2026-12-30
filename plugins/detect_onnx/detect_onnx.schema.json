@@ -12,7 +12,8 @@
   "x-events": {
     "in": [],
     "out": [
-      "detection"
+      "detection",
+      "detector_loaded"
     ]
   },
   "x-frames": {
@@ -62,6 +63,23 @@
       "maximum": 1,
       "default": 0.25,
       "description": "How sure the model must be before an object counts. Raise it if you get false alarms, lower it if things are missed."
+    },
+    "tiles": {
+      "type": "integer",
+      "title": "Look closer",
+      "minimum": 1,
+      "maximum": 4,
+      "default": 1,
+      "description": "2 looks at the whole picture and at four parts of it, which finds smaller objects and takes five times as long. 1 looks only at the whole picture. Not for pictures kept on the GPU.",
+      "x-advanced": true
+    },
+    "threads": {
+      "type": "integer",
+      "title": "Threads",
+      "minimum": 0,
+      "default": 1,
+      "description": "Processor threads for each look. 0 lets the model runtime choose.",
+      "x-advanced": true
     },
     "frame_width": {
       "type": "integer",

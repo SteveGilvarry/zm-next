@@ -5,6 +5,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <mutex>
 #include <set>
 #include <string>
@@ -51,10 +52,26 @@ public:
 
     // Where this stage's analysed pictures are counted. Call before start().
     void setRates(FrameRates* rates) { rates_ = rates; }
-    void countAnalysed() { if (rates_) rates_->analysed(this); }
+    // `seen` gets the header of every frame this stage takes from its queue, and
+    // `checked` of those it says it has checked. Call before start().
+    using Told = std::function<void(const zm_frame_hdr_t&)>;
+    void setWatch(Told seen, Told checked) {
+        seen_ = std::move(seen);
+        checked_ = std::move(checked);
+    }
+    void countAnalysed() {
+        if (rates_) rates_->analysed(this);
+        if (checked_) checked_(current_);
+    }
+
+    // For work on a recording, where a missed frame is worse than a slow one: a
+    // full queue makes the caller wait, and nothing is dropped. Call before start().
+    void setLossless() { lossless_ = true; }
 
     void start();
     void stop();
+    // Work off what is queued, then stop. Nothing may be delivered meanwhile.
+    void finish();
 
     // For the log line when this stage falls behind. Call before start().
     void setName(std::string name) { name_ = std::move(name); }
@@ -63,7 +80,8 @@ public:
     void disable() { disabled_.store(true); }
 
     // Enqueue a copy of the frame for this stage; drops queued frames if the
-    // queue is full (see above). Thread-safe; never blocks the caller.
+    // queue is full (see above). Thread-safe; never blocks the caller, unless
+    // setLossless() was called.
     void deliver(const void* buf, size_t size);
 
     // Forward a produced frame to every downstream child (copies into their
@@ -94,6 +112,10 @@ private:
     WorkerLink* link_ = nullptr;
     uint32_t link_stream_ = 0;
     FrameRates* rates_ = nullptr;
+    Told seen_, checked_;
+    zm_frame_hdr_t current_{};      // the frame on_frame has; this stage's thread only
+    bool lossless_ = false;
+    bool finishing_ = false;        // leave once the queue is empty
 
     static constexpr size_t kVideoFloor = 64;
     static constexpr size_t kAudioFloor = 256;
@@ -111,6 +133,7 @@ private:
     static constexpr size_t kPoolMax = 4;
     std::mutex mutex_;
     std::condition_variable cv_;
+    std::condition_variable room_;            // lossless: the queue got shorter
     std::thread thread_;
     std::atomic<bool> running_{false};
     std::atomic<uint64_t> dropped_{0};
