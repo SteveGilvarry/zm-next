@@ -60,3 +60,11 @@ TEST(AudioTopK, TieBreaksByAscendingIndex) {
     EXPECT_EQ(r[1].first, 1);
     EXPECT_EQ(r[2].first, 2);
 }
+
+TEST(AudioTopK, SkippedClassesDoNotUseUpTheCount) {
+    const float s[] = {0.10f, 0.90f, 0.30f, 0.70f, 0.50f};
+    auto r = top_k_above_threshold(s, 5, /*thr=*/0.0f, /*k=*/2, {false, true, false, false, false});
+    ASSERT_EQ(r.size(), 2u);
+    EXPECT_EQ(r[0].first, 3); // 0.70
+    EXPECT_EQ(r[1].first, 4); // 0.50
+}
