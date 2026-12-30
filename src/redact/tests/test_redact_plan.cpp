@@ -181,6 +181,68 @@ TEST(RedactPlan, ASecondBoxOnTheKeptPersonDoesNotHideThem) {
 }
 
 // The tracker joins boxes only from the third one on.
+// Someone else went out of sight here. That they may still be here is a guess, and
+// the detector sees nobody but the kept person in this place.
+TEST(RedactPlan, AGuessAboutSomeoneElseDoesNotHideTheKeptPerson) {
+    Scan s = empty_scan(60);
+    walk(s, 1, 0, 59, 100, 300, 10);
+    walk(s, 2, 0, 10, 600, 300, 0);
+    in_order(s);
+    const auto out = plan(s, people({1}));
+    EXPECT_FALSE(covers(out[50], 640, 400)) << "the kept person shows";
+    EXPECT_TRUE(covers(out[50], 690, 400)) << "beside them the guess still counts";
+    EXPECT_TRUE(covers(out[30], {600, 300, 80, 200})) << "and so it does before they get there";
+}
+
+// The tracker called one person 1, then 2, then 1 again.
+TEST(RedactPlan, TheKeptPersonUnderTheirOtherNumberDoesNotHideThem) {
+    Scan s = empty_scan(80);
+    walk(s, 1, 0, 20, 500, 300, 0);
+    walk(s, 2, 25, 45, 500, 300, 0);
+    walk(s, 1, 50, 70, 500, 300, 0);
+    in_order(s);
+    number_tracks(s, {});
+    const auto out = plan_cover(s, people({scan_number_at(s, 35, 2)}), {});
+    EXPECT_FALSE(covers(out[35], 540, 400));
+    EXPECT_TRUE(covers(out[10], {500, 300, 80, 200}));
+}
+
+TEST(RedactPlan, SomeoneLostBehindTheKeptPersonStaysCovered) {
+    Scan s = empty_scan(60);
+    walk(s, 1, 0, 59, 500, 300, 0);
+    walk(s, 2, 0, 10, 440, 300, 0);   // a quarter of them is behind the kept person
+    in_order(s);
+    const auto out = plan(s, people({1}));
+    EXPECT_TRUE(covers(out[20], 510, 400));
+}
+
+// It can be two people close together, taken for one.
+TEST(RedactPlan, AWeakBoxOnTheKeptPersonDoesNotHoldOffAGuess) {
+    Scan s = empty_scan(60);
+    walk(s, 1, 0, 59, 100, 300, 10);
+    walk(s, 2, 0, 10, 600, 300, 0);
+    for (auto& l : s.looks)
+        if (l.track == 1 && l.frame == 50) l.score = 0.4f;
+    in_order(s);
+    const auto out = plan(s, people({1}));
+    EXPECT_TRUE(covers(out[50], 640, 400));
+    EXPECT_FALSE(covers(out[51], 650, 400));
+}
+
+TEST(RedactPlan, SaysHowMuchOfTheKeptPersonShows) {
+    Scan s = empty_scan(60);
+    walk(s, 1, 0, 19, 100, 300, 0);
+    walk(s, 2, 10, 19, 140, 300, 0);   // the right half of them, for half the time
+    in_order(s);
+    const auto tracks = number_tracks(s, {});
+    Rules exact;
+    exact.pad = exact.pad_least = exact.spread = 0;
+    exact.extend = exact.extend_edge = exact.extend_brief = 0;
+    ASSERT_EQ(tracks[0].kind, Kind::Person);
+    EXPECT_NEAR(share_shown(s, tracks[0], plan_cover(s, people({1}), exact)), 0.75, 0.05);
+    EXPECT_EQ(share_shown(s, tracks[0], plan_cover(s, people(), exact)), 0);
+}
+
 TEST(RedactPlan, TheFirstBoxesBelongToTheTrackTheyLeadInto) {
     Scan s = empty_scan(60);
     walk(s, 0, 30, 31, 100, 300, 0);

@@ -60,6 +60,14 @@ ends and a new one starts. That is after a gap of 0.7 s, or when two people over
 overlap both are covered. So one person can have several numbers, and the person who makes the copy
 picks all of them. Someone who stands in front of the kept person stays covered.
 
+The cover before and after a track, and in its gaps, is a guess that someone may still be there. It
+does not hide the kept person on a picture where the detector is sure of them (a score of 0.5), unless
+the other was last seen touching them. So close to the camera the kept person shows. Someone small
+and far away among others mostly stays hidden. The result's `kept` says how much of each one shows.
+
+Look closely at the kept person in the copy. Two people who walk side by side can be one box to the
+detector, and then both show.
+
 ## The job file
 
 ```json
@@ -116,8 +124,9 @@ A preview's result has `frames` (`file`, `seconds`, `width`, `height`, and `trac
 the `frames` that show it).
 
 An export's result has `file`, `bytes`, `frames`, `seconds`, `frames_covered_in_part`,
-`frames_covered_whole`, `unchecked_frames`, `plates_covered_by` (`plate`, `vehicle` or null),
-`occupants_covered`, `sound`, and `models` with the file name and SHA-256 of each model.
+`frames_covered_whole`, `unchecked_frames`, `kept` (each kept `number` and `shown`, the share of its
+boxes left visible, 0 to 1), `plates_covered_by` (`plate`, `vehicle` or null), `occupants_covered`,
+`sound`, and `models` with the file name and SHA-256 of each model.
 
 ## The copy
 

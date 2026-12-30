@@ -104,6 +104,7 @@ with tempfile.TemporaryDirectory() as tmp:
     check((tmp / "preview" / tracks[0]["frames"][0]).read_bytes()[:2] == b"\xff\xd8", "and shows them on a JPEG")
     end = run(job, keep=[1], scan_file=str(scan))
     check(min(luma(out / end["result"]["file"], 8, 8)[4 * FPS + 5:]) > 150, "the kept person shows")
+    check([(k["number"], k["shown"] > 0.9) for k in end["result"]["kept"]] == [(1, True)], f"and the result says so: {end}")
     end = run(job, keep=[2], scan_file=str(scan))
     check(end["event"] == "error" and "no track 2" in end["message"], "a number that does not exist is an error")
 

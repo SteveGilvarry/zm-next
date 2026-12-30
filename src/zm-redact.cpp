@@ -436,7 +436,7 @@ json preview(const Job& job, Scan& scan, const std::vector<Track>& tracks, Repor
                 zm::overlay::draw_rect(rgb.data(), w, h, tx, ty, tw, th, 0, 0, 0, th);   // thick enough to fill
                 zm::overlay::draw_text(rgb.data(), w, h, tx + text, ty + text, n, 255, 220, 0, text);
                 shown[l->number].push_back(file);
-                const auto pc = [](float v, int of) { return std::round(v / static_cast<float>(of) * 1000) / 10; };
+                const auto pc = [](double v, int of) { return std::round(v / of * 1000) / 10; };
                 here.push_back({{"number", l->number}, {"box", {pc(l->box.x, scan.width), pc(l->box.y, scan.height),
                                                                pc(l->box.w, scan.width), pc(l->box.h, scan.height)}}});
             }
@@ -672,6 +672,9 @@ json run(const Job& job, Report& report) {
     result["frames"] = masked.frames;
     result["frames_covered_in_part"] = some;
     result["frames_covered_whole"] = whole;
+    json kept = json::array();
+    for (const int n : choice.keep) kept.push_back({{"number", n}, {"shown", std::round(100 * share_shown(s.scan, tracks[n - 1], plan)) / 100}});
+    result["kept"] = std::move(kept);
     result["plates_covered_by"] = !choice.plates ? json() : json(choice.plates_by_vehicle ? "vehicle" : "plate");
     result["occupants_covered"] = choice.occupants && (choice.people || choice.faces);
     result["sound"] = job.sound && rec.sound;

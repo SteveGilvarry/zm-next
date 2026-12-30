@@ -36,6 +36,18 @@ inline float overlap(const Box& a, const Box& b) {
     const float h = std::min(a.bottom(), b.bottom()) - std::max(a.y, b.y);
     return w > 0 && h > 0 ? w * h : 0;
 }
+// What is left of `a` outside `hole`.
+inline std::vector<Box> without(const Box& a, const Box& hole) {
+    const float x0 = std::max(a.x, hole.x), y0 = std::max(a.y, hole.y);
+    const float x1 = std::min(a.right(), hole.right()), y1 = std::min(a.bottom(), hole.bottom());
+    if (x1 <= x0 || y1 <= y0) return {a};
+    std::vector<Box> left;
+    if (y0 > a.y) left.push_back({a.x, a.y, a.w, y0 - a.y});
+    if (y1 < a.bottom()) left.push_back({a.x, y1, a.w, a.bottom() - y1});
+    if (x0 > a.x) left.push_back({a.x, y0, x0 - a.x, y1 - y0});
+    if (x1 < a.right()) left.push_back({x1, y0, a.right() - x1, y1 - y0});
+    return left;
+}
 inline float iou(const Box& a, const Box& b) {
     const float in = overlap(a, b), all = a.area() + b.area() - in;
     return all > 0 ? in / all : 0;
@@ -89,6 +101,7 @@ struct Rules {
     double number_gap = 0.7;     // a track not seen for this long gets a new number
     double number_least = 0.4;   // a shorter track gets none
     float number_score = 0.3f;   // nor does one the detector was never surer of
+    float kept_score = 0.5f;     // a weaker box on a kept track does not hold off a guess: it can be two people
 };
 
 struct Track {
@@ -326,6 +339,14 @@ inline std::vector<Cover> plan_cover(const Scan& scan, const Choice& choice, con
         return mine;
     };
 
+    // Where the detector is sure of a kept one. That someone else may be there,
+    // going by where they were before or after, does not hide these: the detector
+    // looked and saw only the kept one. It does if the other was last seen touching
+    // them, as they may be half behind.
+    std::vector<std::vector<Box>> kept(frames);
+    for (const auto& l : scan.looks)
+        if (kept_number(l) && l.score >= rules.kept_score) kept[l.frame].push_back(l.box);
+
     for (const Kind kind : {Kind::Person, Kind::Vehicle, Kind::Cycle, Kind::Face, Kind::Plate}) {
         if (!wanted(kind)) continue;
         std::vector<Chain> chains;
@@ -355,7 +376,7 @@ inline std::vector<Cover> plan_cover(const Scan& scan, const Choice& choice, con
         if (ride && !whole_vehicle)
             chains.erase(std::remove_if(chains.begin(), chains.end(), [](const Chain& c) { return !detail::moves(c); }), chains.end());
 
-        const auto put = [&](int frame, Box b) {
+        const auto put = [&](int frame, Box b, bool guess = false) {
             if (kind == Kind::Person && head) b = detail::head_of(b);
             if (ride && !whole_vehicle) b = detail::occupants_of(b, kind);
             else if (kind == Kind::Cycle && occupants) b = hull(b, detail::occupants_of(b, kind));
@@ -364,27 +385,47 @@ inline std::vector<Cover> plan_cover(const Scan& scan, const Choice& choice, con
             const float x0 = std::max(0.f, std::floor(b.x - px)), y0 = std::max(0.f, std::floor(b.y - py));
             const float x1 = std::min(static_cast<float>(scan.width), std::ceil(b.right() + px));
             const float y1 = std::min(static_cast<float>(scan.height), std::ceil(b.bottom() + py));
-            if (x1 > x0 && y1 > y0) out[frame].boxes.push_back({x0, y0, x1 - x0, y1 - y0});
+            if (x1 <= x0 || y1 <= y0) return;
+            std::vector<Box> left{{x0, y0, x1 - x0, y1 - y0}};
+            if (guess)
+                for (const Box& k : kept[frame]) {
+                    const Box hole{std::ceil(k.x), std::ceil(k.y), std::floor(k.right()) - std::ceil(k.x),
+                                   std::floor(k.bottom()) - std::ceil(k.y)};
+                    std::vector<Box> next;
+                    for (const Box& a : left)
+                        for (const Box& piece : without(a, hole)) next.push_back(piece);
+                    left = std::move(next);
+                }
+            out[frame].boxes.insert(out[frame].boxes.end(), left.begin(), left.end());
+        };
+        const auto touches_kept = [&](const Chain::At& a) {
+            return std::any_of(kept[a.frame].begin(), kept[a.frame].end(), [&](const Box& k) { return overlap(k, a.box) > 0; });
+        };
+        struct At {
+            int frame;
+            Box box;
+            bool guess;
         };
         // Fill the frames strictly between two boxes, `a` before `b`.
-        const auto fill = [&](const Chain::At& a, const Chain::At& b, std::vector<std::pair<int, Box>>& to) {
+        const auto fill = [&](const Chain::At& a, const Chain::At& b, std::vector<At>& to) {
             if (a.keep && b.keep) return;
+            const bool guess = !touches_kept(a) && !touches_kept(b);
             for (int f = a.frame + 1; f < b.frame; ++f)
                 to.push_back({f, between(a.box, b.box, static_cast<float>(scan.seconds(a.frame, f) /
-                                                                          scan.seconds(a.frame, b.frame)))});
+                                                                          scan.seconds(a.frame, b.frame))), guess});
         };
         for (const Chain& c : chains) {
-            std::vector<std::pair<int, Box>> at;
+            std::vector<At> at;
             for (size_t n = 0; n < c.at.size(); ++n) {
                 if (n) fill(c.at[n - 1], c.at[n], at);
-                if (!c.at[n].keep) at.push_back({c.at[n].frame, c.at[n].box});
+                if (!c.at[n].keep) at.push_back({c.at[n].frame, c.at[n].box, false});
             }
             for (size_t n = 0; n < at.size(); ++n) {
-                Box b = at[n].second;
-                for (size_t m = n; m-- > 0 && scan.seconds(at[m].first, at[n].first) <= rules.jitter;) b = hull(b, at[m].second);
-                for (size_t m = n + 1; m < at.size() && scan.seconds(at[n].first, at[m].first) <= rules.jitter; ++m)
-                    b = hull(b, at[m].second);
-                put(at[n].first, b);
+                Box b = at[n].box;
+                for (size_t m = n; m-- > 0 && scan.seconds(at[m].frame, at[n].frame) <= rules.jitter;) b = hull(b, at[m].box);
+                for (size_t m = n + 1; m < at.size() && scan.seconds(at[n].frame, at[m].frame) <= rules.jitter; ++m)
+                    b = hull(b, at[m].box);
+                put(at[n].frame, b, at[n].guess);
             }
             // Before the first look and after the last. Where it was, and where
             // it would be had it moved on as it did.
@@ -396,6 +437,7 @@ inline std::vector<Cover> plan_cover(const Scan& scan, const Choice& choice, con
                                   ref.box.bottom() > static_cast<float>(scan.height) - near;
                 const double reach = c.brief ? rules.extend_brief : edge ? rules.extend_edge : rules.extend;
                 const auto [vx, vy] = detail::speed(scan, c, at_end);
+                const bool guess = !touches_kept(ref);
                 for (int f = ref.frame + (at_end ? 1 : -1); f >= 0 && f < frames; f += at_end ? 1 : -1) {
                     const auto dt = static_cast<float>(std::abs(scan.seconds(ref.frame, f)));
                     if (dt > reach) break;
@@ -409,7 +451,7 @@ inline std::vector<Cover> plan_cover(const Scan& scan, const Choice& choice, con
                         moved.x -= wider;
                         moved.w += 2 * wider;
                     }
-                    put(f, moved);
+                    put(f, moved, guess);
                 }
             }
         }
@@ -425,13 +467,34 @@ inline std::vector<Cover> plan_cover(const Scan& scan, const Choice& choice, con
                 const Box &from = a.at.back().box, &to = b.at.front().box;
                 const float reach = std::max({from.h, to.h, from.w, to.w}) * (0.5f + 1.5f * static_cast<float>(gap));
                 if (distance(from, to) > reach) continue;
-                std::vector<std::pair<int, Box>> at;
+                std::vector<At> at;
                 fill(a.at.back(), b.at.front(), at);
-                for (const auto& [f, box] : at) put(f, box);
+                for (const auto& g : at) put(g.frame, g.box, g.guess);
             }
         }
     }
     return out;
+}
+
+// How much of a track's box is left visible, over the frames that have one: 0 to 1.
+inline double share_shown(const Scan& scan, const Track& track, const std::vector<Cover>& plan) {
+    constexpr int kSide = 16;
+    double shown = 0;
+    for (const int i : track.looks) {
+        const Look& l = scan.looks[i];
+        const Cover& c = plan[l.frame];
+        if (c.all) continue;
+        int open = 0;
+        for (int n = 0; n < kSide * kSide; ++n) {
+            const float x = l.box.x + l.box.w * (static_cast<float>(n % kSide) + 0.5f) / kSide;
+            const float y = l.box.y + l.box.h * (static_cast<float>(n / kSide) + 0.5f) / kSide;
+            open += std::none_of(c.boxes.begin(), c.boxes.end(), [&](const Box& b) {
+                return x >= b.x && x < b.right() && y >= b.y && y < b.bottom();
+            });
+        }
+        shown += static_cast<double>(open) / (kSide * kSide);
+    }
+    return track.looks.empty() ? 0 : shown / static_cast<double>(track.looks.size());
 }
 
 // The few frames that show every track as large as it gets, for a person to
