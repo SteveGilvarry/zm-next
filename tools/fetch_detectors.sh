@@ -11,8 +11,9 @@
 #   yolox_tiny      416          Apache-2.0   YOLOX Tiny, trained on COCO
 #   yolox_s         640          Apache-2.0   YOLOX S, trained on COCO
 #
-# Set input_size to match in detect_onnx or decode_detect. Speed and accuracy are in
-# "Detector models" in docs/Performance.md. The D-FINE and RF-DETR exports take any
+# Use d_fine_s on a GPU and yolox_s on a CPU. Set input_size to match in detect_onnx or
+# decode_detect, and conf_threshold to 0.5 for D-FINE and YOLOX Tiny, 0.4 for RF-DETR. The measurements
+# are under "Detector models" in docs/Performance.md. The D-FINE and RF-DETR exports take any
 # number of pictures at a time; the YOLOX files are the ones the project publishes and
 # take one, which is zm-infer's default.
 #
@@ -26,7 +27,7 @@ DFINE_WEIGHTS=https://github.com/Peterande/storage/releases/download/dfinev1.0
 YOLOX_WEIGHTS=https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0
 ALL=(d_fine_n d_fine_s rf_detr_nano rf_detr_small yolox_tiny yolox_s)
 
-[ $# -ge 1 ] && [[ $1 != -* ]] || { sed -n '2,24s/^# \{0,1\}//p' "$0"; exit 64; }
+[ $# -ge 1 ] && [[ $1 != -* ]] || { sed -n '2,25s/^# \{0,1\}//p' "$0"; exit 64; }
 mkdir -p "$1"
 OUT=$(cd "$1" && pwd)
 shift
