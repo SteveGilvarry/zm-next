@@ -4,6 +4,8 @@
 #include <gtest/gtest.h>
 #include <atomic>
 #include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <thread>
@@ -162,6 +164,41 @@ TEST(StageRunnerTest, SoundSurvivesAVideoOverflow) {
     size_t sound = 0;
     for (const auto& f : drain(r, h, 200)) sound += f.hw_type == ZM_FRAME_COMPRESSED_AUDIO;
     EXPECT_EQ(sound, 40u);
+}
+
+// stop() used to clear the running flag without the queue lock. A stage thread that
+// had just seen "still running, nothing queued" then went to sleep after the wake-up
+// was sent, and stop() waited on it for ever. An optimised build hit that within a
+// few hundred rounds; a debug build needs tens of thousands, so there this test
+// catches it only some of the time.
+TEST(StageRunnerTest, StopNeverMissesAThreadAboutToSleep) {
+    constexpr long kRounds = 20000;
+    std::atomic<long> done{0};
+    std::thread watchdog([&] {   // a stuck join can't be undone: say so and leave
+        long last = -1;
+        for (int quiet = 0; done.load() < kRounds; ) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            const long now = done.load();
+            quiet = now == last ? quiet + 1 : 0;
+            last = now;
+            if (quiet < 200) continue;
+            std::fprintf(stderr, "StageRunner::stop() never returned (round %ld)\n", now);
+            std::fflush(stderr);
+            std::_Exit(1);
+        }
+    });
+    const auto f = frame();
+    for (long i = 0; i < kRounds; ++i) {
+        zm_plugin_t p{};
+        p.on_frame = noop_on_frame;
+        StageRunner r(&p, /*max_depth=*/2);
+        r.start();
+        r.deliver(f.data(), f.size());
+        while (r.processed() < 1) {}   // no yield: stop() must land as the thread loops round
+        r.stop();
+        done = i + 1;
+    }
+    watchdog.join();
 }
 
 int main(int argc, char** argv) {
