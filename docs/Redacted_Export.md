@@ -55,6 +55,19 @@ looks, and takes the scores for that kind of model:
 | `nms_free` (YOLO26) | 0.1 | 0.3 | 0.5 |
 | `rf_detr` (not measured) | 0.25 | 0.4 | 0.55 |
 
+We compared the plan with two larger models on 18 recorded clips of one 4K camera, 10,925 frames. The
+table counts frames with a person in them, and those where more than 2% of someone was not covered:
+
+| | D-FINE S | YOLOX S | YOLO26 n |
+|---|---|---|---|
+| YOLOX X finds someone, score 0.5 or more (5696 frames) | 0 | 1 | 1 |
+| YOLOX X, score 0.3 or more (5854) | 3 | 16 | 34 |
+| D-FINE X finds someone, score 0.6 or more (5656) | 0 | 14 | 19 |
+| D-FINE X, score 0.4 or more (6242) | 36 | 111 | 146 |
+| Share of the picture covered, 8 clips with people | 31% | 27% | 24% |
+
+A person that all of these models miss is not in the table.
+
 The same number means different things to each. D-FINE at 0.1 gives so many guesses that two thirds of
 a busy picture is covered.
 
@@ -96,8 +109,8 @@ before did not tell these cases apart when we tried. D-FINE S makes the mistake 
 {
   "task": "export",
   "input": "/var/lib/zoneminder/events/3/2026-12-30/41/41-video.mp4",
-  "output_dir": "/var/lib/zm-api/redacted/17",
-  "scan_file": "/var/lib/zm-api/redacted/16/scan.json",
+  "output_dir": "/var/lib/zm-api/redacted/redact-17",
+  "scan_file": "/var/lib/zm-api/redacted/redact-16/scan.json",
   "cover": ["people", "plates"],
   "keep": [2],
   "regions": [[[0, 0], [20, 0], [20, 30], [0, 30]]],
