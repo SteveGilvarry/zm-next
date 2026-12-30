@@ -3,8 +3,9 @@
 //
 // A camera's timestamps start again on every connection, and may jump when it
 // sets its clock. Everything downstream (segment lengths, post-roll, tracking,
-// playback) measures time by them, so this maps them onto one timeline: the
-// first connection's own, carried on by the time that really passed.
+// playback) measures time by them, so this maps them onto one timeline: the time
+// since `epoch`, carried on by the time that really passed. Streams with the same
+// epoch can be compared, however far apart they connected.
 //
 // Pure header: no FFmpeg, no clock; the caller passes a monotonic time in
 // microseconds. tests/test_pts_timeline.cpp drives it.
@@ -23,11 +24,12 @@ public:
     static constexpr int64_t kMaxStepAhead = 10000000;
     static constexpr int64_t kMaxGuess = 100000;
 
+    explicit PtsTimeline(int64_t epoch = 0) : last_now_(epoch) {}
+
     // A new connection, playing since `opened`: the next timestamp, of either track,
     // starts a new base that both share, which keeps sound and picture in step.
     // Frames may be handed over well after `opened`, several seconds at once.
-    void on_reconnect(int64_t opened) {
-        if (!started_) return;
+    void on_connect(int64_t opened) {
         rebase_ = true;
         base_ = expected(opened);
         for (auto& t : tracks_) t = {};
@@ -69,23 +71,21 @@ private:
         int64_t shift = 0;       // this track's own correction after a clock change
     };
 
-    int64_t expected(int64_t now) const { return started_ ? last_out_ + (now - last_now_) : 0; }
+    int64_t expected(int64_t now) const { return last_out_ + (now - last_now_); }
 
     int64_t emit(State& t, int64_t out, int64_t now) {
         t.out = out;
         t.out_now = now;
-        last_out_ = started_ ? std::max(last_out_, out) : out;
+        last_out_ = std::max(last_out_, out);
         last_now_ = now;
-        started_ = true;
         return out;
     }
 
     State tracks_[2];
-    bool started_ = false;
     bool rebase_ = false;
     int64_t base_ = 0;           // where the new connection starts, until rebase_ is done
     int64_t offset_ = 0;
-    int64_t last_out_ = 0, last_now_ = 0;
+    int64_t last_out_ = 0, last_now_;
 };
 
 }  // namespace zm::capture

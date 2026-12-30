@@ -226,3 +226,20 @@ TEST(StoreFaults, EventClipContinuesAfterReconnect) {
     // 5 s of post-roll, about 2 s of it before the reconnect.
     EXPECT_NEAR(saved[1]["duration"].get<double>(), 3.0, 0.3);
 }
+
+// A stream that took a while to connect does not start near zero, and an alarm on
+// the camera's other stream may come before its first picture.
+TEST(StoreFaults, AlarmBeforeTheFirstPictureOfALateStreamIsRecorded) {
+    const Clip clip = encode_clip(96, 64, 48);
+    TempRoot root("late");
+    StoreNode store({{"mode", "event"}, {"root", root.path.generic_string()}, {"monitor_id", 7},
+                     {"stream_filter", {0}}, {"pre_roll_sec", 1}, {"post_roll_sec", 5}, {"max_buffer_sec", 3}});
+    store.event(metadata(0, clip, 2));
+    store.event({{"type", "motion"}, {"stream_id", 1}, {"score", 40}});
+    for (int n = 0; n < 192; ++n) store.packet(0, clip.packets[n % 48], 30000000 + n * kFrame);
+    store.stop();
+
+    const auto saved = store.named("EventClip");
+    ASSERT_EQ(saved.size(), 1u);
+    EXPECT_NEAR(saved[0]["duration"].get<double>(), 5.0, 0.3);
+}

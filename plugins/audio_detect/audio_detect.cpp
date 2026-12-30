@@ -96,6 +96,7 @@ struct AudioDetectCtx {
     AVPacket* pkt = nullptr;
     AVFrame* frame = nullptr;
     uint32_t streamId = 0;      // the one stream codecCtx decodes
+    uint64_t lastHeardUsec = 0; // pts of its last packet
     bool warnedStream = false;
     int swrInRate = 0;          // last configured input rate (re-init on change)
     AVSampleFormat swrInFmt = AV_SAMPLE_FMT_NONE;
@@ -209,19 +210,38 @@ static void audio_meta_cb(void* user, const char* json_event) {
     }
 }
 
-// Lazily create the audio decoder for a stream, preferring the auto-detected
+// How long the stream in use may send nothing before another may take its place.
+constexpr uint64_t kQuietUsec = 30000000;
+
+static void closeAudioDecoder(AudioDetectCtx* ctx) {
+    if (ctx->swr) swr_free(&ctx->swr);
+    if (ctx->codecCtx) avcodec_free_context(&ctx->codecCtx);
+    ctx->samples.clear();
+}
+
+// Lazily create the audio decoder for a frame's stream, preferring the auto-detected
 // codec id, else the configured fallback. Returns true once a decoder is open for
-// that stream. The first stream to get one keeps it: two streams, such as a camera's
-// main and sub stream, are the same sound twice and must not share a window.
-static bool ensureAudioDecoder(AudioDetectCtx* ctx, uint32_t stream_id) {
+// that stream. The first stream to get one keeps it while it sends sound: two streams,
+// such as a camera's main and sub stream, are the same sound twice and must not share
+// a window.
+static bool ensureAudioDecoder(AudioDetectCtx* ctx, const zm_frame_hdr_t* hdr) {
+    const uint32_t stream_id = hdr->stream_id;
     if (ctx->codecCtx) {
-        if (stream_id == ctx->streamId) return true;
-        if (!ctx->warnedStream) {
-            ZM_LOG_INFO("audio_detect: streams %u and %u both carry sound; using %u only "
-                        "(audio_stream_id chooses another)", ctx->streamId, stream_id, ctx->streamId);
-            ctx->warnedStream = true;
+        if (stream_id == ctx->streamId) {
+            ctx->lastHeardUsec = hdr->pts_usec;
+            return true;
         }
-        return false;
+        if (hdr->pts_usec <= ctx->lastHeardUsec + kQuietUsec) {
+            if (!ctx->warnedStream) {
+                ZM_LOG_INFO("audio_detect: streams %u and %u both carry sound; using %u only "
+                            "(audio_stream_id chooses another)", ctx->streamId, stream_id, ctx->streamId);
+                ctx->warnedStream = true;
+            }
+            return false;
+        }
+        ZM_LOG_INFO("audio_detect: stream %u has sent no sound for %d s; moving to stream %u",
+                    ctx->streamId, static_cast<int>(kQuietUsec / 1000000), stream_id);
+        closeAudioDecoder(ctx);
     }
     AudioStream info;
     if (ctx->meta) {
@@ -258,13 +278,9 @@ static bool ensureAudioDecoder(AudioDetectCtx* ctx, uint32_t stream_id) {
         return false;
     }
     ctx->streamId = stream_id;
+    ctx->lastHeardUsec = hdr->pts_usec;
     ZM_LOG_INFO("audio_detect: decoder ready codec=%s (%s)",
                 dec->name ? dec->name : "?", ctx->autoCodec ? "auto" : "configured");
-    if (ctx->host && ctx->host->unsubscribe_evt && ctx->metaSub) {
-        ctx->host->unsubscribe_evt(ctx->hostCtx, ctx->metaSub);
-        ctx->metaSub = nullptr;
-        if (ctx->meta) ctx->meta->running.store(false);
-    }
     return true;
 }
 
@@ -588,13 +604,11 @@ static void audio_detect_stop(zm_plugin_t* plugin) {
     if (ctx->host && ctx->host->unsubscribe_evt && ctx->metaSub)
         ctx->host->unsubscribe_evt(ctx->hostCtx, ctx->metaSub);
     if (ctx->meta) ctx->meta->running.store(false);
-    if (ctx->swr) swr_free(&ctx->swr);
-    if (ctx->codecCtx) avcodec_free_context(&ctx->codecCtx);
+    closeAudioDecoder(ctx);
     if (ctx->frame) av_frame_free(&ctx->frame);
     if (ctx->pkt) av_packet_free(&ctx->pkt);
     ctx->session.reset();
     ctx->env.reset();
-    ctx->samples.clear();
     delete ctx;
     plugin->instance = nullptr;
 }
@@ -619,7 +633,7 @@ static void audio_detect_on_frame(zm_plugin_t* plugin, const void* buf, size_t s
         return;
     }
     // Create the decoder on first audio frame (codec auto-detected by now).
-    if (!ensureAudioDecoder(ctx, hdr->stream_id)) {
+    if (!ensureAudioDecoder(ctx, hdr)) {
         forwardFrame(ctx, buf, size);
         return;
     }

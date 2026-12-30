@@ -1,15 +1,13 @@
 // Drives the built plugin through its C ABI with a stub host. The models in
 // tests/data score each class by how loud that band of the spectrogram is.
-#include "zm/dl_compat.hpp"
-#include "zm_plugin.h"
+#include "../../common/tests/loaded_plugin.hpp"
 
 #include <gtest/gtest.h>
-#include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
-#include <filesystem>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -18,51 +16,18 @@ extern "C" {
 #include <libavcodec/codec_id.h>
 }
 
-namespace fs = std::filesystem;
 using json = nlohmann::json;
 
 namespace {
 
-struct Host {
-    void* handle = nullptr;
-    zm_plugin_t plugin{};
-    zm_host_api_t api{};
-    void (*cb)(void*, const char*) = nullptr;
-    void* user = nullptr;
-    std::vector<json> published;
-    std::string logs;
-    std::size_t forwarded = 0;
-
-    static Host* self(void* h) { return static_cast<Host*>(h); }
-
-    bool start(const json& cfg) {
-        const fs::path p = fs::path(TEST_CMAKE_BINARY_DIR) / "plugins" / "audio_detect" / (std::string("audio_detect") + ZM_PLUGIN_EXT);
-        handle = zm_dlopen(p.string().c_str());
-        if (!handle) return false;
-        auto init = (void (*)(zm_plugin_t*))zm_dlsym(handle, "zm_plugin_init");
-        if (!init) return false;
-        init(&plugin);
-        api.log = [](void* h, zm_log_level_t, const char* m) { self(h)->logs += std::string(m) + "\n"; };
-        api.publish_evt = [](void* h, const char* e) { self(h)->published.push_back(json::parse(e)); };
-        api.on_frame = [](void* h, const void*, size_t) { ++self(h)->forwarded; };
-        api.subscribe_evt = [](void* h, void (*cb)(void*, const char*), void* user) -> void* {
-            self(h)->cb = cb; self(h)->user = user; return h;
-        };
-        api.unsubscribe_evt = [](void* h, void*) { self(h)->cb = nullptr; };
-        return plugin.start(&plugin, &api, this, cfg.dump().c_str()) == 0;
-    }
-    ~Host() {
-        if (!handle) return;
-        if (plugin.instance) plugin.stop(&plugin);
-        zm_dlclose(handle);
-    }
+struct Host : LoadedPlugin {
+    bool start(const json& cfg) { return load("audio_detect", cfg); }
 
     // What the capture says about a stream's sound before it sends any.
     void announce(uint32_t stream, int rate, int channels) {
-        if (cb)   // the plugin stops listening once its decoder is open
-            cb(user, json{{"event", "StreamMetadata"}, {"media", "audio"}, {"stream_id", stream},
-                          {"codec_id", static_cast<int>(AV_CODEC_ID_PCM_S16LE)},
-                          {"sample_rate", rate}, {"channels", channels}, {"extradata", ""}}.dump().c_str());
+        send({{"event", "StreamMetadata"}, {"media", "audio"}, {"stream_id", stream},
+              {"codec_id", static_cast<int>(AV_CODEC_ID_PCM_S16LE)},
+              {"sample_rate", rate}, {"channels", channels}, {"extradata", ""}});
     }
 
     // Packet number `p` of a tone: 20 ms of 16-bit PCM.
@@ -90,7 +55,7 @@ struct Host {
 
     int logged(const std::string& text) const {
         int n = 0;
-        for (auto at = logs.find(text); at != std::string::npos; at = logs.find(text, at + 1)) ++n;
+        for (auto at = log.find(text); at != std::string::npos; at = log.find(text, at + 1)) ++n;
         return n;
     }
 };
@@ -112,7 +77,7 @@ TEST(AudioDetectPlugin, FeedsLogMelModelsOfEitherShape) {
         cfg["n_mels"] = bands;
         ASSERT_TRUE(h.start(cfg));
         h.tone(1000, 16000, 1, 2);
-        ASSERT_EQ(h.published.size(), 2u) << h.logs;
+        ASSERT_EQ(h.published.size(), 2u) << h.log;
         EXPECT_EQ(h.published[0]["type"], "audio_event");
         EXPECT_EQ(h.published[0]["events"][0]["label"], want);
         EXPECT_EQ(h.forwarded, 100u);
@@ -125,7 +90,7 @@ TEST(AudioDetectPlugin, UsesTheSampleRateAndChannelsTheCaptureGives) {
         Host h;
         ASSERT_TRUE(h.start(config("logmel", "loudest_band_3d.onnx")));
         h.tone(1000, 8000, channels, 2.1);   // the resampler holds back a few samples
-        ASSERT_EQ(h.published.size(), 2u) << channels << " channel(s)\n" << h.logs;
+        ASSERT_EQ(h.published.size(), 2u) << channels << " channel(s)\n" << h.log;
         EXPECT_EQ(h.published[0]["events"][0]["label"], "Crying");
     }
 }
@@ -135,7 +100,7 @@ TEST(AudioDetectPlugin, CedModelGetsItsSpectrogram) {
     Host h;
     ASSERT_TRUE(h.start(config("ced", "loudest_band_3d.onnx")));
     h.tone(1000, 16000, 1, 2);
-    ASSERT_EQ(h.published.size(), 2u) << h.logs;
+    ASSERT_EQ(h.published.size(), 2u) << h.log;
     EXPECT_EQ(h.published[0]["events"][0]["label"], "Crying");
     // The band's mean level from CED's own feature extractor, in decibels.
     EXPECT_NEAR(h.published[0]["events"][0]["confidence"].get<double>(), 30.41, 0.01);
@@ -151,7 +116,7 @@ TEST(AudioDetectPlugin, EfficientAtModelGetsItsSpectrogramWhateverTheConfigSays)
     h.tone(1000, 16000, 1, 9.9);
     EXPECT_TRUE(h.published.empty());   // on less than 10 s it reports noise at confidence 1.0
     h.tone(1000, 16000, 1, 0.2);
-    ASSERT_EQ(h.published.size(), 1u) << h.logs;
+    ASSERT_EQ(h.published.size(), 1u) << h.log;
     EXPECT_EQ(h.published[0]["events"][0]["label"], "Rapping");
 }
 
@@ -161,7 +126,7 @@ TEST(AudioDetectPlugin, NamesClassesFromTheConfigWhenItHasLabels) {
     cfg["labels"] = json::array({"only one name"});
     ASSERT_TRUE(h.start(cfg));
     h.tone(1000, 16000, 1, 1);
-    ASSERT_EQ(h.published.size(), 1u) << h.logs;
+    ASSERT_EQ(h.published.size(), 1u) << h.log;
     EXPECT_EQ(h.published[0]["events"][0]["label"], "class_22");
 }
 
@@ -171,7 +136,7 @@ TEST(AudioDetectPlugin, AWindowTooShortForOneSpectrumIsLengthened) {
     cfg["window_sec"] = 0.001;
     ASSERT_TRUE(h.start(cfg));
     h.tone(1000, 16000, 1, 1);
-    EXPECT_FALSE(h.published.empty()) << h.logs;
+    EXPECT_FALSE(h.published.empty()) << h.log;
 }
 
 // The loudest_band models with the name of band 22, the loudest at 1 kHz, changed.
@@ -190,7 +155,7 @@ TEST(AudioDetectPlugin, SilenceIsNotReportedUnlessAskedFor) {
         if (wanted) cfg["ignore"] = json::array();
         ASSERT_TRUE(h.start(cfg));
         h.tone(1000, 16000, 1, 1);
-        ASSERT_EQ(h.published.size(), wanted ? 1u : 0u) << h.logs;
+        ASSERT_EQ(h.published.size(), wanted ? 1u : 0u) << h.log;
         if (wanted) EXPECT_EQ(h.published[0]["events"][0]["label"], "Silence");
     }
 }
@@ -200,7 +165,7 @@ TEST(AudioDetectPlugin, AnIgnoredSoundLeavesRoomForTheNextBest) {
     auto cfg = namedBand22("Silence");   // top_k is 1
     ASSERT_TRUE(h.start(cfg));
     h.tone(1000, 16000, 1, 1);
-    ASSERT_EQ(h.published.size(), 1u) << h.logs;
+    ASSERT_EQ(h.published.size(), 1u) << h.log;
     ASSERT_EQ(h.published[0]["events"].size(), 1u);
     EXPECT_EQ(h.published[0]["events"][0]["label"], "band 21");
 }
@@ -211,8 +176,8 @@ TEST(AudioDetectPlugin, WarnsOnceAboutAnIgnoredNameTheModelDoesNotHave) {
     cfg["ignore"] = {"Crying", "Scilence"};
     ASSERT_TRUE(h.start(cfg));
     h.tone(1000, 16000, 1, 2);
-    EXPECT_EQ(h.logged("Scilence"), 1) << h.logs;
-    EXPECT_EQ(h.logged("Crying"), 0) << h.logs;
+    EXPECT_EQ(h.logged("Scilence"), 1) << h.log;
+    EXPECT_EQ(h.logged("Crying"), 0) << h.log;
     for (const auto& e : h.published) EXPECT_NE(e["events"][0]["label"], "Crying");
 }
 
@@ -222,7 +187,7 @@ TEST(AudioDetectPlugin, DoesNotWarnThatAModelHasNoSilence) {
     ASSERT_TRUE(h.start(namedBand22("a tone")));
     h.tone(1000, 16000, 1, 1);
     EXPECT_EQ(h.published.size(), 1u);
-    EXPECT_EQ(h.logged("Silence"), 0) << h.logs;
+    EXPECT_EQ(h.logged("Silence"), 0) << h.log;
 }
 
 // Main and sub stream of one camera, both with sound.
@@ -235,12 +200,12 @@ TEST(AudioDetectPlugin, ListensToOneStreamWhenTwoCarrySound) {
         h.packet(1, 1000, 16000, 1, p);
         h.packet(0, 3000, 8000, 1, p);
     }
-    ASSERT_EQ(h.published.size(), 2u) << h.logs;   // 2 s of sound, a 1 s window
+    ASSERT_EQ(h.published.size(), 2u) << h.log;   // 2 s of sound, a 1 s window
     for (const auto& e : h.published) {
         EXPECT_EQ(e["stream_id"], 1);
         EXPECT_EQ(e["events"][0]["label"], "Crying");
     }
-    EXPECT_EQ(h.logged("both carry sound"), 1) << h.logs;
+    EXPECT_EQ(h.logged("both carry sound"), 1) << h.log;
     EXPECT_EQ(h.forwarded, 200u);
 }
 
@@ -255,8 +220,52 @@ TEST(AudioDetectPlugin, DecodesTheChosenStreamWithItsOwnSettings) {
         h.packet(1, 3000, 8000, 1, p);
         h.packet(0, 1000, 16000, 1, p);
     }
-    ASSERT_EQ(h.published.size(), 2u) << h.logs;
+    ASSERT_EQ(h.published.size(), 2u) << h.log;
     EXPECT_EQ(h.published[0]["stream_id"], 0);
     EXPECT_EQ(h.published[0]["events"][0]["label"], "Crying");
-    EXPECT_EQ(h.logged("both carry sound"), 0) << h.logs;   // the config already chose
+    EXPECT_EQ(h.logged("both carry sound"), 0) << h.log;   // the config already chose
+}
+
+// The stream in use goes away. The other one is not there from the start, so what the
+// capture says about it comes long after the first decoder opened.
+TEST(AudioDetectPlugin, MovesOnWhenItsStreamHasBeenQuietForThirtySeconds) {
+    Host h;
+    ASSERT_TRUE(h.start(config("ced", "loudest_band_3d.onnx")));
+    const auto second = [&](uint32_t stream, double hz, int rate, int at) {
+        for (int p = 0; p < 50; ++p) h.packet(stream, hz, rate, 1, at * 50 + p);
+    };
+    const auto heard = [&](uint32_t stream) {
+        return std::count_if(h.published.begin(), h.published.end(), [&](const json& e) { return e["stream_id"] == stream; });
+    };
+    h.announce(0, 8000, 1);
+    for (int t = 0; t < 5; ++t) second(0, 1000, 8000, t);
+    const auto first = heard(0);
+    EXPECT_GE(first, 4);   // the resampler holds back a few samples
+
+    h.announce(1, 16000, 1);
+    for (int t = 5; t < 34; ++t) second(1, 1000, 16000, t);
+    EXPECT_EQ(heard(1), 0) << h.log;
+    for (int t = 34; t < 45; ++t) second(1, 1000, 16000, t);
+    EXPECT_GE(heard(1), 9) << h.log;
+    EXPECT_EQ(h.published.back()["events"][0]["label"], "Crying");   // with its own sample rate
+    EXPECT_EQ(h.logged("moving to stream 1"), 1) << h.log;
+
+    // The first stream is back. Both work, so it stays where it is.
+    const auto before = heard(1);
+    for (int t = 45; t < 145; ++t) { second(0, 1000, 8000, t); second(1, 1000, 16000, t); }
+    EXPECT_EQ(heard(0), first) << h.log;
+    EXPECT_EQ(heard(1), before + 100);
+    EXPECT_EQ(h.logged("moving to stream"), 1) << h.log;
+}
+
+TEST(AudioDetectPlugin, NeverLeavesTheStreamTheConfigNames) {
+    Host h;
+    auto cfg = config("ced", "loudest_band_3d.onnx");
+    cfg["audio_stream_id"] = 0;
+    ASSERT_TRUE(h.start(cfg));
+    h.announce(0, 16000, 1);
+    h.announce(1, 16000, 1);
+    h.packet(0, 1000, 16000, 1, 0);
+    for (int p = 0; p < 60 * 50; ++p) h.packet(1, 1000, 16000, 1, p);
+    EXPECT_TRUE(h.published.empty()) << h.log;
 }

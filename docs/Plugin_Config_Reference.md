@@ -95,7 +95,8 @@ optional with the defaults shown. Common keys:
   `transport` ("tcp"), `hw_decode` (false), `forward_audio` (true),
   `max_retry_attempts` (-1 = forever; counts consecutive failures),
   `read_timeout_ms` (10000: a camera that doesn't answer, or sends no video, for
-  this long is disconnected and tried again). Frame times are one steady timeline:
+  this long is disconnected and tried again). Frame times count from when the
+  capture started, on all its streams, so they can be compared between streams:
   they carry on by the time that really passed when a camera reconnects or its
   clock is set, with sound and picture kept in step. Network
   failures back off 1 s → 30 s; a 401/403 backs off 60 s → 15 min so a wrong
@@ -339,11 +340,11 @@ the log says which kind was found.
     [open-image-models](https://github.com/ankandrew/open-image-models) to find plates, and
     `cct_s_v2_global.onnx` from [fast-plate-ocr](https://github.com/ankandrew/fast-plate-ocr) to read
     them. zm-next ships neither.
-- **audio_detect** — `model_path`, `codec` ("aac"), `audio_stream_id` (-1=the first with sound),
-  `sample_rate` (16000), `window_sec` (1.0), `hop_sec` (0.5),
-  `conf_threshold` (0.4), `top_k` (3), `labels` (empty = AudioSet's 527 names if the model has that
-  many outputs), `ignore` (["Silence"]; names never reported, spelled as in `labels`, [] = none).
-  `input_type` is what the ONNX file takes:
+- **audio_detect** — `model_path`, `codec` ("aac"), `audio_stream_id` (-1=the first with sound,
+  or another once that has sent none for 30 s), `sample_rate` (16000), `window_sec` (1.0),
+  `hop_sec` (0.5), `conf_threshold` (0.4), `top_k` (3), `labels` (empty = AudioSet's 527 names if the
+  model has that many outputs), `ignore` (["Silence"]; names never reported, spelled as in `labels`,
+  [] = none). `input_type` is what the ONNX file takes:
   - `waveform` (default): the sound itself. YAMNet, and the CED files its authors publish.
   - `ced`: CED's spectrogram, `[1, 64, frames]`, for a CED file exported without its front end.
   - `efficientat`: EfficientAT's spectrogram, `[1, 1, 128, frames]`. Its own code outputs logits, so
