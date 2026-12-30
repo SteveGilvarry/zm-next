@@ -2,6 +2,7 @@
 #include "stream_choice.hpp"
 #include <zm_plugin.h>
 #include <nlohmann/json.hpp>
+#include <array>
 #include <cstring>
 #include <vector>
 #include <string>
@@ -86,7 +87,7 @@ struct StreamDecoder {
     int sws_src_w = 0, sws_src_h = 0;    // what sws_ctx was built for
     AVPixelFormat sws_src_fmt = AV_PIX_FMT_NONE;
     int sws_dst_w = 0, sws_dst_h = 0;
-    int announced_w = 0, announced_h = 0; // last DecodedFormat published
+    std::array<int, 5> announced{};       // last DecodedFormat published
     AVFrame* sw_frame = nullptr;         // for downloading or converting a frame
     int decode_errors = 0;
     int frames_decoded = 0;
@@ -494,6 +495,7 @@ static void process_on_frame(zm_plugin_t* plugin, const void* buf, size_t size) 
     // returns it as best_effort_timestamp on the decoded frame; otherwise every
     // downstream consumer (motion, detect, store) sees AV_NOPTS_VALUE.
     pkt->pts = pkt->dts = static_cast<int64_t>(hdr->pts_usec);
+    if (hdr->flags & ZM_FLAG_HIDDEN) pkt->flags |= AV_PKT_FLAG_DISCARD;
 
     int ret = avcodec_send_packet(dec->codec_ctx, pkt);
     if (ret < 0) {
@@ -510,6 +512,13 @@ static void process_on_frame(zm_plugin_t* plugin, const void* buf, size_t size) 
     
     av_packet_free(&pkt);
     send_decoded(ctx, dec, hdr);
+}
+
+// Whether the video itself carries a mark that tells a player to turn or flip it.
+static bool is_turned(const AVFrame* f) {
+    const AVFrameSideData* sd = av_frame_get_side_data(f, AV_FRAME_DATA_DISPLAYMATRIX);
+    constexpr int32_t kAsStored[9] = {1 << 16, 0, 0, 0, 1 << 16, 0, 0, 0, 1 << 30};
+    return sd && (sd->size < sizeof(kAsStored) || std::memcmp(sd->data, kAsStored, sizeof(kAsStored)) != 0);
 }
 
 // Pass on every picture the decoder has ready, as `hdr`'s stream.
@@ -752,13 +761,16 @@ static void send_decoded(DecoderCtx* ctx, StreamDecoder* dec, const zm_frame_hdr
         out_hdr.pts_usec = avf->best_effort_timestamp;
 
         // A frame carries no dimensions, so say what this stream's frames are
-        // before the first one goes out, and again if the size changes.
-        if ((dec->announced_w != out_w || dec->announced_h != out_h) && ctx->host && ctx->host->publish_evt) {
-            dec->announced_w = out_w;
-            dec->announced_h = out_h;
+        // before the first one goes out, and again if the size changes. The source's
+        // size is before scaling, and "turned" says that a player turns or flips it.
+        const std::array<int, 5> format{out_w, out_h, w, h, is_turned(avf)};
+        if (dec->announced != format && ctx->host && ctx->host->publish_evt) {
+            dec->announced = format;
             std::ostringstream ev;
             ev << "{\"event\":\"DecodedFormat\",\"stream_id\":" << hdr->stream_id << ",\"width\":" << out_w
-               << ",\"height\":" << out_h << ",\"format\":\"" << av_get_pix_fmt_name(ctx->out_pix_fmt) << "\"}";
+               << ",\"height\":" << out_h << ",\"format\":\"" << av_get_pix_fmt_name(ctx->out_pix_fmt)
+               << "\",\"source_width\":" << w << ",\"source_height\":" << h
+               << ",\"turned\":" << (format[4] ? "true" : "false") << "}";
             ctx->host->publish_evt(ctx->host_ctx, ev.str().c_str());
         }
         

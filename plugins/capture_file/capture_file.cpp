@@ -52,7 +52,7 @@ struct CaptureFileContext {
     std::atomic<bool> running{false};
 
     uint64_t frames_emitted = 0;
-    uint64_t video_emitted = 0;
+    uint64_t video_emitted = 0;   // pictures to show
 
     // Loop replay must present a MONOTONIC timeline: seeking back to the start
     // resets packet PTS to ~0, which would make downstream PTS go backwards (and
@@ -125,7 +125,9 @@ void emit_packet(CaptureFileContext* ctx, AVPacket* pkt, AVStream* stream, bool 
     hdr.hw_type = is_audio ? ZM_FRAME_COMPRESSED_AUDIO : ZM_FRAME_COMPRESSED;
     hdr.handle = reinterpret_cast<uint64_t>(pkt->data);
     hdr.bytes = static_cast<uint32_t>(pkt->size);
-    hdr.flags = (pkt->flags & AV_PKT_FLAG_KEY) ? 1u : 0u;
+    hdr.flags = (pkt->flags & AV_PKT_FLAG_KEY) ? ZM_FLAG_KEYFRAME : 0u;
+    // Cut off at the start without encoding again: a player doesn't show these.
+    if (pkt->flags & AV_PKT_FLAG_DISCARD) hdr.flags |= ZM_FLAG_HIDDEN;
 
     int64_t base_usec;
     if (pkt->pts != AV_NOPTS_VALUE && stream->time_base.den > 0) {
@@ -147,7 +149,7 @@ void emit_packet(CaptureFileContext* ctx, AVPacket* pkt, AVStream* stream, bool 
 
     ctx->host_api->on_frame(ctx->host_ctx, frame_buf.data(), frame_buf.size());
     ctx->frames_emitted++;
-    if (!is_audio) ctx->video_emitted++;
+    if (!is_audio && !(hdr.flags & ZM_FLAG_HIDDEN)) ctx->video_emitted++;
 }
 
 // Replay loop: demux video packets and forward them, optionally pacing to PTS
