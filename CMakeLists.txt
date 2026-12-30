@@ -229,6 +229,13 @@ target_link_libraries(test_redact_plan PRIVATE GTest::gtest_main)
 target_compile_features(test_redact_plan PRIVATE cxx_std_20)
 add_test(NAME RedactPlanTest COMMAND $<TARGET_FILE:test_redact_plan>)
 
+# The check of a finished copy, and what a model file says its classes are.
+add_executable(test_redact_check src/redact/tests/test_redact_check.cpp)
+target_include_directories(test_redact_check PRIVATE plugins/privacy_mask)
+target_link_libraries(test_redact_check PRIVATE GTest::gtest_main nlohmann_json::nlohmann_json)
+target_compile_features(test_redact_check PRIVATE cxx_std_20)
+add_test(NAME RedactCheckTest COMMAND $<TARGET_FILE:test_redact_check>)
+
 # wl_dump: live worker-socket probe — connects as a canonical consumer and prints
 # every framed message (Hello / Media / Keyframe / Stats / Event / Bye).
 add_executable(wl_dump tools/wl_dump.cpp)

@@ -43,8 +43,13 @@ struct Out {
 };
 
 Owned<AVFormatContext> open(const std::string& file) {
+    // FFmpeg goes by the content: a text file can be a list that names other files.
+    AVDictionary* opts = nullptr;
+    av_dict_set(&opts, "format_whitelist", "mov,mp4,matroska,webm,mpegts,mpeg,avi,flv,asf,ogg", 0);
     AVFormatContext* raw = nullptr;
-    check(avformat_open_input(&raw, file.c_str(), nullptr, nullptr), "the recording can't be opened");
+    const int opened = avformat_open_input(&raw, file.c_str(), nullptr, &opts);
+    av_dict_free(&opts);
+    check(opened, "the recording can't be opened");
     Owned<AVFormatContext> in(raw);
     check(avformat_find_stream_info(raw, nullptr), "the recording can't be read");
     return in;
@@ -104,8 +109,11 @@ void read_pictures(const std::string& file, const std::function<bool(const Pictu
             p.pts_usec = av_rescale_q(frame->best_effort_timestamp, s->time_base, kMicro);
             p.width = frame->width;
             p.height = frame->height;
-            p.luma = frame->data[0];
-            p.stride = frame->linesize[0];
+            p.yuv420 = frame->format == AV_PIX_FMT_YUV420P || frame->format == AV_PIX_FMT_YUVJ420P;
+            for (int c = 0; c < 3; ++c) {
+                p.plane[c] = frame->data[c];
+                p.stride[c] = frame->linesize[c];
+            }
             p.rgb = [&](int max_width, std::vector<uint8_t>& rgb, int& w, int& h) {
                 w = std::min(max_width, frame->width);
                 h = std::max(1, static_cast<int>(std::lround(static_cast<double>(frame->height) * w / frame->width)));
@@ -128,22 +136,19 @@ void read_pictures(const std::string& file, const std::function<bool(const Pictu
     if (more && avcodec_send_packet(dec.get(), nullptr) == 0) drain();
 }
 
-std::string write_copy(const std::string& masked, const std::string& original, bool sound, const std::string& base) {
+std::string write_copy(const std::string& masked, const std::string& original, bool sound, const std::string& file) {
     const auto video = open(masked);
     const int v = find(video.get(), AVMEDIA_TYPE_VIDEO);
     if (v < 0) throw std::runtime_error("the masked video is empty");
-    Owned<AVFormatContext> other;
-    int a = -1;
-    if (sound) {
-        other = open(original);
-        a = find(other.get(), AVMEDIA_TYPE_AUDIO);
-    }
+    const auto other = open(original);
+    const int ov = find(other.get(), AVMEDIA_TYPE_VIDEO);
+    if (ov < 0) throw std::runtime_error("the recording has no video");
+    const int a = sound ? find(other.get(), AVMEDIA_TYPE_AUDIO) : -1;
 
     // MP4 plays everywhere. It can't hold every kind of sound a camera sends.
     const AVOutputFormat* mp4 = av_guess_format("mp4", nullptr, nullptr);
     const bool fits = mp4 && (a < 0 || avformat_query_codec(mp4, other->streams[a]->codecpar->codec_id,
                                                             FF_COMPLIANCE_NORMAL) == 1);
-    const std::string file = base + (fits ? ".mp4" : ".mkv");
     Out out;
     check(avformat_alloc_output_context2(&out.ctx, nullptr, fits ? "mp4" : "matroska", file.c_str()),
           "the copy can't be made");
@@ -157,6 +162,8 @@ std::string write_copy(const std::string& masked, const std::string& original, b
         return to;
     };
     AVStream* to_video = add(video->streams[v]);
+    to_video->sample_aspect_ratio = to_video->codecpar->sample_aspect_ratio =
+        av_guess_sample_aspect_ratio(other.get(), other->streams[ov], nullptr);
     AVStream* to_sound = a >= 0 ? add(other->streams[a]) : nullptr;
     check(avio_open(&out.ctx->pb, file.c_str(), AVIO_FLAG_WRITE), "the copy can't be written");
     AVDictionary* opts = nullptr;
@@ -168,8 +175,7 @@ std::string write_copy(const std::string& masked, const std::string& original, b
     // The masked video starts at zero. The sound's zero is the original's first picture.
     int64_t sound_zero = 0;
     if (a >= 0) {
-        const int ov = find(other.get(), AVMEDIA_TYPE_VIDEO);
-        const int64_t start = ov >= 0 ? other->streams[ov]->start_time : AV_NOPTS_VALUE;
+        const int64_t start = other->streams[ov]->start_time;
         if (start != AV_NOPTS_VALUE) sound_zero = av_rescale_q(start, other->streams[ov]->time_base, other->streams[a]->time_base);
     }
     int64_t video_zero = AV_NOPTS_VALUE;
@@ -206,7 +212,39 @@ std::string write_copy(const std::string& masked, const std::string& original, b
     }
     check(av_write_trailer(out.ctx), "the copy can't be finished");
     check(avio_closep(&out.ctx->pb), "the copy can't be finished");
-    return file;
+    return fits ? ".mp4" : ".mkv";
+}
+
+std::vector<int> write_sample(const std::string& video, const std::string& file) {
+    const auto in = open(video);
+    const int v = find(in.get(), AVMEDIA_TYPE_VIDEO);
+    if (v < 0) throw std::runtime_error("the copy has no video");
+    Out out;
+    check(avformat_alloc_output_context2(&out.ctx, nullptr, "matroska", file.c_str()), "the sample can't be made");
+    AVStream* to = avformat_new_stream(out.ctx, nullptr);
+    if (!to) throw std::runtime_error("the sample can't be made");
+    check(avcodec_parameters_copy(to->codecpar, in->streams[v]->codecpar), "the sample can't be made");
+    to->codecpar->codec_tag = 0;
+    to->time_base = {1, 1000};
+    check(avio_open(&out.ctx->pb, file.c_str(), AVIO_FLAG_WRITE), "the sample can't be written");
+    check(avformat_write_header(out.ctx, nullptr), "the sample can't be written");
+    std::vector<int> places;
+    Owned<AVPacket> p(av_packet_alloc());
+    for (int n = 0; av_read_frame(in.get(), p.get()) >= 0; av_packet_unref(p.get())) {
+        if (p->stream_index != v) continue;
+        if (p->flags & AV_PKT_FLAG_KEY) {
+            p->pts = p->dts = av_rescale_q(static_cast<int64_t>(places.size()), {1, 1}, to->time_base);
+            p->duration = 0;
+            p->stream_index = to->index;
+            p->pos = -1;
+            check(av_write_frame(out.ctx, p.get()), "the sample can't be written");
+            places.push_back(n);
+        }
+        ++n;
+    }
+    check(av_write_trailer(out.ctx), "the sample can't be finished");
+    check(avio_closep(&out.ctx->pb), "the sample can't be finished");
+    return places;
 }
 
 }  // namespace zm::redact

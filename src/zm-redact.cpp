@@ -9,11 +9,14 @@
 //   mask:  capture_file -> decode_ffmpeg -> privacy_mask -> encode_ffmpeg -> store
 //
 // Between the two, redact_plan.hpp works out what to cover on each frame. Last,
-// the finished copy is read back and compared with that plan.
+// the finished copy is read back twice: check_copy.hpp compares its pixels with the
+// plan, and the detector looks through a sample of it for anyone the plan missed.
 //
 // Nothing that looks redacted may leave here unless it is. Every doubt is an
 // error, and an error leaves no copy behind.
 
+#include "redact/check_copy.hpp"
+#include "redact/model_classes.hpp"
 #include "redact/recording.hpp"
 #include "redact/redact_plan.hpp"
 
@@ -31,6 +34,7 @@
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
+#include <csignal>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -41,6 +45,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <unistd.h>
 #include <vector>
 
@@ -51,6 +56,7 @@ using namespace zm::redact;
 namespace {
 
 constexpr double kMostUnchecked = 0.1;   // of the frames, before the job fails
+constexpr const char* kTurned = "a player turns or flips this recording before it shows it, which can't be redacted yet";
 
 [[noreturn]] void fail(const std::string& why) { throw std::runtime_error(why); }
 
@@ -63,10 +69,11 @@ public:
         out_ = fdopen(dup(1), "w");
         dup2(2, 1);
     }
-    void line(const json& j) {
+    // False when it could not be written.
+    bool line(const json& j) {
         std::lock_guard<std::mutex> lock(mutex_);
-        std::fprintf(out_, "%s\n", j.dump(-1, ' ', false, json::error_handler_t::replace).c_str());
-        std::fflush(out_);
+        return std::fprintf(out_, "%s\n", j.dump(-1, ' ', false, json::error_handler_t::replace).c_str()) >= 0 &&
+               std::fflush(out_) == 0;
     }
     // `part` of the stage that runs from `from` to `to` of the whole job.
     void progress(const char* stage, double from, double to, double part) {
@@ -135,11 +142,6 @@ Job read_job(std::istream& in) {
     // model it runs, which decides the scores that count, so this loads its own.
     job.objects.erase("class_filter");
     job.objects.erase("infer_endpoint");
-    if (const auto names = job.objects.value("class_names", std::vector<std::string>()); !names.empty()) {
-        const auto knows = [&](const std::string& name) { return std::find(names.begin(), names.end(), name) != names.end(); };
-        if ((job.choice.people || job.choice.faces) && !knows("person")) fail("the object detection model doesn't find people");
-        if ((job.choice.vehicles || job.choice.plates) && !knows("car")) fail("the object detection model doesn't find vehicles");
-    }
     return job;
 }
 
@@ -155,8 +157,9 @@ struct Watch {
 };
 
 // Runs `tree` over the whole of its input, then returns. Throws when the input
-// could not be read to its end or a plugin did not start.
-void run_pipeline(const json& tree, const Watch& watch) {
+// could not be read to its end or a plugin did not start. Without `all` it only
+// starts the plugins and stops them.
+void run_pipeline(const json& tree, const Watch& watch, bool all = true) {
     zm::PipelineLoader loader("");
     if (!loader.loadText(json{{"name", "redact"}, {"root", true}, {"plugins", json::array({tree})}}.dump()))
         fail("the pipeline can't be built");
@@ -166,7 +169,7 @@ void run_pipeline(const json& tree, const Watch& watch) {
     std::mutex mutex;
     std::condition_variable ended;
     bool done = false;
-    std::string trouble;
+    std::string trouble, format;
     int width = 0, height = 0;
     auto& bus = zm::EventBus::instance();
     const auto sub = bus.subscribe("plugin_event", [&](const std::string& text) {
@@ -180,10 +183,13 @@ void run_pipeline(const json& tree, const Watch& watch) {
                     trouble = "the recording can't be read to its end: " + why;
                 ended.notify_all();
             } else if (e.value("event", std::string()) == "DecodedFormat") {
-                const int w = e.value("width", 0), h = e.value("height", 0);
-                if (width && (w != width || h != height)) trouble = "the picture changes size during the recording";
+                // Before scaling: the decoder makes every picture the same size.
+                const int w = e.value("source_width", 0), h = e.value("source_height", 0);
+                if (width && (w != width || h != height)) format = "the picture changes size during the recording";
+                else if (e.value("turned", false)) format = kTurned;
                 width = w;
                 height = h;
+                if (!format.empty()) ended.notify_all();
             }
         }
         if (watch.event) watch.event(e);
@@ -210,12 +216,13 @@ void run_pipeline(const json& tree, const Watch& watch) {
         pm.stopAll();
         fail(name + " did not start");
     }
-    {
+    if (all) {
         std::unique_lock<std::mutex> lock(mutex);
-        ended.wait(lock, [&] { return done; });
+        ended.wait(lock, [&] { return done || !format.empty(); });
     }
     pm.stopAll();
-    if (!trouble.empty()) fail(trouble);
+    if (!format.empty()) fail(format);
+    if (all && !trouble.empty()) fail(trouble);
 }
 
 json capture(const std::string& file) {
@@ -235,6 +242,7 @@ struct Scanned {
     std::map<std::string, std::vector<bool>> checked;   // by detector
     json models = json::object();                       // what made the looks, as models() gives it
     int64_t source_bytes = 0;
+    int64_t lost = 0;                                   // pictures that could not be decoded
 };
 
 const std::map<std::string, Kind> kLabels = {
@@ -263,9 +271,65 @@ std::string object_model_format(const Job& job) {
         format = e.value("model_format", std::string());
         if (e.contains("error")) error = "the object detection model can't be used: " + e.value("error", std::string());
     };
-    run_pipeline(node("capture_file", capture(job.input), json::array({node("detect_onnx", job.objects)})), watch);
+    run_pipeline(node("capture_file", capture(job.input), json::array({node("detect_onnx", job.objects)})), watch, false);
     if (format.empty()) fail(error);
     return format;
+}
+
+const std::vector<std::string> kCoco = {
+    "person", "bicycle", "car", "motorcycle", "airplane", "bus", "train", "truck", "boat"};   // the first of 80
+constexpr int kCocoClasses = 80;
+
+// Makes sure that what the model calls class 0 is what we take it for. The file's own
+// names count. The job can give them for a file that has none.
+void name_classes(const Job& job, const std::string& format, json& cfg) {
+    std::ifstream in(job.objects.at("model_path").get<std::string>(), std::ios::binary);
+    const ModelClasses model = model_classes(in);
+    const auto given = job.objects.value("class_names", std::vector<std::string>());
+    const auto kind = [](const std::string& name) {
+        const auto k = kLabels.find(name);
+        return k == kLabels.end() ? -1 : static_cast<int>(k->second);
+    };
+    int count = 0;   // 0 when the file doesn't tell
+    if (format == "yolox" && model.outputs.size() == 1 && model.outputs[0].size() == 3) count = static_cast<int>(model.outputs[0][2]) - 5;
+    // RF-DETR's outputs are the boxes, 4 wide, and the classes with their gaps.
+    if (format == "rf_detr")
+        for (const auto& shape : model.outputs)
+            if (shape.size() == 3 && shape[2] != 4) count = shape[2] == 91 ? kCocoClasses : static_cast<int>(shape[2]) - 1;
+    if (!model.names.empty()) count = static_cast<int>(model.names.size());
+
+    std::vector<std::string> names = model.names;
+    if (!given.empty()) {
+        if (count > 0 && static_cast<int>(given.size()) != count)
+            fail("class_names has " + std::to_string(given.size()) + " names, but the object detection model has " + std::to_string(count) + " classes");
+        for (size_t i = 0; i < names.size(); ++i)
+            if (kind(names[i]) != kind(given[i]) && (kind(names[i]) >= 0 || kind(given[i]) >= 0))
+                fail("class_names calls class " + std::to_string(i) + " " + given[i] + ", but the object detection model calls it " + names[i]);
+        names = given;
+    }
+    if (names.empty()) {
+        if (count > 0 && count != kCocoClasses)
+            fail("the object detection model has " + std::to_string(count) + " classes and doesn't name them; set class_names");
+        names = kCoco;
+    } else {
+        cfg["class_names"] = names;
+    }
+    const auto knows = [&](const char* name) { return std::find(names.begin(), names.end(), name) != names.end(); };
+    if ((job.choice.people || job.choice.faces) && !knows("person")) fail("the object detection model doesn't find people");
+    if ((job.choice.vehicles || job.choice.plates) && !knows("car")) fail("the object detection model doesn't find vehicles");
+}
+
+// What detect_onnx runs with, for a recording of this size.
+json object_settings(const Job& job, const std::string& format, int w, int h) {
+    json cfg = job.objects;
+    name_classes(job, format, cfg);
+    cfg["frame_width"] = w;
+    cfg["frame_height"] = h;
+    cfg["stream_filter"] = {0};
+    if (!cfg.contains("threads")) cfg["threads"] = job.threads;
+    // A picture much larger than the model's input hides distant people.
+    if (!cfg.contains("tiles")) cfg["tiles"] = std::max(w, h) > 2 * cfg.value("input_size", 640) ? 2 : 1;
+    return cfg;
 }
 
 void scan_with(const Job& job, const Recording& rec, const std::set<std::string>& kinds, Scanned& into, Report& report) {
@@ -278,15 +342,12 @@ void scan_with(const Job& job, const Recording& rec, const std::set<std::string>
     };
     json stages = json::array();
     if (kinds.count("detect_onnx")) {
-        json cfg = sized(job.objects);
         const std::string format = object_model_format(job);
+        json cfg = object_settings(job, format, w, h);
         const Scores scores = scores_of(format);
         if (!cfg.contains("conf_threshold")) cfg["conf_threshold"] = scores.floor;
         into.models["objects"]["format"] = format;
         into.models["objects"]["lowest_score"] = std::round(cfg["conf_threshold"].get<double>() * 1000) / 1000;
-        if (!cfg.contains("threads")) cfg["threads"] = job.threads;
-        // A picture much larger than the model's input hides distant people.
-        if (!cfg.contains("tiles")) cfg["tiles"] = std::max(w, h) > 2 * cfg.value("input_size", 640) ? 2 : 1;
         stages.push_back(node("detect_onnx", cfg, json::array({node("tracker", {{"det_high_thresh", scores.track}})})));
     }
     if (kinds.count("recognize_face")) stages.push_back(node("recognize_face", sized(job.face)));
@@ -315,7 +376,7 @@ void scan_with(const Job& job, const Recording& rec, const std::set<std::string>
         decoded += kind == first;
         size_t least = SIZE_MAX;
         for (const auto& k : kinds) least = std::min(least, seen[k].size());
-        report.progress("scan", 0, 0.75, rec.frames > 0 ? static_cast<double>(least) / static_cast<double>(rec.frames) : 0);
+        report.progress("scan", 0, 0.72, rec.frames > 0 ? static_cast<double>(least) / static_cast<double>(rec.frames) : 0);
     };
     watch.checked = [&](const std::string& kind, const zm_frame_hdr_t& hdr) {
         std::lock_guard<std::mutex> lock(mutex);
@@ -351,6 +412,7 @@ void scan_with(const Job& job, const Recording& rec, const std::set<std::string>
     if (frames.empty()) fail("no picture in the recording can be decoded");
     if (decoded < static_cast<int64_t>(static_cast<double>(sent) * (1 - kMostUnchecked)))
         fail("only " + std::to_string(decoded) + " of " + std::to_string(sent) + " pictures can be decoded");
+    into.lost = std::max<int64_t>(0, sent - decoded);
     Scan& scan = into.scan;
     const std::vector<int64_t> times(frames.begin(), frames.end());
     if (!scan.times.empty() && scan.times != times) fail("the recording changed since it was looked at");
@@ -378,12 +440,14 @@ void scan_with(const Job& job, const Recording& rec, const std::set<std::string>
 }
 
 // The scan is kept between a preview and its export, so that the numbers a
-// person chose from still mean the same people.
+// person chose from still mean the same people. Another version when the scan or
+// number_tracks() changes: the same number could then be someone else.
+constexpr int kScanVersion = 3;
 void save_scan(const Scanned& s, const std::string& file) {
     json looks = json::array();
     for (const auto& l : s.scan.looks)
         looks.push_back({l.frame, static_cast<int>(l.kind), l.track, l.box.x, l.box.y, l.box.w, l.box.h, l.score});
-    const json j = {{"version", 2}, {"source_bytes", s.source_bytes}, {"width", s.scan.width}, {"height", s.scan.height},
+    const json j = {{"version", kScanVersion}, {"source_bytes", s.source_bytes}, {"lost", s.lost}, {"width", s.scan.width}, {"height", s.scan.height},
                     {"times", s.scan.times}, {"checked", s.checked}, {"models", s.models}, {"looks", std::move(looks)}};
     std::ofstream out(file);
     out << j.dump();
@@ -395,9 +459,10 @@ Scanned load_scan(const std::string& file) {
     std::ifstream in(file);
     if (!in) fail("the preview's scan is gone; make a new preview");
     const json j = json::parse(in);
-    if (j.at("version") != 2) fail("the preview is from another version; make a new preview");
+    if (j.at("version") != kScanVersion) fail("the preview is from another version; make a new preview");
     Scanned s;
     s.source_bytes = j.at("source_bytes");
+    s.lost = j.at("lost");
     s.scan.width = j.at("width");
     s.scan.height = j.at("height");
     s.scan.times = j.at("times").get<std::vector<int64_t>>();
@@ -471,7 +536,7 @@ json preview(const Job& job, Scan& scan, const std::vector<Track>& tracks, Repor
         if (!out) fail("a preview picture can't be saved");
         frames.push_back({{"file", file}, {"seconds", scan.seconds(0, chosen[next].first)}, {"width", w}, {"height", h}, {"tracks", here}});
         ++next;
-        report.progress("preview", 0.75, 1, static_cast<double>(next) / static_cast<double>(chosen.size()));
+        report.progress("preview", 0.72, 1, static_cast<double>(next) / static_cast<double>(chosen.size()));
         return next < chosen.size();
     });
     if (next < chosen.size()) fail("a preview picture can't be read");
@@ -486,9 +551,27 @@ json preview(const Job& job, Scan& scan, const std::vector<Track>& tracks, Repor
 
 // ---- the second pass ---------------------------------------------------------
 
+constexpr double kMostOpen = 0.5;   // of a person the second look finds: the detector also sees people in black shapes
+
+bool hides(const Choice& choice, Kind kind) {
+    return kind == Kind::Person ? choice.people || choice.faces : choice.vehicles || (choice.plates && choice.plates_by_vehicle);
+}
+
+// Where the second look may find someone: under the cover, or on a kept one.
+std::vector<Box> may_show(const Scan& scan, const Cover& cover, const std::vector<Box>& kept, const Rules& rules) {
+    std::vector<Box> boxes = cover.boxes;
+    const float least = rules.pad_least * static_cast<float>(scan.height);
+    for (const Box& k : kept) {
+        const float px = std::max(least, k.w * rules.pad), py = std::max(least, k.h * rules.pad);
+        boxes.push_back({k.x - px, k.y - py, k.w + 2 * px, k.h + 2 * py});
+    }
+    return boxes;
+}
+
 struct Masked {
     std::string file;
-    int64_t frames = 0;
+    std::vector<int> pictures;   // which frame of the scan each one is, in order
+    int block = 0;               // the size of pixelated blocks, 0 for solid cover
 };
 
 Masked mask(const Job& job, const Scan& scan, const std::vector<Cover>& plan, const fs::path& work, Report& report) {
@@ -504,32 +587,41 @@ Masked mask(const Job& job, const Scan& scan, const std::vector<Cover>& plan, co
         frames.push_back(std::move(one));
     }
     const std::string plan_file = (work / "plan.json").string();
-    std::ofstream out(plan_file);
-    out << json{{"frame_w", scan.width}, {"frame_h", scan.height}, {"frames", std::move(frames)}}.dump();
-    out.close();
-    if (!out) fail("the plan can't be saved");
+    std::ofstream saved(plan_file);
+    saved << json{{"frame_w", scan.width}, {"frame_h", scan.height}, {"frames", std::move(frames)}}.dump();
+    saved.close();
+    if (!saved) fail("the plan can't be saved");
 
     const int w = scan.width, h = scan.height;
     // At 25 frames a second; a slower recording uses less.
     const auto bitrate = std::max<int64_t>(4000000, static_cast<int64_t>(w) * h * 5 / 2);
-    const json store = {{"mode", "continuous"}, {"root", (work / "video").string()}, {"stream_filter", {1}}, {"max_secs", 1 << 30}};
-    const json encode = {{"frame_width", w}, {"frame_height", h}, {"output_stream_id", 1}, {"bitrate", bitrate}};
+    const json store = {{"mode", "continuous"}, {"root", (work / "video").string()}, {"stream_filter", {1}}, {"max_secs", 1 << 30}, {"max_gap_secs", 1 << 30}};
+    // The second look takes the pictures that need no other to be decoded: one a second.
+    const double span = scan.seconds(0, static_cast<int>(scan.times.size()) - 1);
+    const int gop = std::clamp(static_cast<int>(std::lround(span > 0 ? static_cast<double>(scan.times.size()) / span : 25)), 10, 50);
+    const json encode = {{"frame_width", w}, {"frame_height", h}, {"output_stream_id", 1}, {"bitrate", bitrate}, {"gop", gop}};
     json cover = {{"plan", plan_file}, {"units", "percent"}, {"regions", job.regions}, {"stream_filter", {0}}};
+    Masked out;
     if (job.style == "pixelate") {
         // Large blocks: about four across a face that fills a sixth of the picture.
+        out.block = std::max(16, std::max(w, h) / 24) & ~1;
         cover["mode"] = "pixelate";
-        cover["blur_size"] = std::max(16, std::max(w, h) / 24);
+        cover["blur_size"] = out.block;
     }
 
     std::mutex mutex;
-    int64_t masked = 0;
+    std::set<int> all;
     std::vector<json> clips;
+    bool known = true;
     Watch watch;
-    watch.seen = [&](const std::string& kind, const zm_frame_hdr_t&) {
+    watch.seen = [&](const std::string& kind, const zm_frame_hdr_t& hdr) {
         if (kind != "privacy_mask") return;
+        const auto at = std::lower_bound(scan.times.begin(), scan.times.end(), static_cast<int64_t>(hdr.pts_usec));
         std::lock_guard<std::mutex> lock(mutex);
-        ++masked;
-        report.progress("mask", 0.75, 0.93, static_cast<double>(masked) / static_cast<double>(scan.times.size()));
+        known = known && at != scan.times.end() && *at == static_cast<int64_t>(hdr.pts_usec);
+        out.pictures.push_back(static_cast<int>(at - scan.times.begin()));
+        all.insert(out.pictures.back());
+        report.progress("mask", 0.72, 0.9, static_cast<double>(all.size()) / static_cast<double>(scan.times.size()));
     };
     watch.event = [&](const json& e) {
         if (e.value("event", std::string()) != "EventClip") return;
@@ -543,62 +635,90 @@ Masked mask(const Job& job, const Scan& scan, const std::vector<Cover>& plan, co
                  watch);
     if (clips.size() != 1) fail(clips.empty() ? "the masked video could not be encoded" : "the masked video is in more than one piece");
     if (const auto why = clips[0].value("error", std::string()); !why.empty()) fail("the masked video is cut short: " + why);
+    if (!known || all.size() != scan.times.size()) fail("the recording changed since it was looked at");
     const auto written = clips[0].value("frames", int64_t{0});
-    if (written != masked) fail("only " + std::to_string(written) + " of " + std::to_string(masked) + " masked pictures were written");
-    return {clips[0].at("path"), written};
+    if (written != static_cast<int64_t>(out.pictures.size()))
+        fail("only " + std::to_string(written) + " of " + std::to_string(out.pictures.size()) + " masked pictures were written");
+    out.file = clips[0].at("path");
+    return out;
 }
 
 // Read the finished copy back: each picture must be there, at its time, and
-// dark where the plan covers it.
-void verify(const Job& job, const std::string& file, int64_t frames, const Scan& scan, const std::vector<Cover>& plan, Report& report) {
-    std::vector<std::vector<zm::privacy::Pt>> regions;
+// covered where the plan covers it.
+void verify(const Job& job, const std::string& file, const Masked& masked, const Scan& scan, const std::vector<Cover>& plan, Report& report) {
+    std::vector<std::vector<zm::privacy::Pt>> zones;
     for (const auto& region : job.regions) {
-        auto& poly = regions.emplace_back();
+        auto& poly = zones.emplace_back();
         for (const auto& p : region) poly.push_back({p.at(0).get<float>() * scan.width / 100, p.at(1).get<float>() * scan.height / 100});
     }
-    int64_t n = 0;
+    CopyCheck check(scan, plan, masked.pictures, zones, masked.block);
     read_pictures(file, [&](const Picture& p) {
-        if (p.width != scan.width || p.height != scan.height) fail("the copy has another size than planned");
-        const int64_t at = p.pts_usec + scan.times[0];
-        auto it = std::lower_bound(scan.times.begin(), scan.times.end(), at - 2000);
-        if (it == scan.times.end() || std::abs(*it - at) > 2000) fail("a picture of the copy has another time than planned");
-        const Cover& c = plan[it - scan.times.begin()];
-        size_t looked = 0, bright = 0;
-        // Compression softens the edge of a box, so look a little inside it.
-        const auto look = [&](const Box& b, const auto& inside) {
-            constexpr int kEdge = 6;
-            for (int y = static_cast<int>(b.y) + kEdge; y < static_cast<int>(b.bottom()) - kEdge; y += 4)
-                for (int x = static_cast<int>(b.x) + kEdge; x < static_cast<int>(b.right()) - kEdge; x += 4) {
-                    if (!inside(x, y)) continue;
-                    ++looked;
-                    bright += p.luma[static_cast<size_t>(y) * p.stride + x] > 48;
-                }
-        };
-        const auto always = [](int, int) { return true; };
-        const auto dark = [&](const Box& b, const auto& inside) {
-            looked = bright = 0;
-            look(b, inside);
-            if (bright * 50 > looked) fail("the copy shows something that should be covered, at " +
-                                           std::to_string(static_cast<double>(p.pts_usec) / 1e6) + " seconds");
-        };
-        const Box whole{0, 0, static_cast<float>(scan.width), static_cast<float>(scan.height)};
-        if (c.all) dark(whole, always);
-        else if (job.style == "solid") {
-            for (const auto& b : c.boxes) dark(b, always);
-            for (const auto& poly : regions)
-                dark(whole, [&](int x, int y) {
-                    // Well inside: the corners of a small square around the point are in too.
-                    for (const int d : {-6, 6})
-                        if (!zm::privacy::point_in_polygon(poly, static_cast<float>(x + d), static_cast<float>(y)) ||
-                            !zm::privacy::point_in_polygon(poly, static_cast<float>(x), static_cast<float>(y + d))) return false;
-                    return true;
-                });
-        }
-        ++n;
-        report.progress("verify", 0.95, 1, static_cast<double>(n) / static_cast<double>(frames));
+        check.look(p);
+        report.progress("verify", 0.92, 0.96, static_cast<double>(check.seen()) / static_cast<double>(masked.pictures.size()));
         return true;
     });
-    if (n != frames) fail("the copy has " + std::to_string(n) + " pictures instead of " + std::to_string(frames));
+    check.finish();
+}
+
+// The plan can be wrong, and then a copy that follows it is too. So look for what must
+// be hidden once more, in the finished copy: on a picture of every second, with the
+// same detector. Returns how many pictures it looked at.
+int64_t look_again(const Job& job, const std::string& file, const fs::path& work, const Masked& masked, const Scan& scan,
+                   const std::vector<Cover>& plan, const Choice& choice, const std::string& format, const Rules& rules, Report& report) {
+    const std::string sample = (work / "sample.part").string();
+    const std::vector<int> places = write_sample(file, sample);
+    std::vector<std::vector<Box>> kept(scan.times.size());
+    // Also a moment before and after: they show there too, where the first pass missed them.
+    for (const auto& l : scan.looks)
+        if (l.number > 0 && choice.keep.count(l.number))
+            for (const int step : {-1, 1})
+                for (int f = step < 0 ? l.frame : l.frame + 1; f >= 0 && f < static_cast<int>(kept.size()) &&
+                                                                 std::abs(scan.seconds(l.frame, f)) <= rules.number_gap; f += step)
+                    kept[f].push_back(l.box);
+
+    std::mutex mutex;
+    size_t checked = 0;
+    std::string trouble;
+    Watch watch;
+    watch.checked = [&](const std::string&, const zm_frame_hdr_t&) {
+        std::lock_guard<std::mutex> lock(mutex);
+        ++checked;
+        report.progress("verify", 0.96, 1, static_cast<double>(checked) / static_cast<double>(places.size()));
+    };
+    watch.event = [&](const json& e) {
+        if (e.value("type", std::string()) != "detection" || !e.contains("detections")) return;
+        const auto second = static_cast<size_t>(std::llround(static_cast<double>(e.value("pts_usec", uint64_t{0})) / 1e6));
+        if (second >= places.size() || places[second] >= static_cast<int>(masked.pictures.size())) return;
+        const int frame = masked.pictures[places[second]];
+        if (plan[frame].all) return;
+        for (const auto& d : e["detections"]) {
+            const auto kind = kLabels.find(d.value("label", std::string()));
+            if (kind == kLabels.end() || !hides(choice, kind->second)) continue;
+            const auto b = d.at("bbox").get<std::vector<float>>();
+            Box box{b.at(0), b.at(1), b.at(2), b.at(3)};
+            if (kind->second == Kind::Person && !choice.people) box = detail::head_of(box);
+            const double open = share_open(box, may_show(scan, plan[frame], kept[frame], rules));
+            std::fprintf(stderr, "zm-redact: second look: %s %.2f on frame %d, %.0f%% of it in the open\n", kind->first.c_str(),
+                         d.value("confidence", 0.f), frame, 100 * open);
+            if (open <= kMostOpen) continue;
+            std::lock_guard<std::mutex> lock(mutex);
+            if (trouble.empty())
+                trouble = "the detector still finds a " + kind->first + " in the copy, at " +
+                          std::to_string(scan.seconds(0, frame)) + " seconds";
+        }
+    };
+    json cfg = object_settings(job, format, scan.width, scan.height);
+    cfg["conf_threshold"] = rules.kept_score;
+    const auto began = std::chrono::steady_clock::now();
+    run_pipeline(node("capture_file", capture(sample), json::array({node("decode_ffmpeg", decode(job, "rgb24", scan.width, scan.height),
+                                                                          json::array({node("detect_onnx", cfg)}), 16)})), watch);
+    std::fprintf(stderr, "zm-redact: the second look took %.1f seconds\n",
+                 std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count());
+    if (!trouble.empty()) fail(trouble);
+    // The detector can fail on a picture now and then, as in the first pass.
+    if (!checked || static_cast<double>(places.size() - checked) > std::max(1.0, kMostUnchecked * static_cast<double>(places.size())))
+        fail("the second look at the copy saw only " + std::to_string(checked) + " of " + std::to_string(places.size()) + " pictures");
+    return static_cast<int64_t>(checked);
 }
 
 // ---- what the job records ----------------------------------------------------
@@ -630,8 +750,10 @@ json models(const Job& job, const std::set<std::string>& kinds) {
 
 json run(const Job& job, Report& report) {
     const Recording rec = probe(job.input);
-    if (rec.turned) fail("a player turns or flips this recording before it shows it, which can't be redacted yet");
+    if (rec.turned) fail(kTurned);
     fs::create_directories(job.output_dir);
+    // An old copy must not pass for this job's.
+    for (const char* ending : {".mp4", ".mkv"}) fs::remove(fs::path(job.output_dir) / (std::string("redacted") + ending));
     const auto bytes = static_cast<int64_t>(fs::file_size(job.input));
 
     Scanned s;
@@ -665,7 +787,8 @@ json run(const Job& job, Report& report) {
     for (const auto& [what, model] : used.items()) models_used[what] = s.models[what];
     json result = {{"models", models_used}, {"frames", s.scan.times.size()},
                    {"seconds", s.scan.seconds(0, static_cast<int>(s.scan.times.size()) - 1)},
-                   {"unchecked_frames", std::count(s.scan.checked.begin(), s.scan.checked.end(), false)}};
+                   {"unchecked_frames", std::count(s.scan.checked.begin(), s.scan.checked.end(), false)},
+                   {"lost_frames", s.lost}};
     if (job.task == "preview") {
         if (!job.scan_file.empty()) save_scan(s, job.scan_file);
         result.update(preview(job, s.scan, tracks, report));
@@ -677,19 +800,25 @@ json run(const Job& job, Report& report) {
     Choice choice = job.choice;
     choice.plates_by_vehicle = choice.plates && !needed.count("lpr");
     const auto plan = plan_cover(s.scan, choice, rules);
-    if (choice.keep.empty() && std::all_of(plan.begin(), plan.end(), [](const Cover& c) { return !c.all && c.boxes.empty(); }))
-        fail("nothing to cover was found in the recording, so there is no copy");
+    if (std::all_of(plan.begin(), plan.end(), [](const Cover& c) { return !c.all && c.boxes.empty(); })) {
+        if (choice.keep.empty()) fail("nothing to cover was found in the recording, so there is no copy");
+        result["warning"] = "nothing is covered: what is kept is all that was found";
+    }
 
     const fs::path work = fs::path(job.output_dir) / "work";
     fs::remove_all(work);
     fs::create_directories(work);
     const Masked masked = mask(job, s.scan, plan, work, report);
-    report.progress("write", 0.93, 0.95, 0);
-    const std::string file = write_copy(masked.file, job.input, job.sound, (work / "redacted").string());
-    verify(job, file, masked.frames, s.scan, plan, report);
-    // Only now does the copy get its name.
-    const fs::path final_file = fs::path(job.output_dir) / fs::path(file).filename();
-    fs::rename(file, final_file);
+    report.progress("write", 0.9, 0.92, 0);
+    // It gets its name only when it has been checked.
+    const fs::path unchecked = work / "unchecked.part";
+    const std::string ending = write_copy(masked.file, job.input, job.sound, unchecked.string());
+    fs::remove(masked.file);
+    verify(job, unchecked.string(), masked, s.scan, plan, report);
+    result["second_look_frames"] = look_again(job, unchecked.string(), work, masked, s.scan, plan, choice,
+                                              s.models["objects"].value("format", std::string()), rules, report);
+    const fs::path final_file = fs::path(job.output_dir) / ("redacted" + ending);
+    fs::rename(unchecked, final_file);
     fs::remove_all(work);
 
     int64_t whole = 0, some = 0;
@@ -699,7 +828,7 @@ json run(const Job& job, Report& report) {
     }
     result["file"] = final_file.filename().string();
     result["bytes"] = fs::file_size(final_file);
-    result["frames"] = masked.frames;
+    result["frames"] = masked.pictures.size();
     result["frames_covered_in_part"] = some;
     result["frames_covered_whole"] = whole;
     json kept = json::array();
@@ -725,6 +854,22 @@ int main(int argc, char** argv) {
     [[maybe_unused]] const int niceness = nice(10);
     Report report;
     Job job;
+    // Asked to stop: leave nothing half done behind. One thread takes the signal, so
+    // that it may do more than a signal handler can.
+    sigset_t stop;
+    sigemptyset(&stop);
+    for (const int sig : {SIGTERM, SIGINT, SIGHUP}) sigaddset(&stop, sig);
+    pthread_sigmask(SIG_BLOCK, &stop, nullptr);
+    std::mutex naming;
+    fs::path work;
+    std::thread([stop, &naming, &work] {
+        int sig = 0;
+        sigwait(&stop, &sig);
+        std::lock_guard<std::mutex> lock(naming);
+        std::error_code ignored;
+        if (!work.empty()) fs::remove_all(work, ignored);
+        _exit(128 + sig);
+    }).detach();
     try {
         std::ifstream file;
         if (arg != "-") {
@@ -732,8 +877,15 @@ int main(int argc, char** argv) {
             if (!file) fail("the job file can't be opened");
         }
         job = read_job(arg == "-" ? std::cin : file);
-        report.line({{"event", "done"}, {"result", run(job, report)}});
-        return 0;
+        {
+            std::lock_guard<std::mutex> lock(naming);
+            work = fs::path(job.output_dir) / "work";
+        }
+        const json result = run(job, report);
+        if (report.line({{"event", "done"}, {"result", result}})) return 0;
+        // Whoever asked will never know that it is there.
+        if (result.contains("file")) fs::remove(fs::path(job.output_dir) / result["file"].get<std::string>());
+        return 74;
     } catch (const std::exception& e) {
         std::error_code ignored;
         if (!job.output_dir.empty()) fs::remove_all(fs::path(job.output_dir) / "work", ignored);

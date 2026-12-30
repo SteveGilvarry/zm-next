@@ -26,8 +26,9 @@ Recording probe(const std::string& file);
 struct Picture {
     int64_t pts_usec = 0;
     int width = 0, height = 0;
-    const uint8_t* luma = nullptr;
-    int stride = 0;
+    bool yuv420 = false;       // 8 bits, a full size plane and two of half the size
+    const uint8_t* plane[3] = {};
+    int stride[3] = {};
     // Tightly packed RGB24, no wider than `max_width`.
     std::function<bool(int max_width, std::vector<uint8_t>& rgb, int& w, int& h)> rgb;
 };
@@ -36,8 +37,12 @@ struct Picture {
 void read_pictures(const std::string& file, const std::function<bool(const Picture&)>& each);
 
 // Copy the video of `masked`, and the sound of `original` when asked, into
-// `base` plus an ending that suits the sound. The copy starts at zero and
-// carries no metadata. Returns the file name.
-std::string write_copy(const std::string& masked, const std::string& original, bool sound, const std::string& base);
+// `file`. The copy starts at zero and carries no metadata, only the shape of the
+// original's pixels. Returns the ending that suits it, ".mp4" or ".mkv".
+std::string write_copy(const std::string& masked, const std::string& original, bool sound, const std::string& file);
+
+// Put the pictures of `video` that can be decoded by themselves into `file`, one
+// second apart. Returns the place of each among all pictures, from 0.
+std::vector<int> write_sample(const std::string& video, const std::string& file);
 
 }  // namespace zm::redact

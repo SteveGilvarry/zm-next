@@ -248,6 +248,18 @@ TEST(RedactPlan, SomeoneWhoWalksPastUnderAnotherNumberStaysCovered) {
     for (int f = 15; f < 34; ++f) EXPECT_TRUE(covers(out[f], {20.f * f, 300, 80, 200})) << f;
 }
 
+// Lost and found well away from the kept person, so the number goes on. They passed in
+// front in between.
+TEST(RedactPlan, SomeoneMissedAllTheWayPastTheKeptPersonStaysCovered) {
+    Scan s = empty_scan(60);
+    walk(s, 1, 0, 59, 500, 300, 0);
+    walk(s, 2, 0, 10, 0, 300, 20);
+    walk(s, 2, 38, 50, 760, 300, 20);
+    in_order(s);
+    const auto out = plan(s, people(numbers_of(s, 1)));
+    for (int f = 11; f < 38; ++f) EXPECT_TRUE(covers(out[f], {20.f * f, 300, 80, 200})) << f;
+}
+
 // They can stand in front of the kept person for as long as they like.
 TEST(RedactPlan, SomeoneLostBesideTheKeptPersonIsCoveredUntilSeenAgain) {
     for (const float before : {3.f, 20.f, 40.f, 90.f}) {
