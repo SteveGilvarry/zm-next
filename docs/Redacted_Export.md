@@ -137,7 +137,7 @@ zone covers it.
 
 ## Limits
 
-- A recording that a player turns before it shows it is refused.
+- A recording that a player turns or flips before it shows it is refused.
 - A recording whose picture changes size is refused.
 - `zm-redact` is not built on Windows yet.
 - Someone can still be known by their clothes, their walk or their voice. `people` covers more than

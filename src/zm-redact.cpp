@@ -607,7 +607,7 @@ json models(const Job& job, const std::set<std::string>& kinds) {
 
 json run(const Job& job, Report& report) {
     const Recording rec = probe(job.input);
-    if (rec.turned) fail("a player turns this recording before it shows it, which can't be redacted yet");
+    if (rec.turned) fail("a player turns or flips this recording before it shows it, which can't be redacted yet");
     fs::create_directories(job.output_dir);
     const auto bytes = static_cast<int64_t>(fs::file_size(job.input));
 

@@ -123,6 +123,8 @@ with tempfile.TemporaryDirectory() as tmp:
     ffmpeg("-i", clip, "-c", "copy", "-t", "5", other)
     turned = tmp / "turned.mp4"
     ffmpeg("-display_rotation", "90", "-i", clip, "-c", "copy", turned)
+    flipped = tmp / "flipped.mp4"   # by a matrix whose angle is 0
+    ffmpeg("-display_vflip", "-i", clip, "-c", "copy", flipped)
     for name, more in {
         "a model that does not load": {"objects": {"model_path": str(broken)}},
         "a model that is not there": {"objects": {"model_path": str(tmp / "none.onnx")}},
@@ -133,6 +135,7 @@ with tempfile.TemporaryDirectory() as tmp:
         "another recording than the preview's": {"input": str(other), "scan_file": str(scan)},
         "another model than the preview's": {"objects": {"model_path": str(changed)}, "scan_file": str(scan)},
         "a recording that players turn": {"input": str(turned)},
+        "a recording that players flip": {"input": str(flipped)},
         "nothing found": {"cover": ["vehicles"]},
         "nothing to cover": {"cover": []},
         "something unknown to cover": {"cover": ["dogs"]},

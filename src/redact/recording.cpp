@@ -3,7 +3,6 @@
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
-#include <libavutil/display.h>
 #include <libavutil/imgutils.h>
 #include <libavutil/opt.h>
 #include <libswscale/swscale.h>
@@ -11,6 +10,7 @@ extern "C" {
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <memory>
 #include <stdexcept>
 
@@ -75,10 +75,9 @@ Recording probe(const std::string& file) {
     if (r.frames <= 0 && in->duration > 0) r.frames = static_cast<int64_t>(in->duration / 1e6 * (r.fps > 0 ? r.fps : 25));
     const AVPacketSideData* sd = av_packet_side_data_get(s->codecpar->coded_side_data, s->codecpar->nb_coded_side_data,
                                                          AV_PKT_DATA_DISPLAYMATRIX);
-    if (sd && sd->size >= 9 * sizeof(int32_t)) {
-        const double angle = av_display_rotation_get(reinterpret_cast<const int32_t*>(sd->data));
-        r.turned = std::isnan(angle) || std::abs(angle) > 1;
-    }
+    // Not by its angle: that is 0 for a flip from top to bottom.
+    constexpr int32_t kAsStored[9] = {1 << 16, 0, 0, 0, 1 << 16, 0, 0, 0, 1 << 30};
+    r.turned = sd && (sd->size < sizeof(kAsStored) || std::memcmp(sd->data, kAsStored, sizeof(kAsStored)) != 0);
     if (r.width <= 0 || r.height <= 0) throw std::runtime_error("the size of the recording's picture is unknown");
     return r;
 }

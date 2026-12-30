@@ -16,7 +16,7 @@ struct Recording {
     int64_t frames = 0;        // about how many, 0 when it can't be told
     double fps = 0;
     bool sound = false;
-    bool turned = false;       // a player turns the picture before it shows it
+    bool turned = false;       // a player turns or flips the picture before it shows it
 };
 
 // Throws std::runtime_error when the file can't be read.
