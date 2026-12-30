@@ -391,6 +391,13 @@ void openBackend(Ctx* c, const std::string& hw) {
     auto init = (void(*)(zm_plugin_t*))dlsym(c->decLib, "zm_plugin_init");
     if (!init) { ZM_LOG_ERROR("decode_detect: zm_plugin_init missing in decode"); return; }
     init(&c->dec);
+    // The host checks the ABI of what it loads; this one it never sees.
+    if (c->dec.version != ZM_PLUGIN_ABI_VERSION) {
+        ZM_LOG_ERROR("decode_detect: %s was built for plugin ABI %u, this zm-next has %u", c->decPath.c_str(),
+                     c->dec.version, ZM_PLUGIN_ABI_VERSION);
+        c->dec = {};
+        return;
+    }
     c->decHost.log = fwd_log; c->decHost.on_frame = on_decoded; c->decHost.publish_evt = fwd_pub;
     c->decHost.subscribe_evt = fwd_sub; c->decHost.unsubscribe_evt = fwd_unsub;
     // gpu_output: on_decoded consumes each surface inside the decoder's on_frame
