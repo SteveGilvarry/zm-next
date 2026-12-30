@@ -647,6 +647,8 @@ json run(const Job& job, Report& report) {
     Choice choice = job.choice;
     choice.plates_by_vehicle = choice.plates && !needed.count("lpr");
     const auto plan = plan_cover(s.scan, choice, rules);
+    if (choice.keep.empty() && std::all_of(plan.begin(), plan.end(), [](const Cover& c) { return !c.all && c.boxes.empty(); }))
+        fail("nothing to cover was found in the recording, so there is no copy");
 
     const fs::path work = fs::path(job.output_dir) / "work";
     fs::remove_all(work);
@@ -686,6 +688,8 @@ int main(int argc, char** argv) {
                      "preview to choose from. docs/Redacted_Export.md describes the job file.\n";
         return arg.empty() ? 64 : 0;
     }
+    // The cameras on this machine come first.
+    [[maybe_unused]] const int niceness = nice(10);
     Report report;
     Job job;
     try {

@@ -132,6 +132,7 @@ with tempfile.TemporaryDirectory() as tmp:
         "another recording than the preview's": {"input": str(other), "scan_file": str(scan)},
         "another model than the preview's": {"objects": {"model_path": str(changed)}, "scan_file": str(scan)},
         "a recording that players turn": {"input": str(turned)},
+        "nothing found": {"cover": ["vehicles"]},
         "nothing to cover": {"cover": []},
         "something unknown to cover": {"cover": ["dogs"]},
     }.items():

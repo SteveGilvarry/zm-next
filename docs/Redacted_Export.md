@@ -40,6 +40,7 @@ If any step fails, the job fails and leaves no copy.
 | Sideways growth of that cover for people, on both sides | 20% of their height each second |
 | A picture nobody could check | covered whole |
 | More than 10% unchecked pictures | the job fails |
+| Nothing found to cover, and nobody kept visible | the job fails |
 
 - **people** also covers the windows of vehicles that move, and the space above a cycle, because
   detectors rarely report a driver or a rider. Turn that off with `"occupants": false`. People in a
@@ -107,7 +108,8 @@ Each line on stdout is one JSON object. Logs go to stderr.
 ```
 
 The stages are `scan`, `preview`, `mask`, `write` and `verify`. The last line is `done` with a
-`result`, or `error` with a `message`. The exit code is 0 or 1, or 64 with no job file.
+`result`, or `error` with a `message`. The exit code is 0 or 1, or 64 with no job file. It
+runs at low priority, so that the cameras on the same machine come first.
 
 A preview's result has `frames` (`file`, `seconds`, `width`, `height`, and `tracks` with each
 `number` and its `box` in percent) and `tracks` (`number`, `kind`, `from_seconds`, `to_seconds`, and
