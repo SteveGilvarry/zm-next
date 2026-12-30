@@ -97,6 +97,7 @@ struct EncoderCtx {
     AVRational time_base{1, 1000000};
     bool encoder_ready = false;
     bool metadata_published = false;
+    bool degraded = false;              // the encoder doesn't start, and that was reported
 
     zm_host_api_t* host = nullptr;
     void* host_ctx = nullptr;
@@ -241,6 +242,21 @@ static void forward_audio(EncoderCtx* ctx, const void* buf, size_t size) {
     if (ctx->host->on_frame) ctx->host->on_frame(ctx->host_ctx, out.data(), out.size());
 }
 
+static void publish_degraded(EncoderCtx* ctx, bool degraded, const std::string& reason) {
+    ctx->degraded = degraded;
+    if (!ctx->host || !ctx->host->publish_evt) return;
+    const nlohmann::json ev = {{"type", "worker_degraded"}, {"component", "encode_ffmpeg"}, {"effect", "video_not_encoded"},
+                               {"degraded", degraded}, {"reason", reason}};
+    ctx->host->publish_evt(ctx->host_ctx, ev.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace).c_str());
+}
+
+// Every picture tries again, but one report is enough.
+static void encoder_failed(EncoderCtx* ctx, const std::string& reason) {
+    if (ctx->degraded) return;
+    log(ctx->host, ctx->host_ctx, 3, "encode_ffmpeg: " + reason);
+    publish_degraded(ctx, true, reason);
+}
+
 // Lazily create and open the encoder using width/height/pixfmt derived from
 // config + the first decoded frame. Returns 0 on success.
 static int ensure_encoder(EncoderCtx* ctx, int width, int height,
@@ -248,26 +264,25 @@ static int ensure_encoder(EncoderCtx* ctx, int width, int height,
     if (ctx->encoder_ready) return 0;
 
     if (width <= 0 || height <= 0) {
-        log(ctx->host, ctx->host_ctx, 3,
-            "encode_ffmpeg: cannot determine encoder dimensions");
+        encoder_failed(ctx, "cannot determine encoder dimensions");
         return -1;
     }
 
     const AVCodec* codec = avcodec_find_encoder_by_name(ctx->encoder_name.c_str());
     if (!codec) {
-        log(ctx->host, ctx->host_ctx, 2,
+        if (!ctx->degraded) log(ctx->host, ctx->host_ctx, 2,
             "encode_ffmpeg: encoder '" + ctx->encoder_name +
             "' not found, falling back to default H264 encoder");
         codec = avcodec_find_encoder(AV_CODEC_ID_H264);
     }
     if (!codec) {
-        log(ctx->host, ctx->host_ctx, 3, "encode_ffmpeg: no H264 encoder available");
+        encoder_failed(ctx, "no H264 encoder available");
         return -1;
     }
 
     ctx->codec_ctx = avcodec_alloc_context3(codec);
     if (!ctx->codec_ctx) {
-        log(ctx->host, ctx->host_ctx, 3, "encode_ffmpeg: failed to alloc codec ctx");
+        encoder_failed(ctx, "failed to alloc codec ctx");
         return -1;
     }
 
@@ -310,8 +325,7 @@ static int ensure_encoder(EncoderCtx* ctx, int width, int height,
 
     int ret = avcodec_open2(ctx->codec_ctx, codec, nullptr);
     if (ret < 0) {
-        log(ctx->host, ctx->host_ctx, 3,
-            "encode_ffmpeg: failed to open encoder: " + get_av_error_string(ret));
+        encoder_failed(ctx, "failed to open encoder: " + get_av_error_string(ret));
         avcodec_free_context(&ctx->codec_ctx);
         return -1;
     }
@@ -319,7 +333,7 @@ static int ensure_encoder(EncoderCtx* ctx, int width, int height,
     // Reusable input frame in the encoder's pixel format.
     ctx->enc_frame = av_frame_alloc();
     if (!ctx->enc_frame) {
-        log(ctx->host, ctx->host_ctx, 3, "encode_ffmpeg: failed to alloc frame");
+        encoder_failed(ctx, "failed to alloc frame");
         avcodec_free_context(&ctx->codec_ctx);
         return -1;
     }
@@ -327,7 +341,7 @@ static int ensure_encoder(EncoderCtx* ctx, int width, int height,
     ctx->enc_frame->width = width;
     ctx->enc_frame->height = height;
     if (av_frame_get_buffer(ctx->enc_frame, 0) < 0) {
-        log(ctx->host, ctx->host_ctx, 3, "encode_ffmpeg: failed to alloc frame buffer");
+        encoder_failed(ctx, "failed to alloc frame buffer");
         av_frame_free(&ctx->enc_frame);
         avcodec_free_context(&ctx->codec_ctx);
         return -1;
@@ -335,7 +349,7 @@ static int ensure_encoder(EncoderCtx* ctx, int width, int height,
 
     ctx->pkt = av_packet_alloc();
     if (!ctx->pkt) {
-        log(ctx->host, ctx->host_ctx, 3, "encode_ffmpeg: failed to alloc packet");
+        encoder_failed(ctx, "failed to alloc packet");
         av_frame_free(&ctx->enc_frame);
         avcodec_free_context(&ctx->codec_ctx);
         return -1;
@@ -346,7 +360,7 @@ static int ensure_encoder(EncoderCtx* ctx, int width, int height,
                                   width, height, ctx->codec_ctx->pix_fmt,
                                   SWS_BILINEAR, nullptr, nullptr, nullptr);
     if (!ctx->sws_ctx) {
-        log(ctx->host, ctx->host_ctx, 3, "encode_ffmpeg: failed to create swscale ctx");
+        encoder_failed(ctx, "failed to create swscale ctx");
         av_packet_free(&ctx->pkt);
         av_frame_free(&ctx->enc_frame);
         avcodec_free_context(&ctx->codec_ctx);
@@ -354,6 +368,7 @@ static int ensure_encoder(EncoderCtx* ctx, int width, int height,
     }
 
     ctx->encoder_ready = true;
+    if (ctx->degraded) publish_degraded(ctx, false, "the encoder works now");
     std::ostringstream oss;
     oss << "encode_ffmpeg: opened encoder " << codec->name << " "
         << width << "x" << height << " bitrate=" << ctx->bitrate
@@ -438,8 +453,8 @@ static void process_on_frame(zm_plugin_t* plugin, const void* buf, size_t size) 
     int height = ctx->cfg_height > 0 ? ctx->cfg_height : ctx->enc_height;
 
     if (ensure_encoder(ctx, width, height, src_pix_fmt) != 0) {
-        // Failed to create encoder; pass through so we don't drop the stream.
-        if (ctx->host && ctx->host->on_frame)
+        // Pass the picture on, unless whoever is below waits for the encoded stream.
+        if (ctx->output_stream_id < 0 && ctx->host && ctx->host->on_frame)
             ctx->host->on_frame(ctx->host_ctx, buf, size);
         return;
     }

@@ -39,8 +39,9 @@ install(TARGETS encode_ffmpeg DESTINATION ${CMAKE_BINARY_DIR}/plugins/encode_ffm
 # The built plugin.
 add_executable(test_encode_ffmpeg_plugin tests/test_encode_ffmpeg_plugin.cpp)
 target_compile_definitions(test_encode_ffmpeg_plugin PRIVATE TEST_CMAKE_BINARY_DIR="${CMAKE_BINARY_DIR}")
-target_include_directories(test_encode_ffmpeg_plugin PRIVATE ${CMAKE_SOURCE_DIR}/core/include)
-target_link_libraries(test_encode_ffmpeg_plugin PRIVATE nlohmann_json::nlohmann_json GTest::gtest_main)
+target_include_directories(test_encode_ffmpeg_plugin PRIVATE ${CMAKE_SOURCE_DIR}/core/include ${ZM_FFMPEG_INCLUDES})
+target_link_directories(test_encode_ffmpeg_plugin PRIVATE ${ZM_FFMPEG_LIBDIRS})
+target_link_libraries(test_encode_ffmpeg_plugin PRIVATE ${ZM_FFMPEG_LIBS} nlohmann_json::nlohmann_json GTest::gtest_main)
 if(NOT WIN32)
     target_link_libraries(test_encode_ffmpeg_plugin PRIVATE ${CMAKE_DL_LIBS})
 endif()
