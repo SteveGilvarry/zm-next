@@ -583,7 +583,8 @@ static std::vector<float> appearanceEmbed(const uint8_t* rgb, int fw, int fh,
 // `fw`x`fh` is the frame the boxes are in; it goes out as frame_w/frame_h so a
 // consumer drawing them over another stream (the main stream's recording when
 // detection ran on the sub stream) can scale them. `rgb` (CPU frames) enables ReID.
-// Boxes that don't count in the zones are left out.
+// Boxes that don't count in the zones are left out. Call it for the looks that found
+// nothing too, but not for pictures nobody looked at.
 static void publishBoxes(DetectOnnxCtx* ctx, const zm_frame_hdr_t* hdr,
                          std::vector<zm::detect::Box> boxes, int fw, int fh,
                          const uint8_t* rgb = nullptr) {
@@ -668,7 +669,7 @@ static void detect_onnx_on_frame(zm_plugin_t* plugin, const void* buf, size_t si
                 // stays here and only motion (or the periodic full sweep) reaches
                 // the daemon, whole-frame: sending every frame of every camera
                 // would defeat the gate and load the shared daemon at full rate.
-                bool run = true;
+                bool run = true, looked = false;
                 if (ctx->roiMotion) {
                     if (!ctx->gpuDiff) ctx->gpuDiff = zm::detect::gpudiff_state_create();
                     const int minCells = ctx->motionMinCells > 0 ? ctx->motionMinCells
@@ -709,11 +710,13 @@ static void detect_onnx_on_frame(zm_plugin_t* plugin, const void* buf, size_t si
                     } else {
                         ctx->d2hFails = 0;
                         if (auto r = ctx->remote->infer(static_cast<const float*>(ctx->remoteHost), lb,
-                                                        ctx->confThreshold, ctx->classFilter))
+                                                        ctx->confThreshold, ctx->classFilter)) {
                             boxes = std::move(*r);
+                            looked = true;
+                        }
                     }
                 }
-                publishBoxes(ctx, hdr, boxes, gw, gh);
+                if (looked) publishBoxes(ctx, hdr, boxes, gw, gh);
             } else if (ctx->roiMotion) {
                 // Motion-gated, per-region ROI cascade with a periodic full sweep.
                 const int minCells = ctx->motionMinCells > 0 ? ctx->motionMinCells
@@ -756,7 +759,7 @@ static void detect_onnx_on_frame(zm_plugin_t* plugin, const void* buf, size_t si
                     boxes.insert(boxes.end(), fb.begin(), fb.end());
                 }
                 if (!boxes.empty()) boxes = zm::detect::merge_overlapping(boxes, 0.5f);
-                publishBoxes(ctx, hdr, boxes, gw, gh);
+                if (sweep || !regions.empty()) publishBoxes(ctx, hdr, boxes, gw, gh);
             } else if (ctx->engineReady) {
                 // Shared batched engine: preprocess the surface zero-copy, then
                 // submit the tensor (coalesced with other streams into one Run).
