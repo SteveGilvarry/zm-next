@@ -309,6 +309,18 @@ With no limit for people D-FINE S had 4 false events and YOLOX S 5 in those runs
 stands still. The rule costs somebody very small who only stands there, and up to twice the inferences on a clip with
 such things in it (dawn, YOLOX S: 306 instead of 137).
 
+**On CUDA** (RTX 5070 Ti, decoding on the GPU too) the gate finds the same. Moving people recorded, of 35, before / now, and the
+processor time for a clip of 5 minutes:
+
+| | Clean | Day | Night | Far | Sub | Dawn, time | Bus stop, time |
+|---|---|---|---|---|---|---|---|
+| `decode_detect`, D-FINE S | 9 / 34 | 21 / 29 | 23 / 28 | 9 / 25 | 19 / 28 | 2.1 s / 1.8 s | 4.4 s / 8.2 s |
+| `decode_detect`, YOLOX S | 9 / 33 | 22 / 30 | 23 / 27 | 9 / 25 | 20 / 28 | 1.4 s / 1.6 s | 2.9 s / 5.5 s |
+| `detect_onnx`, YOLOX S | 9 / 31 | 22 / 29 | 23 / 27 | 9 / 21 | 20 / 27 | 1.5 s / 1.5 s | 3.1 s / 5.7 s |
+
+False events in the eight clips without people: 1 / 1, 0 / 3 and 0 / 1. Of the 36 annotated visits at the bus stop 31 or 32 were recorded
+before, and all of them now.
+
 **At fewer looks a second** more has changed since the last one, on a quiet camera too. How often the gate opened, in
 percent of the looks, before / now, and how many of the 35 people in "day" opened it:
 
@@ -321,6 +333,18 @@ percent of the looks, before / now, and how many of the 35 people in "day" opene
 With a distance of 4 cells for all groups the numbers of the quiet clips are the same or up to 2 lower. But then a person
 100 pixels high in 1080p was missed walking at 1 look a second and running at 5. A runner at 1 look a second, or at 2 in
 4K, is still seen in some of the looks only.
+
+What that gives with `hw` `cuda` (RTX 5070 Ti) and `confirm_looks` 3, people of 35 that are recorded and false events on
+the eight clips of 5 minutes without people, before / now:
+
+| Looks a second | Day, D-FINE S | YOLOX S | Far, D-FINE S | YOLOX S | False events, D-FINE S | YOLOX S |
+|---|---|---|---|---|---|---|
+| 2 | 20 / 29 | 20 / 30 | 9 / 24 | 8 / 25 | 0 / 5 | 0 / 6 |
+| 1 | 20 / 24 | 16 / 24 | 8 / 18 | 8 / 20 | 1 / 17 | 0 / 3 |
+
+**At 1 look a second D-FINE S has many false events on a poor picture.** All 17 are on the four clips with noise added or
+at a low bitrate, and most are posts whose box jumps about. The old gate gave the detector the whole picture there, in which it
+doesn't see them, nor the people. Give a camera like that 5 looks a second.
 
 **`persist_frames` 3** is not needed with this gate. It halves the inferences on the quiet clips, but D-FINE S then recorded 28
 of the 35 people instead of 34 clean, 25 instead of 29 day and 22 instead of 25 far, the middle one 0.4 to 0.6 s later.
