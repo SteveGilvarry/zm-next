@@ -77,7 +77,7 @@
       "title": "Stream",
       "default": -1,
       "minimum": -1,
-      "description": "Number of the sound stream to use. -1 takes any.",
+      "description": "Number of the sound stream to use. -1 takes the first one with sound.",
       "x-advanced": true
     },
     "codec": {

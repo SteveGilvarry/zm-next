@@ -311,7 +311,7 @@ optional with the defaults shown. Common keys:
     [open-image-models](https://github.com/ankandrew/open-image-models) to find plates, and
     `cct_s_v2_global.onnx` from [fast-plate-ocr](https://github.com/ankandrew/fast-plate-ocr) to read
     them. zm-next ships neither.
-- **audio_detect** — `model_path`, `codec` ("aac"), `audio_stream_id` (-1=any),
+- **audio_detect** — `model_path`, `codec` ("aac"), `audio_stream_id` (-1=the first with sound),
   `sample_rate` (16000), `window_sec` (1.0), `hop_sec` (0.5),
   `conf_threshold` (0.4), `top_k` (3), `labels` (empty = AudioSet's 527 names if the model has that
   many outputs). `input_type` is what the ONNX file takes:

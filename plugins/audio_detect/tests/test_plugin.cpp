@@ -57,27 +57,41 @@ struct Host {
         zm_dlclose(handle);
     }
 
-    // `seconds` of a tone in 20 ms packets of 16-bit PCM.
-    void tone(double hz, int rate, int channels, double seconds) {
+    // What the capture says about a stream's sound before it sends any.
+    void announce(uint32_t stream, int rate, int channels) {
         if (cb)   // the plugin stops listening once its decoder is open
-            cb(user, json{{"event", "StreamMetadata"}, {"media", "audio"}, {"stream_id", 0},
+            cb(user, json{{"event", "StreamMetadata"}, {"media", "audio"}, {"stream_id", stream},
                           {"codec_id", static_cast<int>(AV_CODEC_ID_PCM_S16LE)},
                           {"sample_rate", rate}, {"channels", channels}, {"extradata", ""}}.dump().c_str());
+    }
+
+    // Packet number `p` of a tone: 20 ms of 16-bit PCM.
+    void packet(uint32_t stream, double hz, int rate, int channels, int p) {
         const int per_packet = rate / 50;
-        for (int p = 0; p < seconds * 50; ++p) {
-            std::vector<uint8_t> buf(sizeof(zm_frame_hdr_t) + per_packet * channels * 2);
-            zm_frame_hdr_t h{};
-            h.hw_type = ZM_FRAME_COMPRESSED_AUDIO;
-            h.bytes = static_cast<uint32_t>(buf.size() - sizeof h);
-            h.pts_usec = static_cast<uint64_t>(p) * 20000;
-            std::memcpy(buf.data(), &h, sizeof h);
-            for (int i = 0; i < per_packet; ++i) {
-                const auto v = static_cast<int16_t>(8000 * std::sin(2 * M_PI * hz * (p * per_packet + i) / rate));
-                for (int c = 0; c < channels; ++c)
-                    std::memcpy(buf.data() + sizeof h + (i * channels + c) * 2, &v, 2);
-            }
-            plugin.on_frame(&plugin, buf.data(), buf.size());
+        std::vector<uint8_t> buf(sizeof(zm_frame_hdr_t) + per_packet * channels * 2);
+        zm_frame_hdr_t h{};
+        h.stream_id = stream;
+        h.hw_type = ZM_FRAME_COMPRESSED_AUDIO;
+        h.bytes = static_cast<uint32_t>(buf.size() - sizeof h);
+        h.pts_usec = static_cast<uint64_t>(p) * 20000;
+        std::memcpy(buf.data(), &h, sizeof h);
+        for (int i = 0; i < per_packet; ++i) {
+            const auto v = static_cast<int16_t>(8000 * std::sin(2 * M_PI * hz * (p * per_packet + i) / rate));
+            for (int c = 0; c < channels; ++c)
+                std::memcpy(buf.data() + sizeof h + (i * channels + c) * 2, &v, 2);
         }
+        plugin.on_frame(&plugin, buf.data(), buf.size());
+    }
+
+    void tone(double hz, int rate, int channels, double seconds) {
+        announce(0, rate, channels);
+        for (int p = 0; p < seconds * 50; ++p) packet(0, hz, rate, channels, p);
+    }
+
+    int logged(const std::string& text) const {
+        int n = 0;
+        for (auto at = logs.find(text); at != std::string::npos; at = logs.find(text, at + 1)) ++n;
+        return n;
     }
 };
 
@@ -158,4 +172,40 @@ TEST(AudioDetectPlugin, AWindowTooShortForOneSpectrumIsLengthened) {
     ASSERT_TRUE(h.start(cfg));
     h.tone(1000, 16000, 1, 1);
     EXPECT_FALSE(h.published.empty()) << h.logs;
+}
+
+// Main and sub stream of one camera, both with sound.
+TEST(AudioDetectPlugin, ListensToOneStreamWhenTwoCarrySound) {
+    Host h;
+    ASSERT_TRUE(h.start(config("ced", "loudest_band_3d.onnx")));
+    h.announce(1, 16000, 1);
+    h.announce(0, 8000, 1);
+    for (int p = 0; p < 100; ++p) {
+        h.packet(1, 1000, 16000, 1, p);
+        h.packet(0, 3000, 8000, 1, p);
+    }
+    ASSERT_EQ(h.published.size(), 2u) << h.logs;   // 2 s of sound, a 1 s window
+    for (const auto& e : h.published) {
+        EXPECT_EQ(e["stream_id"], 1);
+        EXPECT_EQ(e["events"][0]["label"], "Crying");
+    }
+    EXPECT_EQ(h.logged("both carry sound"), 1) << h.logs;
+    EXPECT_EQ(h.forwarded, 200u);
+}
+
+TEST(AudioDetectPlugin, DecodesTheChosenStreamWithItsOwnSettings) {
+    Host h;
+    auto cfg = config("ced", "loudest_band_3d.onnx");
+    cfg["audio_stream_id"] = 0;
+    ASSERT_TRUE(h.start(cfg));
+    h.announce(0, 16000, 1);
+    h.announce(1, 8000, 1);
+    for (int p = 0; p < 100; ++p) {
+        h.packet(1, 3000, 8000, 1, p);
+        h.packet(0, 1000, 16000, 1, p);
+    }
+    ASSERT_EQ(h.published.size(), 2u) << h.logs;
+    EXPECT_EQ(h.published[0]["stream_id"], 0);
+    EXPECT_EQ(h.published[0]["events"][0]["label"], "Crying");
+    EXPECT_EQ(h.logged("both carry sound"), 0) << h.logs;   // the config already chose
 }
