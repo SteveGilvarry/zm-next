@@ -171,6 +171,71 @@ recording has 448 pictures.
 `--cpus` (and systemd's `CPUQuota=`) is a quota that stops every thread once it is used up, so
 priority can't save the recording. Give a container whole cores with `--cpuset-cpus` instead.
 
+### False alarms and `confirm_looks`
+
+2026-12-31, M4 Pro. Four public MEVA clips of 5 minutes
+at 1080p (Kitware and IARPA, CC BY 4.0, https://mevadata.org). Two show nobody: `school.G336` at dawn, with
+parked cars and traffic far away, and `hospital.G341` at night. Two are busy: `hospital.G341` (a bus
+stop) and `bus.G340` (a car park). Every picture was fed in and none dropped. The scripts that measured this are
+not in the repo.
+
+- **D-FINE S** is `decode_detect` with `roi_motion`, `max_fps` 5 and `conf_threshold` 0.5.
+- **YOLOX S** is 640x360 pictures through `motion_gate` (`background_seconds` 2, `probe_interval` 5) to
+  `detect_onnx` with `max_fps` 5, `still_after` 30 and `conf_threshold` 0.25.
+
+**The whole clips.** "False" is the number of events on the two clips without people. A new event starts
+when nothing has counted for 10 s. "Missed" is how many of MEVA's annotated visits that 1 finds never count.
+The delay is from the first time the detector sees something that moves on until it counts, at the bus
+stop.
+
+| `confirm_looks` | D-FINE S: false | missed | delay, middle / 9 of 10 / longest | YOLOX S: false | missed | delay, middle / 9 of 10 / longest |
+|---|---|---|---|---|---|---|
+| 1 | 4 | 0 of 55 | 0 | 4 | 0 of 56 | 0 |
+| 2 | 1 | 0 | 0.2 s / 1.0 s / 3.8 s | 0 | 4 | 0.4 s / 1.2 s / 2.0 s |
+| 3 | 0 | 0 | 0.4 s / 1.0 s / 3.8 s | 0 | 4 | 0.4 s / 1.2 s / 2.0 s |
+
+YOLOX S saw three of the four missed visits in one picture each, at 0.27 to 0.34. The fourth is a car with
+only its end in view at the edge of the picture.
+
+Most false events were not one-off mistakes. The same parked car, 14 by 8 of the detector's pixels, was
+found every few seconds for minutes. Counting looks alone still left 3 events at 3 looks, so an object
+must move as well.
+
+**A person doesn't have to move.** They also count once found in half of the looks for 3 s, which leaves 2 s of
+the recording's 5 s `pre_roll_sec`. One man at the bus stop is found from 88.6 s on and hardly moves. He counts
+at 91.6 s, and the recording starts before he was first seen. The rule brought back no event on the two
+clips without people. At the bus stop, D-FINE S takes a dark window with an awning for a person, 34 times in the first
+23 s and in five later spells. The first spell counts. In the later ones the window counts only while
+somebody passes it: a place where someone counted without ever moving has had its turn, until nothing
+was found there for an hour.
+
+**One visit at a time.** The clips are too busy to show what happens on an empty street. So each annotated person or
+vehicle was cut out along their boxes and laid over a picture of the empty scene, with 10 s of nothing
+before. Many of the 168 films are short: of the 69 of people who hardly move, 55 last less than 3.5 s, and
+no one can stand there for 3 s in those. "Recorded" counts the visits that start a recording.
+
+| | Films | Detector saw | Recorded with 1 | with 2 | with 3 | Longest delay with 3 |
+|---|---|---|---|---|---|---|
+| D-FINE S, person who moves | 35 | 33 | 33 | 32 | 32 | 2.2 s |
+| D-FINE S, person who hardly moves, 3.5 s or longer | 14 | 6 | 6 | 6 | 6 | 3.6 s |
+| D-FINE S, vehicle that moves | 22 | 22 | 22 | 22 | 22 | 2.4 s |
+| YOLOX S, person who moves | 35 | 22 | 22 | 21 | 21 | 4.4 s |
+| YOLOX S, person who hardly moves, 3.5 s or longer | 14 | 6 | 6 | 6 | 6 | 3.0 s |
+| YOLOX S, vehicle that moves | 22 | 22 | 20 | 18 | 19 | 3.4 s |
+
+With 5 s of pre-roll the first sight was on every recording. Where the detector saw someone late, up to 0.8 s of the
+start of the visit is missing, in 3 films, all with YOLOX S. D-FINE S lost one person it saw for the last 0.2 s only, and YOLOX S
+one it saw in a single picture. The empty scenes gave no event.
+
+These films need `"motion": {"min_cells": 8}` for `decode_detect`. **With the default the gate opened for 9 of the 35
+people who move**, whatever `confirm_looks` is. It wants 1/400 of the picture to change at once, and a person 100
+pixels high in 1080p is less than that. The films have no noise, which a real camera adds.
+
+- **3 is a good value for both detectors.** It misses no more than 2, and 2 let one false event through.
+  One event is little to go by.
+- **The extra looks cost** 77 more inferences on the dawn clip (309 instead of 232) and 208 at the bus stop (1310
+  instead of 1102) with D-FINE S and 3. For YOLOX S it was 82 instead of 60, and 1153 instead of 1077.
+
 ### Preprocess: NV12 → 640² letterboxed tensor
 
 2026-06-20, `51396ee`, CUDA box. Method: `bench/bench_preprocess.cpp`.

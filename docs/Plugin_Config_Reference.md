@@ -140,7 +140,13 @@ optional with the defaults shown. Common keys:
   `max_fps` (0 = every frame; most frames per second to check, ZoneMinder's
   AnalysisFPSLimit; every frame is still decoded), `still_after` (30; seconds an object must be seen in one place, such as a parked
   car, before its detections carry `"still": true`; a detection event in which
-  everything is still raises no alarm and starts no recording; 0 = off), `motion` (gate tunables, every key optional, omit to
+  everything is still raises no alarm and starts no recording; 0 = off),
+  `confirm_looks` (1 = everything counts at once; in how many pictures an object must be found, each
+  near where it was in the one before, and move, before it counts; a person who stays counts after 3 s
+  without moving; until then its detections carry
+  `"tentative": true` and are treated like still ones; when the movement stops before that, the same
+  place is looked at again; 3 is a good value, see
+  [Performance](Performance.md#false-alarms-and-confirm_looks)), `motion` (gate tunables, every key optional, omit to
   keep the backend default): `downsample` (cell size px, 8), `pixel_threshold`
   (per-cell luma diff, 25; Vulkan 18), `min_cells` (max(8, cells/400)),
   `luma_jump` (suppress whole-scene exposure jumps above this, off; Metal and CPU),
@@ -198,6 +204,8 @@ optional with the defaults shown. Common keys:
     never opens the gate.
   - `probe_interval` (0 = never; seconds): let a picture through this long after the last one, though
     nothing moved. Use it with the detector's `still_after`, or a parked car is reported each time.
+    With the detector's `confirm_looks` the gate also stays open for `cooldown_frames` when a
+    detection event says `"look_again": true`.
   - `motion_events` (true): false publishes no `motion` events, so movement alone raises no alarm and
     starts no recording.
 - **zones** — zone definitions (ZoneMinder-format: `coords`, `type`,
@@ -303,7 +311,7 @@ the log says which kind was found.
   `--cpuset-cpus` there.
   `max_fps` (0 = every picture; the most pictures looked at each second, per stream; the others are
   passed on and cost no inference), `still_after` (0 = off; as in `decode_detect`, whose default is
-  30) and `zones`, which take the same list and mean the same as in `decode_detect`, except that:
+  30), `confirm_looks` (1; as in `decode_detect`) and `zones`, which take the same list and mean the same as in `decode_detect`, except that:
   - pixels are those of the picture this stage gets (`frame_width` by `frame_height`), so `percent`
     is the safer unit;
   - a Preclusive zone and `min_pixel_threshold` need `roi_motion`, which only works on pictures kept
@@ -323,7 +331,8 @@ the log says which kind was found.
 - **detect_seg** — `model_path`, `input_size`, `conf_threshold`,
   `iou_threshold` (0.45), `mask_dim` (32), `num_classes`, `class_names`,
   `mask_format` ("polygon" | "none"), dims, `ep`, `stream_filter`. `zones` as in `detect_onnx`, by
-  the object's box and not its outline; Preclusive zones do nothing.
+  the object's box and not its outline; Preclusive zones do nothing. `confirm_looks` (1) as in
+  `decode_detect`.
 - **recognize_face** — `detector_model_path`, `embedder_model_path`,
   `gallery` (`[{name, embedding[]}]`), `match_threshold` (0.5), `conf_threshold`,
   `embed_size` (112), `embed_mean` (127.5), `embed_scale` (128), dims, `ep`.
