@@ -335,8 +335,10 @@ static int detect_onnx_start(zm_plugin_t* plugin, zm_host_api_t* host, void* hos
     // Construct a per-instance session unless the shared engine or zm-infer owns inference.
     if (!ctx->engineReady && !ctx->remote && !ctx->modelPath.empty() && ctx->env) {
         try {
-            ctx->session = std::make_unique<Ort::Session>(
-                *ctx->env, ort_path(ctx->modelPath).c_str(), ctx->sessionOptions);
+            const auto path = ort_path(ctx->modelPath);
+            Ort::SessionOptions options = ctx->sessionOptions.Clone();   // ReID keeps its own batch size
+            if (ctx->ep == "coreml") zm::detect::one_picture_at_a_time(*ctx->env, path.c_str(), options);
+            ctx->session = std::make_unique<Ort::Session>(*ctx->env, path.c_str(), options);
             ctx->model = zm::detect::identify(*ctx->session, ctx->net, ctx->modelFormat);
             ZM_LOG_INFO("detect_onnx: loaded model '%s' (%s net=%d ep=%s)", ctx->modelPath.c_str(),
                         zm::detect::family_name(ctx->model.family), ctx->net, ctx->ep.c_str());
