@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Writes the toy_*.onnx models the detector tests run (needs `pip install onnx`).
 
-Each has the inputs and outputs of a real export, for 64x64 pictures, and gives fixed
+Each detector has the inputs and outputs of a real export, for 64x64 pictures, and gives fixed
 boxes. The first object's score comes from the mean of the first colour plane, so it
 says how the picture was normalised and in which colour order it arrived.
 """
@@ -119,4 +119,27 @@ save(
     [h.make_tensor_value_info("output", T.FLOAT, [1, CELLS, COLUMNS])],
     [ints("first", [0]), ints("axis1", [1]), floats("score", [1, CELLS, COLUMNS], score),
      floats("rows", [1, CELLS, COLUMNS], rows)],
+)
+
+# YOLO-seg: whatever the picture, class 0 fills the middle of the left half and class 1
+# that of the right, and both masks are solid. Two classes, one mask plane, eight slots.
+SLOTS = 8
+rows = [0.0] * (7 * SLOTS)
+for slot, column in enumerate(([16, 32, 16, 32, 0.9, 0, 5], [48, 32, 16, 32, 0, 0.8, 5])):
+    for k, v in enumerate(column):
+        rows[k * SLOTS + slot] = v
+save(
+    "toy_seg",
+    [
+        h.make_node("ReduceMean", ["images"], ["mean"], axes=[1, 2, 3], keepdims=0),   # [1]
+        h.make_node("Mul", ["mean", "zero"], ["nothing"]),
+        h.make_node("Add", ["nothing", "rows"], ["output0"]),
+        h.make_node("Add", ["nothing", "solid"], ["output1"]),
+    ],
+    [picture("images", 1)],
+    [
+        h.make_tensor_value_info("output0", T.FLOAT, [1, 7, SLOTS]),
+        h.make_tensor_value_info("output1", T.FLOAT, [1, 1, 16, 16]),
+    ],
+    [floats("zero", [1], [0.0]), floats("rows", [1, 7, SLOTS], rows), floats("solid", [1, 1, 16, 16], [1.0] * 256)],
 )

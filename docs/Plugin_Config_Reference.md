@@ -314,7 +314,8 @@ the log says which kind was found.
   `iou_threshold` (0.45), `keypoint_names` (COCO-17), dims, `ep`, `stream_filter`.
 - **detect_seg** — `model_path`, `input_size`, `conf_threshold`,
   `iou_threshold` (0.45), `mask_dim` (32), `num_classes`, `class_names`,
-  `mask_format` ("polygon" | "none"), dims, `ep`, `stream_filter`.
+  `mask_format` ("polygon" | "none"), dims, `ep`, `stream_filter`. `zones` as in `detect_onnx`, by
+  the object's box and not its outline; Preclusive zones do nothing.
 - **recognize_face** — `detector_model_path`, `embedder_model_path`,
   `gallery` (`[{name, embedding[]}]`), `match_threshold` (0.5), `conf_threshold`,
   `embed_size` (112), `embed_mean` (127.5), `embed_scale` (128), dims, `ep`.

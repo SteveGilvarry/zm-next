@@ -32,6 +32,7 @@
 
 #include "zm_plugin.h"
 #include "../common/ort_path.hpp"  // Ort::Session path type (wchar_t on Windows)
+#include "../decode_detect/zone_filter.hpp"
 
 using json = nlohmann::json;
 
@@ -88,6 +89,7 @@ struct DetectSegCtx {
     std::vector<int> classFilter;        // empty = all
     std::vector<int> streamFilter;       // empty = all
     std::vector<std::string> classNames; // empty = use COCO-80
+    zm::zones::ZoneSet zones;            // as in decode_detect; empty = the whole picture counts
 
     bool warnedShape = false;
 };
@@ -143,6 +145,12 @@ static int detect_seg_start(zm_plugin_t* plugin, zm_host_api_t* host, void* host
                 ctx->streamFilter = j["stream_filter"].get<std::vector<int>>();
             if (j.contains("class_names") && j["class_names"].is_array())
                 ctx->classNames = j["class_names"].get<std::vector<std::string>>();
+            if (j.contains("zones")) {
+                std::vector<std::string> skipped;
+                const size_t n = ctx->zones.load(j["zones"], &skipped);
+                for (const auto& s : skipped) ZM_LOG_WARN("detect_seg: zone skipped: %s", s.c_str());
+                ZM_LOG_INFO("detect_seg: %zu zone(s) loaded", n);
+            }
         } catch (const std::exception& e) {
             ZM_LOG_ERROR("detect_seg: failed to parse config: %s", e.what());
         }
@@ -330,6 +338,13 @@ static void detect_seg_on_frame(zm_plugin_t* plugin, const void* buf, size_t siz
             det, num, channels, numClasses, maskDim, channelMajor, lb,
             ctx->confThreshold, ctx->classFilter);
         objs = zm::seg::nms(std::move(objs), ctx->iouThreshold);
+        const bool zoned = !ctx->zones.empty();
+        if (zoned) {
+            ctx->zones.resolve(w, h);
+            objs.erase(std::remove_if(objs.begin(), objs.end(), [ctx](const zm::seg::SegObj& o) {
+                           return !ctx->zones.counts({o.x, o.y, o.w, o.h});
+                       }), objs.end());
+        }
 
         if (objs.empty()) {
             forwardFrame(ctx, buf, size);
@@ -353,6 +368,7 @@ static void detect_seg_on_frame(zm_plugin_t* plugin, const void* buf, size_t siz
             od["confidence"] = o.confidence;
             od["bbox"] = {o.x, o.y, o.w, o.h};
             od["class_id"] = o.class_id;
+            if (zoned) od["zones"] = ctx->zones.names({o.x, o.y, o.w, o.h});
             if (wantAlpha) {
                 zm::seg::AlphaMask am =
                     zm::seg::mask_to_alpha(softmask, mh, mw, lb, o, ctx->softMaskMaxEdge);
