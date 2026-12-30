@@ -146,7 +146,8 @@ optional with the defaults shown. Common keys:
   without moving; something whose longer side is under 1/36 of the picture's shorter one, 30 pixels in
   1080p and 60 in 4K, never counts, except a person who has moved; until then its detections carry
   `"tentative": true` and are treated like still ones; when the movement stops before that, the same
-  place is looked at again; 3 is a good value, see
+  place is looked at again; something that crosses the picture in fewer looks never counts, so with a
+  `max_fps` of 1 or 2 a fast car needs a lower number; 3 is a good value, see
   [Performance](Performance.md#false-alarms-and-confirm_looks)), `motion` (gate tunables, every key optional, the same for
   every backend): `multi_region` (true, unless `min_cells` is set and this is not; one region per
   mover: a group of touching cells that changed, which counts when there was one near it in the look
