@@ -688,9 +688,7 @@ std::unique_ptr<HwBackend> make_metal_backend() {
 //     manual CFRelease for CV*/CF* objects. If built without ARC, add retain/release
 //     for the id<> members. The (__bridge ...) cast in infer() assumes ARC.
 //
-// 11. Models other than YOLO26 (detect_model.hpp) have not run on this backend yet.
-//
-// 12. No InferenceEngine batching here (unlike CUDA's shared engine). This runs a
+// 11. No InferenceEngine batching here (unlike CUDA's shared engine). This runs a
 //     per-call Ort::Session::Run. If many streams share a Mac, consider a batched
 //     engine analogous to detect_engine for CoreML too.
 // ===========================================================================
