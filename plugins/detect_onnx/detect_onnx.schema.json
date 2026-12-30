@@ -163,7 +163,8 @@
       "minimum": 0,
       "default": 1,
       "description": "Processor threads for each look. 0 lets the model runtime choose.",
-      "x-advanced": true
+      "x-advanced": true,
+      "$comment": "Also limits OpenVINO on the processor (ep openvino, openvino_device CPU), but only when set: without it OpenVINO takes every core it finds."
     },
     "low_priority": {
       "type": "boolean",
@@ -408,6 +409,7 @@
     "gpu",
     "frame_w",
     "frame_h",
-    "still"
+    "still",
+    "load_config"
   ]
 }

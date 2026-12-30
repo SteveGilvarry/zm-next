@@ -292,7 +292,8 @@ the log says which kind was found.
   [Detector models](#detector-models), `conf_threshold` (0.25),
   `class_filter`, `class_names` (COCO-80), `frame_width`/`frame_height`, `ep`,
   `stream_filter`. `tiles` (1): 2 also looks at four overlapping parts of the picture, which finds
-  smaller objects and takes five times as long (host memory frames only). `threads` (1) per look.
+  smaller objects and takes five times as long (host memory frames only). `threads` (1) per look; for
+  OpenVINO on the processor only when it is set, as without it OpenVINO takes every core it finds.
   `low_priority` (false) lets recording, encoding and live view go first when the processor is busy:
   the detector then looks at fewer pictures. It covers the stage's thread and those of ONNX Runtime
   and OpenVINO.

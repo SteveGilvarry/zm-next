@@ -2,6 +2,7 @@
 // detection events out. toy_dfine.onnx always finds a car in the middle half of the
 // picture and a person in the top left corner.
 #include "../../common/tests/loaded_plugin.hpp"
+#include "openvino_options.hpp"
 
 #include <gtest/gtest.h>
 
@@ -192,3 +193,12 @@ TEST(DetectOnnxPlugin, LowPriorityCoversTheModelsOwnThreads) {
     }
 }
 #endif
+
+TEST(OpenVinoOptions, ThreadsLimitTheProcessorOnly) {
+    const auto cpu = zm::detect::openvino_options("CPU", 2);
+    EXPECT_EQ(cpu.at("device_type"), "CPU");
+    EXPECT_EQ(json::parse(cpu.at("load_config")),
+              (json{{"CPU", {{"INFERENCE_NUM_THREADS", "2"}, {"ENABLE_CPU_PINNING", false}}}}));
+    EXPECT_EQ(zm::detect::openvino_options("GPU", 2).size(), 1u);
+    EXPECT_EQ(zm::detect::openvino_options("CPU", 0).size(), 1u);   // as before: OpenVINO chooses
+}

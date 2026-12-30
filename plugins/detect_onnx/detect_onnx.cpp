@@ -9,6 +9,7 @@
 #include "detect_session.hpp"
 #include "detect_cuda.hpp"   // CUDA zero-copy path (only active when ZM_WITH_CUDA)
 #include "infer_remote.hpp"  // RemoteInferClient: inference on the per-GPU zm-infer daemon
+#include "openvino_options.hpp"
 #include "../common/thread_priority.hpp"
 #include "../common/ort_path.hpp"  // Ort::Session path type (wchar_t on Windows)
 #include "../decode_detect/pace.hpp"
@@ -36,7 +37,6 @@
 #include <optional>
 #include <string>
 #include <thread>
-#include <unordered_map>
 #include <vector>
 #include <cstdint>
 #include <cstdlib>   // getenv (ZM_MOTION_REGIONS opt-in)
@@ -119,6 +119,7 @@ struct DetectOnnxCtx {
     std::string reidInputName, reidOutputName;
     bool reidReady = false;
     int threads = 1;                    // processor threads for one look
+    int openvinoThreads = 0;            // the same for OpenVINO on the processor; 0 = no limit, unless `threads` is set
     int tiles = 1;                      // CPU path: also look at tiles x tiles parts
     std::vector<uint8_t> tileRgb;       // one part's pixels
     std::vector<float> input;           // CPU path: the picture in 0..1, letterboxed
@@ -229,6 +230,7 @@ static void read_config(DetectOnnxCtx* ctx, const char* json_cfg) {
             ctx->ep = j.value("ep", std::string("cpu"));
             ctx->openvinoDevice = j.value("openvino_device", std::string("GPU"));
             ctx->threads = std::max(0, j.value("threads", 1));
+            if (j.contains("threads")) ctx->openvinoThreads = ctx->threads;
             ctx->maxFps = j.value("max_fps", 0.0);
             ctx->stillAfter = j.value("still_after", 0.0);
             ctx->lowPriority = j.value("low_priority", false);
@@ -322,8 +324,8 @@ static void open_models(DetectOnnxCtx* ctx) {
     // ORT's CPU EP. See ep in docs/Plugin_Config_Reference.md.
     if (ctx->ep == "openvino") {
         try {
-            std::unordered_map<std::string, std::string> ov{{"device_type", ctx->openvinoDevice}};
-            ctx->sessionOptions.AppendExecutionProvider("OpenVINO", ov);
+            ctx->sessionOptions.AppendExecutionProvider(
+                "OpenVINO", zm::detect::openvino_options(ctx->openvinoDevice, ctx->openvinoThreads));
             ZM_LOG_INFO("detect_onnx: OpenVINO execution provider enabled (device %s)",
                         ctx->openvinoDevice.c_str());
         } catch (const std::exception& e) {
