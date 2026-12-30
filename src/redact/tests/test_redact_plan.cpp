@@ -413,6 +413,25 @@ TEST(RedactPlan, WhoIsFoundLaterIsCoveredAndTheNumbersStay) {
     EXPECT_EQ(scan_number_at(s, 100, 1), 1);
 }
 
+TEST(RedactPlan, TooManyMeansOnManyPicturesAndInManyPlaces) {
+    std::vector<Look> still, moving, burst;
+    for (int n = 0; n < 5; ++n) {
+        const Box there{100.f * static_cast<float>(n), 300, 80, 200};
+        still.push_back({25 * n, Kind::Person, 0, {102.f + static_cast<float>(n), 300, 80, 200}, 0.6f});
+        moving.push_back({25 * n, Kind::Person, 0, there, 0.6f});
+        burst.push_back({50, Kind::Person, 0, there, 0.6f});
+    }
+    EXPECT_EQ(places_of(still), 1u);
+    EXPECT_EQ(places_of(burst), 5u);
+    for (const int pictures : {5, 40}) {
+        EXPECT_FALSE(too_many(still, pictures));
+        EXPECT_FALSE(too_many(burst, pictures));
+        EXPECT_TRUE(too_many(moving, pictures));
+    }
+    EXPECT_FALSE(too_many(moving, 50));
+    EXPECT_FALSE(too_many({}, 0));
+}
+
 TEST(RedactPlan, SaysHowMuchOfTheKeptPersonShows) {
     Scan s = empty_scan(60);
     walk(s, 1, 0, 19, 100, 300, 0);

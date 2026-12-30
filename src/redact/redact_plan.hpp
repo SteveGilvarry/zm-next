@@ -735,6 +735,23 @@ inline double share_open(const Box& b, const std::vector<Box>& covers) {
     return static_cast<double>(open) / (kSide * kSide);
 }
 
+// In how many places something was found, so that a thing that stands still counts once.
+inline size_t places_of(const std::vector<Look>& found) {
+    std::vector<Box> places;
+    for (const auto& l : found)
+        if (std::none_of(places.begin(), places.end(), [&](const Box& p) { return iou(p, l.box) > 0.5f; })) places.push_back(l.box);
+    return places.size();
+}
+
+// Whether a detector that looked at `pictures` of a finished copy found too much for a
+// plan that is right: on many of them, and in many places. It takes a thing that stands
+// there for a person on every picture, and sees several people in one odd picture.
+inline bool too_many(const std::vector<Look>& found, int64_t pictures) {
+    std::set<int> on;
+    for (const auto& l : found) on.insert(l.frame);
+    return static_cast<double>(std::min(on.size(), places_of(found))) > std::max(1.0, 0.1 * static_cast<double>(pictures));
+}
+
 // Adds what was found after number_tracks() has run. Each one was there for `around`
 // seconds before and after, and belongs to nobody known.
 inline void add_found(Scan& scan, const std::vector<Look>& found, double around) {
