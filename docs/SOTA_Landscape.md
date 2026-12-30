@@ -1,666 +1,1167 @@
-# zm-next / ZoneMinder — SOTA Research Landscape
+# zm-next and ZoneMinder: state of the art survey
 
-_Generated 2026-06-26 from a multi-agent literature + ecosystem sweep (9 domains), synthesised and mapped to specific zm-next/zm-api components. Treat model names, versions, arXiv IDs and dates as **as-of mid-2026 and verify before adopting** — this space moves monthly. `recommendation` is adopt-now / pilot / watch / skip with (effort/impact)._
+_Updated 30 December 2026. This replaces the survey of 26 June and its status note of 13 September, which are in this file's git history._
 
-> Scope: zm-next (C++ plugin pipeline), zm-api (Rust control plane), and the apps (zm-dashboard, zm-mobile, zmNinjaNg). Competitive frame: Frigate, Scrypted, Viseron, Home Assistant.
+This compares what we have built with current research and with other video recorders. It covers zm-next (the C++ plugin engine), zm-api (the Rust server), zm-web (the TypeScript interface) and, where it matters, classic ZoneMinder.
 
-## Status update, 13 September 2026
+We read our own code at zm-next `ffca19e` (27 December), zm-api `091e83a` (29 December), zm-web `d7662ac` (28 December) and ZoneMinder master 1.39.64. We checked outside facts at their sources on 30 December. Model names, versions and licences change monthly, so check again before you adopt anything.
 
-Re-scored eleven weeks on. The rest of this document is the June snapshot and is unchanged.
+## How to read this
 
-**What landed from the near-term list (all on 26 June, the same day this survey was written):**
-YOLO26 NMS-free default, OC-SORT with Kalman and ByteTrack two-stage association (64b79d5),
-optional OSNet ReID feeding the tracker gate (68b871b), multi-frame VLM keyframes with structured
-JSON output (2cc7e31), log-mel front end for CED/EfficientAT in audio_detect (b44f170), and the
-ANE-vs-GPU docs correction. zm-next has had no commits since.
+Each finding starts with a verdict:
 
-**Landed elsewhere:** zm-api built the NL/semantic search vertical slice on MariaDB 11.8 native
-VECTOR (`GET /api/v3/search`, `/events/{id}/similar`, embed-at-ingest, RRF fusion, rerank, SQL
-counting). No UI calls it yet, image embeddings are not done, and the local embed/rerank servers are
-not packaged. zm-api also shipped native replacements for zmstats/zmaudit/zmtelemetry, a hardened
-takeover mode, an AI registry API over ZoneMinder's new `AI_*` tables, and the H.265 WebRTC server
-side (Safari unverified).
+- **adopt now**: worth doing next
+- **pilot**: try it on our own footage before deciding
+- **keep**: we have it and it is still a good choice
+- **replace**: we have it and something else is a better choice
+- **watch**: check again later, build nothing yet
+- **skip**: not for us
 
-**Not started:** WHEP/WHIP signaling, dynamic privacy redaction (privacy_mask is still static
-polygons), the pose fall heuristic and detect_action, INT8 export, vllm-mlx serving, guided-filter
-matte refine, Coral/Hailo/RKNN, any review or timeline UI, the DETR tier. The shared-inference daemon
-is blocked on a worker RSS leak (about 40 MB/min per worker on the CUDA box, found 27 June, not yet
-attributed).
+Effort, impact and build status follow. "Built" means the code exists. It does not mean the feature has a screen, a package or a long test behind it. Accuracy figures come from the model's authors unless a finding says we measured them.
 
-**Changes in the field since June:**
-- ZoneMinder upstream 1.39.17 (1 July) added `Monitors.ObjectDetection*` columns, the
-  `AI_Datasets`/`AI_Models`/`AI_Object_Classes` tables seeded with COCO, and an Options UI for them.
-  No detection engine reads them on master yet. Upstream is at 1.39.34 as of 13 September.
-- Frigate 0.17.2 went stable 28 June; 0.18 is at RC1 with full UI configuration, a tool-calling chat
-  agent (search, similar, live context, recap), motion preview clips in review, and a debug replay
-  tool. This is the UX bar for March 2027.
-- Scrypted NVR ships AI summaries in a "Stories" tab, cloud or local LLM.
+## Where we stand
 
-**Read of the position:** the engine leads (GPU-resident three-vendor pipeline, ANE, batched ORT,
-OC-SORT + ReID, local multi-frame VLM, grounded search). What the user sees trails. The six-month plan
-(shared with the ZoneMinder maintainer 13 September) is: October unblock (`UseZmNext` column and
-stream socket upstream, leak fixed), November show descriptions and search in zm-web and zmNinjaNg,
-December pilot on mixed installs and settle zm-next as the engine behind the 1.39.17 AI schema,
-January redaction/synopsis/actions, February apps, March one release train.
+The engine is in good shape. zm-next detects, tracks, reads plates, estimates speed, recognises faces, classifies sounds, describes scenes with a local model and masks moving people. The NVIDIA and Apple paths are measured. Detecting on a camera's sub stream with one shared detector is cheap enough to run many cameras from one GPU.
 
-## Executive summary
+What people can use is well behind Frigate. In December zm-web gained an engine switch, detector settings and live boxes. Search, summaries, plates, faces, speed and synopsis still have no screen. zm-next has no release yet, its first package builds are only now being merged, and it runs only when zm-api manages the capture processes.
 
-zm-next is genuinely near-SOTA on the hard parts almost no NVR gets right — the emit-ingredients plugin ABI, a shared batched ONNX engine with cross-camera dynamic batching, a multi-EP HwBackend with a validated fp16 ANE path, an NMS-free YOLO26 decode path already in code, and a local VLM describer that is architecturally ahead of Frigate GenAI. The wins are mostly model swaps and small wiring jobs on plumbing you already own, NOT rewrites. The four biggest gaps are all execution, not capability: (1) no shipped semantic/NL event search (the single largest competitive gap vs Frigate 0.15-0.17, and your own sqlite-vec design is correct but unbuilt); (2) the tracker is 2017-era SORT (no Kalman, ReID hooks present but fed a colour histogram); (3) privacy_mask is static-polygon only when the market sells subject-tracking redaction; (4) describe_vlm throws away Qwen3-VL's temporal grounding by sending one frame to a non-batching server. Ship YOLO26+INT8, multi-frame VLM, OC-SORT+real ReID, EdgeTAM dynamic redaction, and the sqlite-vec search loop, and zm-next moves from at-parity to ahead of Frigate on detection, tracking, redaction, and local GenAI.
+June said a few model swaps would put us ahead of Frigate. That was wrong. Frigate 0.18 ships full configuration in the browser, a chat agent, local semantic search, faces, plates, review summaries and transcription. We should stop claiming a lead on anything a user would compare side by side.
 
-## Where we're already near / ahead of SOTA
+The biggest problem this update found is licensing. Our default detector, YOLO26, is AGPL-3.0, and our commercial licence cannot cover it. The usual re-identification weights come from research-only datasets, and the licence of our plate-finder weights is unclear. Settle all three before zm-next has a release.
 
-- Plugin ABI / emit-ingredients architecture: dlopen C-ABI plugins, per-stage StageRunner threading, EventBus pub/sub — a cleaner detector/stage abstraction than Frigate's process-per-detector (which forbids mixing backends) and the natural home for cheap late-fusion of audio+pose+detect signals.
-- detect_onnx shared batched InferenceEngine (detect_engine.cpp/.hpp): ONE ORT session, cross-camera requests coalesced into one batched Run with a maxWaitUs linger knob and maxBatch cap — this is the DeepStream/Triton dynamic-batching pattern, the #1 many-camera efficiency lever, and Frigate does NOT have it.
-- Multi-EP HwBackend (hw_backend_{cuda,metal,openvino,vaapi,vulkan}): EP-as-config-switch, with a bit-exact-validated fp16 Apple ANE path (~2ms, 8.4x vs CPU on M4 Pro; fp32 correctly noted as falling back to ~CPU). Ahead of every open NVR on the Apple story; the metal backend already references yolo26n.
-- NMS-free decode already in code: detect_postprocess.hpp decode_nms_free() consumes the YOLO26 [num x 6] end-to-end output — the 2025 frontier decode path is plumbed before the model swap.
-- describe_vlm + llm_event_review: a real LOCAL VLM (mlx-vlm Qwen3-VL) with a pluggable IVisionProvider abstraction and a track/alert-gated trigger — a strictly better VLM trigger than Frigate's thumbnail captioning or ha-llmvision's binary-sensor, and llm_event_review already emits structured {description, threat_level, confidence} reasoning events.
-- Modular detect tier breadth: detect_onnx/seg/openvocab/pose + tracker + recognize_face + lpr + audio_detect + analytics_rules matches or exceeds Frigate 0.17 / Scrypted / Viseron on the model layer.
-- tracker appearance/ReID plumbing is end-to-end (Det.embedding, EMA track embedding, cosine_sim gate, appearance_threshold/weight) — the consumer exists; only a discriminative embedding producer is missing.
-- review_export already exports soft per-object alpha mattes (downscaled sigmoid masks, feathered premultiply) — anticipating the synopsis/redaction quality axis most NVRs ignore; conceptually ahead of Frigate's preview-grid review and aligned with the BriefCam/Milestone synopsis direction.
-- NL-search DESIGN (docs/Research_Motion_and_LLM_Review.md): SQL-routed counting, code-side relative-date resolution, in-DB sqlite-vec pre-filter, strict-citation grounding with event_id verify — these are exactly the agentic-RAG lessons the field keeps relearning, and ahead of Frigate's similarity-only search (design is near-SOTA; it just isn't built yet).
+## What changed since June
 
-## Top opportunities
+**Built in zm-next.** The tracker has a motion model, OC-SORT style recovery and a ByteTrack second pass, and it remembers parked cars. A shared detector process (`zm-infer`) serves many workers. The 40 MB a minute memory leak that blocked it in June was fixed on 13 September (`b1c635a`). Also new are plate reading by vehicle visit, vehicle speed, a fall rule, masks that follow detections, OpenVINO and DirectML support, several frames per vision model request, and describing an event on demand.
 
-| Opportunity | Component | Eff | Imp |
-|---|---|---|---|
-| **Ship YOLO26 (NMS-free) as the default detector + make INT8 the default export path** | detect_onnx (default model weights + INT8 export/calibration; detect_seg/detect_pose share the engine) | low | high |
-| **Build the sqlite-vec NL/semantic event-search loop (embed-at-ingest + hybrid retrieval + rerank)** | zm-api (search API + sqlite-vec store) + describe_vlm/llm_event_review (caption+embedding source) + zm-dashboard/zm-mobile (NL query box, find-more-like-this, citation deep-links) | high | high |
-| **Upgrade the tracker to OC-SORT (Kalman + ORU/OCM/OCR) + ByteTrack two-stage association** | plugins/tracker/tracker_core.hpp (Tracker::update, struct Track) + detect_onnx (emit low-conf dets with a flag) | medium | high |
-| **Wire a real learned ReID embedding (OSNet-x0.25 / LITE) into the existing tracker hooks** | detect_onnx (embedding producer) -> tracker (existing cosine appearance gate) | medium | high |
-| **EdgeTAM dynamic, subject-tracking privacy redaction (the missing GDPR/DSAR feature)** | privacy_mask (new dynamic mode) + review_export + zm-api export/render path; reuses detect_*/tracker boxes | high | high |
-| **Multi-frame VLM + vllm-mlx serving + structured JSON output for describe_vlm/llm_event_review** | describe_vlm (run_inference_cycle, vlm_client.hpp) + llm_event_review + bench/metal/run_mlx_vlm_server.sh serving backend | medium | high |
-| **New detect_action skeleton-sequence classifier consuming detect_pose** | NEW plugin detect_action (consumes detect_pose 'pose' events) + analytics_rules (action rule types); cheap pose-feature fall heuristic in analytics_rules as a zero-model first step | medium | high |
+**Built in zm-api.** Event search on MariaDB VECTOR, WHEP playback, an RTSP server, live audio, and pipelines set up for each monitor. Alpha 4 works beside ZoneMinder 1.39.41 or newer. Taking over the daemons needs 1.39.62.
 
-- **Ship YOLO26 (NMS-free) as the default detector + make INT8 the default export path** — Swap the default closed-set weights in detect_onnx to YOLO26 (native NMS-free, DFL-removed) and add a static INT8 PTQ export/calibration path. decode_nms_free() already matches its [num x 6] output and the CoreML fp16 ANE path is validated. INT8 holds near-FP32 mAP on YOLO26 (where v11/v12 drop 3-7%) for 1.5-3.3x CPU/OpenVINO/NPU throughput.
-  - _Why now:_ Pure model-file swap on plumbing you already built — lowest effort, highest leverage. NMS-free = deterministic latency and clean ANE export; INT8 nearly doubles many-camera CPU/NPU throughput. Frigate just moved its Coral default to YOLOv9; staying on older YOLO is a quiet accuracy/throughput deficit.
-- **Build the sqlite-vec NL/semantic event-search loop (embed-at-ingest + hybrid retrieval + rerank)** — Implement the documented-but-unbuilt search: embed llm_event_review/describe_vlm descriptions AND a multimodal image embedding (SigLIP2 / JinaCLIP v2) of the event/track-crop thumbnail into sqlite-vec (vec0) + FTS5, fuse with RRF (k=60), add a tiny cross-encoder reranker (bge-reranker-v2-m3 / Qwen3-Reranker-0.6B), then the SQL-routed grounded-answer step from the design doc. Use a Matryoshka embed model truncated to 256-384 dims.
-  - _Why now:_ Single largest competitive gap vs Frigate 0.15-0.17. All inputs exist (crops, captions, tubes); nothing is indexed. The design is already near-SOTA and AHEAD of Frigate on grounded Q&A + counting — building it converts a backend lead into a visible product win. Cross-encoder rerank is the highest-ROI RAG lever (+17% Recall@5).
-- **Upgrade the tracker to OC-SORT (Kalman + ORU/OCM/OCR) + ByteTrack two-stage association** — Add a per-track constant-velocity Kalman filter plus OC-SORT's observation-centric heuristics and a ByteTrack-style low-confidence second association pass to tracker_core.hpp Tracker::update. Pure C++/std, NO new dependency; port the algorithm from boxmot/motcpp rather than vendoring (license + weight). Fits the existing greedy loop and Track struct.
-  - _Why now:_ Tracker is self-described '2017-era SORT, no Kalman' and matches purely on last-box IoU — it fragments on every occlusion gap, non-linear motion, and low detection cadence (the core surveillance failure modes). This flips us from TRAILING Frigate's association (they have Kalman+CMC) to leading. 700+ FPS on CPU, no model needed.
-- **Wire a real learned ReID embedding (OSNet-x0.25 / LITE) into the existing tracker hooks** — Run a lightweight ONNX ReID head (OSNet x0.25, ~2-4MB) or LITE-style in-detector features and emit a per-box embedding into the 'embedding' field the tracker already consumes — replacing the weak normalized colour histogram. Runs on the validated ANE/CUDA path. boxmot's ONNX ReID export is directly reusable.
-  - _Why now:_ Highest leverage because the CONSUMER already exists and just drops detections lacking a discriminative embedding. Turns the cosmetic gate into SOTA-grade ID stability through occlusion and is the prerequisite for any cross-camera (MTMC) work — open competitive ground Frigate/Scrypted don't touch.
-- **EdgeTAM dynamic, subject-tracking privacy redaction (the missing GDPR/DSAR feature)** — Add a 'dynamic' mode to privacy_mask (and a review_export/zm-api export path) that seeds EdgeTAM (Apache-2.0, distilled SAM2, 16 FPS on iPhone 15 Pro Max, real-time on M4 Pro/ANE) from the YOLO/detect_pose/recognize_face/lpr box you already produce, propagates a temporally-stable tight mask across the clip, and feathers+pixelates it. EfficientTAM as the Linux/CUDA variant.
-  - _Why now:_ privacy_mask is static-polygon only (Black/Blur/Pixelate on fixed regions) — it cannot anonymise a person walking through frame, which is the actual GDPR/CCPA/DSAR ask competitors (Sighthound Redactor, Facit, Milestone) sell. zm-next's fully-local posture makes 'private by design' redaction-on-export a feature LEAD, not catch-up. EgoBlur (Apache-2.0 face+plate) is the simpler drop-in if EdgeTAM is too much initially.
-- **Multi-frame VLM + vllm-mlx serving + structured JSON output for describe_vlm/llm_event_review** — Three coupled fixes: (1) send 4-8 track keyframes with per-frame timestamps instead of one JPEG (exploits Qwen3-VL interleaved-MRoPE temporal grounding); (2) replace mlx_vlm.server with vllm-mlx for continuous batching (3.7x) + content-hash multimodal prefix caching (cached image 21.7s->0.78s, ~28x); (3) enforce a minimal JSON schema via the llguidance mlx-vlm already bundles. Also upgrade the model from the MTP-hacked Qwen3.5-2B-OptiQ-4bit to Qwen3-VL-4B-Instruct-4bit.
-  - _Why now:_ The plugin sends ONE frame, discarding exactly the temporal capability that makes Qwen3-VL worth running (loiter, package-drop, approach-then-leave). The default server has neither batching nor vision caching, so a multi-camera NVR re-encodes overlapping frames and serializes concurrent events. OpenAI-compatible wire means the existing curl client works unchanged.
-- **New detect_action skeleton-sequence classifier consuming detect_pose** — Add a lightweight DETECT-stage plugin that windows detect_pose's per-person COCO-17 keypoints into a small TCN/LSTM/tiny-Transformer head and emits fall/fight/person-down/collapse 'action' events into analytics_rules. The keypoint stream (x/y/visibility, stream_id, pts_usec) is already the exact model input; 30-frame window -> head is the dominant 2024-2025 recipe (97-98% fall accuracy, real-time on CPU/ANE).
-  - _Why now:_ detect_pose emits high-quality skeletons that NOTHING consumes temporally — analytics_rules works purely on bbox geometry, so loiter is just a dwell timer and fall/fight aren't recognized at all. The prosumer NVR field (Frigate/Scrypted/Viseron) ships NO skeleton-action recognition; this is a genuine differentiator, not catch-up.
+**Built in zm-web.** The first alpha came out on 28 December with an engine switch per monitor, worker status, detector settings and live boxes. Pull request 163, still open, adds an editor for the tracker, rules, plates and MQTT.
 
-## Quick wins (low effort / high impact)
+**Removed.** zm-next no longer has its own WebRTC and MSE outputs. zm-api serves live video.
 
-- Swap default detector weights to YOLO26 — decode_nms_free() and the fp16 CoreML/ANE path already exist; near-zero code change.
-- Swap the open-vocab models to re-exported YOLOE-26 (NMS-free, +10-11 AP over YOLO-World-L on LVIS, CoreML/ANE export) in detect_openvocab — same baked-prompt workflow, immediate accuracy/speed jump.
-- Swap audio_detect's ONNX + labels to CED or EfficientAT (49.0 / 0.483 mAP vs YAMNet ~0.37) — model-agnostic plugin already supports it (add a log-mel front-end since these aren't raw-waveform).
-- Upgrade describe_vlm model from the MTP-hacked Qwen3.5-2B-OptiQ-4bit to Qwen3-VL-4B-Instruct-4bit (already in mlx-vlm 0.6.3) — one model-id change in run_mlx_vlm_server.sh.
-- Enforce a minimal JSON schema on VLM output via the llguidance mlx-vlm already bundles — removes brittle regex parsing, keeps the 0x0305 reasoning TLV clean.
-- Add fp16-by-default export for the CoreML EP (fp32 silently falls back to ~CPU) and validate op coverage to avoid ANE<->CPU subgraph round-trips (e.g. reflect-pad).
-- Add a cheap pose-feature fall heuristic (head-below-hip, low bbox aspect ratio, sustained immobility) to analytics_rules — catches falls with ZERO new model, gates detect_action later.
-- Fix docs/MEMORY: describe_vlm runs on the Metal GPU, NOT the ANE (MLX/llama.cpp don't use ANE for transformer decode); the real ANE win is the CNN detect path. Mislabeling skews capacity planning.
-- Replace review_matte's 3x3 box-blur feather with a fast guided-filter edge refine to snap coarse 160x160 YOLO-seg proto masks to true RGB edges — removes the blocky-cutout look in synopsis and any privacy feathering.
+**In the field.**
 
-## Competitive gaps (features Frigate/Scrypted/Viseron ship that we don't)
+- Frigate 0.18 came out on 12 September and is now at 0.18.4.
+- Home Assistant, Genetec, Verkada, Rhombus and Agent DVR all ship an MCP server or connector. The MCP specification of 28 July removed sessions, so our plan needs revising.
+- DEIMv2 moved to a non-commercial licence. RF-DETR is Apache-2.0 only for some sizes. YOLO27 is announced for early 2027 and not released.
+- Qwen3.5, Gemma 4 and EmbeddingGemma 2 are small models under Apache-2.0 that suit our vision and search work.
+- The EU moved the high-risk rules of the AI Act that cover biometrics to 2 December 2027.
+- ONVIF ends support for Profile S on 31 March 2027.
+- ZoneMinder pull request 7732, still open, would add object detection to classic `zmc`.
 
-- Semantic / natural-language event search: Frigate 0.15-0.17 ships CLIP-embedding semantic search, visual 'find more like this', and 'search triggers'. zm-next has the design (sqlite-vec, SQL router, strict-citation) but nothing built — the single biggest shipped-feature gap.
-- GenAI review summaries surfaced in a timeline/review UI: Frigate 0.17 'Review' shows LLM title+description+activity-class (dangerous/suspicious/normal) inline. zm-next emits structured reasoning events (llm_event_review) but doesn't surface them in a review UX yet.
-- Subject-tracking privacy redaction: competitors (Sighthound Redactor, Facit, Milestone/Brighter AI) sell automatic face/body/plate tracking+blur for GDPR/DSAR export; zm-next privacy_mask is static-polygon only.
-- Tracking ASSOCIATION quality: Frigate has Kalman + optical-flow camera-motion compensation (customized Norfair); zm-next tracker has neither (greedy IoU, no Kalman, no CMC) — though zm-next leads on the detect/ReID/ANE stack Frigate lacks.
-- Off-the-shelf edge-accelerator breadth: Frigate ships turnkey Coral/EdgeTPU, Hailo-8, RKNN, OpenVINO-NPU backends; zm-next has CUDA/CoreML/OpenVINO/VAAPI/Vulkan but no Coral/Hailo/RKNN — the cheap-edge many-camera path competitors lean on.
-- Standardized live signaling: go2rtc/Frigate use WHEP/WHIP for ~0.5s WebRTC with standard players; zm-next uses a bespoke Node signaling bridge.
-- H.265-over-WebRTC passthrough: output_webrtc is H.264-only (addH264Codec / H264RtpPacketizer), forcing transcode of camera-native H.265; Chrome 127+/Safari/iOS now support HEVC-over-WebRTC.
-- Audio speech-to-text: Frigate 0.17 adds local transcription (sherpa-onnx/faster-whisper) feeding searchable speech events; zm-next has audio_detect (classification) but no STT.
-- Audio tagging accuracy: audio_detect uses a YAMNet-style backbone (~0.37 mAP) where CED (49.0 mAP) / EfficientAT (0.483 mAP) are SOTA and a near-drop-in swap.
+**June claims that were wrong or no longer hold.**
 
-## Watch list (track, don't build yet)
+| June said | Now |
+|---|---|
+| Ship YOLO26 as the default | Its AGPL licence conflicts with our commercial licence. Move to D-FINE, RF-DETR or YOLOX |
+| Make INT8 the default export | Pilot it. Gains depend on the hardware, and we have measured none of our own |
+| Swap Qwen3.5-2B for Qwen3-VL-4B | Qwen3.5 is the newer family. Test Qwen3.5-4B, Gemma 4 E4B and Qwen3-VL-4B on our clips |
+| Build search on sqlite-vec | We built it on MariaDB VECTOR. Do not add a second store |
+| Use Jina CLIP v2 for images | Its licence is non-commercial. Use EmbeddingGemma 2 |
+| Put WHEP and H.265 in zm-next | Live video moved to zm-api, which has both |
+| Add Coral support | Google has archived its runtime. Skip it |
+| No open recorder has anything like anomaly alerts | Frigate rates each event against a written account of what is normal |
+| Our local vision model puts us ahead of Frigate | Frigate shows summaries, search and chat to the user. We do not |
 
-- RF-DETR (ICLR 2026, first real-time >60 AP COCO, Apache-2.0) and D-FINE/DEIM as a high-accuracy CUDA tier — needs a new DETR postprocess branch alongside decode_nms_free; pilot with RT-DETRv2 first to validate the branch.
-- Runtime-dynamic open-vocab text prompts via a CLIP/text-encoder ONNX (the 'FUTURE ENHANCEMENT' detect_openvocab.cpp explicitly defers) — a 2nd ORT session + 2nd model input, embeddings cached per prompt set; unlocks NL-driven detection classes.
-- SAM3 / EfficientSAM3 (text-promptable concept segmentation -> instance masks+IDs) as the strategic open-vocab-mask successor for detect_openvocab — track the CoreML export landing.
-- Scene-level VAD ('unusual, not just present'): a training-free CLIP/DINOv2 kNN per-camera normality scorer + AnyAnomaly-style open-vocab VAD + AnomalyRuler few-shot rule induction — NO open NVR ships this; a genuine differentiator once the search/embedding infra exists.
-- Cross-camera MTMC identity in zm-api (it owns the DB, ONVIF topology, ingests per-camera tracks) — non-overlapping-FOV appearance+topology first; depends on real ReID landing. Frigate/Scrypted don't do cross-camera.
-- Offline tracklet merge (GTA/SUSHI-style) over completed events for coherent review_export tubes and stable describe_vlm narration — unconstrained by real-time budget.
-- Apple FastVLM-1.5B / SmolVLM2 as a low-latency/high-camera-count VLM tier (both already in mlx-vlm) below Qwen3-VL-4B.
-- UCMCTrack-style ground-plane Kalman + camera-motion compensation for PTZ cameras (needs per-camera homography zm-api could own via ONVIF).
-- ORT TensorRT EP (fp16/INT8 fusion) on the CUDA box — Frigate REMOVED its dedicated TRT detector for ONNX, validating the ORT-abstraction bet, but gave up fusion; expose the EP to keep both.
-- Media-over-QUIC (MoQ) transport — Cloudflare relay + nanocosmos production in 2025 but spec pre-RFC and thin browser support; keep zm-api transport MoQ-ready, build nothing.
-- AV1+SVC for bandwidth-efficient remote/mobile viewing — real but bounded by HW-encode availability and lagging Safari/iOS support.
-- Heavy grounding/teacher models (Grounding DINO 1.5/1.6, T-Rex2, SAM3) as OFFLINE auto-labelers to distill into YOLOE-26 for deployment-specific classes — not in the live path.
-- MatAnyone (matte-quality ceiling) — visually SOTA but NTU S-Lab non-commercial license and heavy; offline quality reference only. Skip BiVM/BiMatting (no production runtime).
+## Where we do lead
 
-## Roadmap
+These are narrower than the June list. We have read Frigate's documentation but have not run the two side by side.
 
-### Near-term
+- **Several systems, one site.** ZoneMinder runs across servers with shared monitors. Frigate documents no clustering.
+- **Camera events.** Classic and zm-api both start events from ONVIF. Frigate uses ONVIF only for pan, tilt and zoom.
+- **Masked recording.** `privacy_mask` can cover moving people in the live picture and the recording. Frigate's masks only tune detection.
+- **Plate records.** `lpr` writes one record per vehicle visit instead of one per read. In one live hour it was certain of 363 of 829 records. Of 40 certain ones checked by eye, 37 were right, one looked wrong and two were too blurred to judge.
+- **Vehicle speed with an error margin.** Typically 2.4% off on 42 cars, against speeds taken from wheel positions in the same footage. We have not checked it against GPS or radar.
+- **Low cost per camera.** With a sub stream and the shared detector, each extra camera's worker took 36 MB of memory and no GPU memory (RTX 5070 Ti, `docs/Performance.md`).
 
-- YOLO26 NMS-free default + INT8 export path in detect_onnx (and detect_seg/detect_pose).
-- YOLOE-26 open-vocab model swap in detect_openvocab; CED/EfficientAT audio backbone swap (+ log-mel front-end).
-- describe_vlm: multi-frame keyframes + per-frame timestamps; Qwen3-VL-4B model swap; JSON-schema-constrained output; fix the ANE-vs-GPU docs/MEMORY error.
-- tracker: add Kalman + OC-SORT heuristics + ByteTrack two-stage association (no new dependency).
-- fp16-by-default CoreML export + op-coverage validation; guided-filter matte refine in review_matte; cheap pose-feature fall heuristic in analytics_rules.
+## What to do next
 
-### Mid-term
+In order. Each row links to the section with the detail.
 
-- Wire OSNet-x0.25 / LITE ReID embedding producer into the existing tracker hooks.
-- Build the sqlite-vec NL/semantic search loop: embed-at-ingest (text + SigLIP2/JinaCLIP image of track crops) + FTS5 + RRF + cross-encoder rerank + SQL-routed grounded answers in zm-api; NL query UI + citation deep-links in zm-dashboard/zm-mobile.
-- vllm-mlx serving (continuous batching + multimodal prefix caching) behind describe_vlm/llm_event_review.
-- EdgeTAM dynamic subject-tracking privacy redaction in privacy_mask + review_export/zm-api export path (EgoBlur as the simpler first step).
-- New detect_action skeleton-sequence classifier consuming detect_pose; cross-modal audio+action fusion rules in analytics_rules.
-- WHEP/WHIP standardized signaling and H.265-over-WebRTC passthrough in output_webrtc; surface llm_event_review structured summaries in a zm-dashboard review/timeline UI.
-- DETR postprocess branch + RF-DETR/D-FINE high-accuracy tier on CUDA (validate with RT-DETRv2 first); ORT TensorRT EP.
+| Priority | Work | Where | Effort | Impact |
+|---|---|---|---|---|
+| 1 | Replace YOLO26 as the default with a permissive model, which needs a decoder for DETR outputs | [Detection](#object-detection-and-open-vocabulary-detection) | medium | high |
+| 2 | Release and package zm-next, with a hardware check at install | [Edge](#edge-and-on-device-inference) | medium | high |
+| 3 | Add search and event review screens to zm-web | [Search](#natural-language-event-search-and-multimodal-retrieval) | medium | high |
+| 4 | Store and show plates, speeds, faces and reviews | [Plates](#number-plates-and-vehicle-speed), [vision models](#vision-language-models-for-describing-events) | medium | high |
+| 5 | Index older events, add image search, and ship one tested model server setup | [Search](#natural-language-event-search-and-multimodal-retrieval) | medium | high |
+| 6 | Let people use their own API key for descriptions | [Vision models](#vision-language-models-for-describing-events) | medium | high |
+| 7 | Build one set of tools for chat and MCP, reading only at first | [Assistants](#assistants-mcp-and-agents) | high | high |
+| 8 | Blur faces, plates and people in an exported copy of a clip | [Segmentation](#segmentation-video-masks-and-matting), [privacy](#privacy-redaction-and-regulation) | medium | high |
+| 9 | Move to ONVIF Media2 and test against Profile T cameras | [Products](#competing-products) | medium | medium |
+| 10 | Add two-way audio, starting with a go2rtc trial | [Streaming](#live-streaming-and-transport) | high | high |
+| 11 | Add an audit log, then single sign-on and signed exports | [Products](#competing-products) | medium | high |
 
-### Long-term
+**Small jobs worth doing now**
 
-- Cross-camera MTMC identity service in zm-api (appearance ReID + camera-topology + time gating; 3D/BEV later) -> 'person X across N cameras' in apps.
-- Scene-level training-free VAD: per-camera CLIP/DINOv2 kNN normality scorer + AnyAnomaly open-vocab VAD + AnomalyRuler rule induction, feeding alert_policy/llm_event_review.
-- Runtime-dynamic open-vocab text prompts (CLIP text-encoder ONNX) and SAM3/EfficientSAM3 text-promptable masks in detect_openvocab.
-- Offline tracklet-merge pass + per-tube VLM captioning for coherent review_export synopsis and grounded NL search; audio STT (faster-whisper/sherpa-onnx) feeding the search index.
-- Coral/Hailo/RKNN edge-accelerator backends for cheap many-camera Linux scale; AV1+SVC and MoQ-ready transport in zm-api as HW/spec support matures.
-- Knowledge-distillation pipeline (heavy teacher -> camera-specific INT8 nano students) once zm-api owns model/asset management; EU-AI-Act/GDPR consent-gating + audit logging as a 'private by design' positioning layer.
+- Tell users to export YOLO26 with `nms=False`. Newer exports otherwise give a shape we drop.
+- Make zm-api report search as off when the database has no usable VECTOR support. Today it says search is on and returns nothing.
+- Correct zm-api's comments that call WHEP "RFC 9725". That number belongs to WHIP.
+- Add the outlines stage to the synopsis pipeline that zm-api generates.
+- Fix the CED sound front end so it matches the reference, then check it on real clips.
+- Add a "what is normal here" text for each camera to event review.
+- Revise `ASSISTANT_MCP_PLAN.md` for the July MCP specification.
+
+## Suggested order
+
+**January to March 2027.** Settle the default detector and the weight licences. Get zm-next packaged and released. Put search, review, plates and speeds on screen. Start the Media2 work before Profile S closes on 31 March.
+
+**April to June 2027.** Add image search, bring-your-own-key descriptions, the read-only MCP server and redacted export. Trial two-way audio, Hailo and per-camera "unusual activity" statistics.
+
+**Later.** Follow a person or vehicle across cameras, once we have re-identification weights we may ship. Assistant actions with approval, single sign-on, signed exports, and anything on the watch list that has matured.
+
+## Watch list
+
+- **YOLO27.** Expected in early 2027. Check its licence first.
+- **SAM 3 and small versions of it.** Finds and outlines objects from words. Heavy, and under Meta's own licence.
+- **Skeleton action recognition.** Start only if the fall rule proves too weak. The main training set is not for commercial use.
+- **Normality from image embeddings.** Worth a look once image search exists.
+- **Cross-camera identity.** We found no open recorder that documents it. It depends on clean weights.
+- **Low latency HLS, AV1 and Media over QUIC.** Nothing to build yet.
+
+## What we have not confirmed
+
+- We have not benchmarked zm-next against Frigate on the same cameras and hardware.
+- We have not run zm-next beside `zmc` for weeks on the same cameras, which it needs before it can replace `zmc`.
+- We read the code for this survey and did not run it. Findings that rest on reading alone say so.
+- Several commercial products do not publish what we wanted to know. The comparison table marks those cells "unconfirmed".
+- No one has tested H.265 over WebRTC from zm-api in Safari.
+- The licence notes are our reading of public texts, not legal advice.
 
 ---
 
-## Per-domain detail (with references)
+# Detail by area
 
-### Object detection & open-vocabulary detection SOTA (2023-2025), mapped to zm-next detect_onnx / detect_openvocab
+The numbers in brackets refer to the list at the end of each section.
 
-zm-next is closer to SOTA than expected. detect_onnx already has the right plumbing for the 2025 frontier: a YOLO26-style NMS-free decode path (decode_nms_free in detect_postprocess.hpp), letterbox preprocess, CoreML EP on Apple, a CUDA batched InferenceEngine, and a swappable HwBackend. The single biggest, lowest-effort win is a MODEL swap, not a code rewrite: move the default closed-set detector from your current YOLO (likely v8/v11-class) to YOLO26 (Sept 2025, Ultralytics) — it is natively NMS-free + DFL-free, exports cleanly to CoreML/ANE and ONNX, gives up to 43% faster CPU inference, better small-object accuracy (ProgLoss+STAL), and its end-to-end output already matches your decode_nms_free [num x 6] format. That is an adopt-now. The accuracy frontier has shifted from YOLO to real-time DETRs: RF-DETR (Roboflow, ICLR 2026; first real-time model >60 AP on COCO; Nano at 2.3ms/T4) and the D-FINE/DEIM family (54-56 AP) now beat YOLO11/12 at comparable latency, and both export to ONNX/TensorRT/CoreML — these are a strong PILOT for a high-accuracy tier on CUDA boxes, but their transformer decode head differs from YOLO so they need a new postprocess branch. On open-vocabulary, your detect_openvocab is one generation behind: it only consumes prompt-BAKED static ONNX. The SOTA is YOLOE (ICCV 2025, +3.5 AP over YOLO-Worldv2 at 1.4x speed, text/visual/prompt-free, re-parameterizes to zero-overhead YOLO at inference) and now YOLOE-26 (Feb 2026, NMS-free, CoreML/ANE export, 40.6 AP LVIS text-prompt). Adopt YOLOE/YOLOE-26 to replace whatever you bake today, and PILOT a small CLIP text-encoder ONNX to unlock true runtime-dynamic prompts (the 'FUTURE ENHANCEMENT' your own code comment flags). Heavy grounding models (Grounding DINO 1.5/1.6, T-Rex2, OWLv2) are accuracy leaders but are server-class/offline — WATCH or use only as an auto-labeling/distillation source, not in your real-time path. Net: you are near-SOTA on architecture/plumbing; the gaps are (1) ship YOLO26 as default, (2) add a DETR postprocess branch for the accuracy tier, (3) modernize open-vocab to YOLOE-26 + dynamic text prompts.
+## Object detection and open-vocabulary detection
 
-**Findings:**
+Real-time DETRs now match or beat YOLO on accuracy, and several have permissive licences. The YOLO family's leader, Ultralytics, ships under AGPL-3.0 or a paid licence. That matters more than a few points of accuracy, because our commercial licence cannot cover AGPL weights.
 
-- [**adopt-now** · low/high] **YOLO26 as the new default closed-set detector** → `detect_onnx (default model)`
-  - SOTA: Ultralytics YOLO26 (arXiv 2509.25164, Sept 2025): native end-to-end NMS-free, DFL removed, ProgLoss+STAL for small objects, MuSGD optimizer. COCO 40.9-57.5 mAP at 1.7-11.8ms T4 TensorRT (n..x). Up to 43% faster CPU inference vs prior YOLO; INT8 retains ~FP32 mAP; exports to CoreML(ANE)/ONNX/TFLite/OpenVINO/TensorRT.
-  - Relevance: Your decode_postprocess.hpp ALREADY has decode_nms_free() for the YOLO26 [num x 6] (x1,y1,x2,y2,conf,cls) end-to-end output, and detect_onnx already enables the CoreML EP. This is a model-file swap, not a code change. NMS-free = lower, more deterministic latency and simpler ANE export on your M4 Pro; 43% faster CPU helps Linux/no-GPU fallback.
-- [pilot · medium/high] **RF-DETR as a high-accuracy real-time tier** → `detect_onnx (new high-accuracy model profile + DETR postprocess branch)`
-  - SOTA: RF-DETR (Roboflow, ICLR 2026; github.com/roboflow/rf-detr): DINOv2 backbone, anchor-free, NMS-free. First real-time model >60 AP COCO (2XL=60.1 AP). RF-DETR-L 56.5 AP @6.8ms T4 FP16; RF-DETR-M 54.7 AP @4.52ms; RF-DETR-Nano 67.6 AP50 @2.3ms. Exports ONNX/TensorRT/CoreML. Apache-2.0. Beats YOLO11/12 at matched latency and on RF100-VL generalization.
-  - Relevance: Accuracy frontier has moved from YOLO to real-time DETR. For a 'best accuracy' profile (CUDA boxes, or M4 Pro GPU), RF-DETR is the leader and exports to your existing ORT/TensorRT/CoreML stack. BUT its transformer decode output differs from YOLO, so you need a new postprocess branch alongside decode_nms_free.
-- [watch · medium/medium] **D-FINE / DEIM DETR family (alternative accuracy tier)** → `detect_onnx (DETR postprocess branch, candidate model)`
-  - SOTA: D-FINE (ICLR 2025): redefines DETR regression as fine-grained distribution refinement; D-FINE-L 54.0 AP, D-FINE-X 55.8 AP COCO. DEIM (CVPR 2025, Dense O2O + MAL matching): DEIM-D-FINE-L/X 54.7/56.5 AP @124/78 FPS T4, ~50% less training time. Both beat YOLOv10-L/RT-DETR-R50 and YOLO11 across sizes.
-  - Relevance: Same DETR postprocess branch as RF-DETR would cover these. D-FINE/DEIM are competitive accuracy/latency and are the academic SOTA references; worth benchmarking head-to-head with RF-DETR before committing the high-accuracy tier to one architecture. Lower priority than RF-DETR (less polished export/tooling).
-- [watch · medium/medium] **RT-DETRv2/v3/v4 (mature DETR baseline)** → `detect_onnx (DETR postprocess validation model)`
-  - SOTA: RT-DETRv2 (2407.17140, 2024): bag-of-freebies, discrete sampling for broad deployment. RT-DETRv3 (WACV 2025 oral): hierarchical dense positive supervision. RT-DETRv4 (2510.25257): leverages vision foundation models with no extra inference latency. Well-supported in HuggingFace Transformers + Ultralytics.
-  - Relevance: RT-DETR is the most production-mature real-time DETR (broadest tooling, ONNX/TensorRT). If you want one DETR to validate the postprocess branch against before pursuing RF-DETR/D-FINE, RT-DETRv2 is the safe, well-documented choice. Slightly behind RF-DETR/D-FINE on accuracy now.
-- [**adopt-now** · low/high] **YOLOE / YOLOE-26 to modernize open-vocabulary** → `detect_openvocab (model upgrade), detect_seg (open-vocab masks)`
-  - SOTA: YOLOE (ICCV 2025, THU-MIG, 2503.07465): text + visual + prompt-free prompting; RepRTA re-parameterizes text head into standard YOLO at inference (zero overhead); YOLOE-v8-S +3.5 AP over YOLO-Worldv2-S at 1.4x speed, 3x less training. YOLOE-26 (2602.00168, Feb 2026): merges NMS-free YOLO26 + YOLOE; 40.6 AP LVIS text-prompt, 38.5 visual, 31.1 prompt-free; CoreML/ANE/ONNX export; +10-11 AP over YOLO-World-L on LVIS.
-  - Relevance: detect_openvocab today only consumes prompt-BAKED static ONNX (set_classes then export). YOLOE/YOLOE-26 is the direct, real-time, exportable successor and supersedes YOLO-World. YOLOE-26 also aligns with the YOLO26 NMS-free path you already decode. Re-export your baked-prompt models from YOLOE-26 for an immediate accuracy/speed jump on the same plugin.
-- [pilot · medium/high] **Runtime-dynamic text prompts (CLIP text-encoder ONNX)** → `detect_openvocab (add text-encoder ONNX + 2nd model input), llm_event_review`
-  - SOTA: YOLOE/YOLO-World architecture: a CLIP/text-encoder ONNX turns arbitrary prompt strings into class embeddings fed as a second input to the visual model, enabling changing target classes WITHOUT re-export. This is the two-model pipeline your detect_openvocab.cpp comment explicitly defers as 'FUTURE ENHANCEMENT'.
-  - Relevance: Unlocks user-typed/NL-driven detection classes at runtime (no re-export per config change) — directly synergistic with your documented llm_event_review + natural-language event search direction and describe_vlm. Needs a second ORT session for the text encoder and an extra model input; embeddings can be cached per prompt set so per-frame cost stays ~zero.
-- [watch · high/medium] **Grounding DINO 1.5 / 1.6 (heavy open-set, offline)** → `auto-labeling/distillation pipeline (not real-time detect); optional describe_vlm adjunct`
-  - SOTA: Grounding DINO 1.5 (IDEA, 2405.10300, 2024): Pro 54.3 AP COCO / 55.7 AP LVIS-minival zero-shot — open-set SOTA. Edge variant (EfficientViT-L1) 36.2 AP LVIS @75.2 FPS TensorRT, but only >10 FPS on Orin NX at 640. 1.6 continues the line. Plus 'Detect Anything via Next Point Prediction' (DINO-X / Rex-Omni line, 2510.12798).
-  - Relevance: Accuracy king for open-set but too heavy for your per-camera real-time path even on M4 Pro/CUDA. Best used OFFLINE as an auto-labeler/teacher to distill into YOLOE-26 for your specific deployment classes, or behind describe_vlm/llm_event_review for occasional high-value queries — not in the live detect loop.
-- [watch · medium/medium] **T-Rex2 / OWLv2 (visual-prompt open detection)** → `detect_openvocab (visual-prompt mode via YOLOE-26 SAVPE)`
-  - SOTA: T-Rex2 (ECCV 2024, 2403.14610): synergizes text + visual prompts via contrastive learning; strong on long-tail/novel objects via visual exemplars; T-Rex-Omni (2511.08997) adds negative visual prompts. OWLv2 (Google, scaled OWL-ViT): strong zero-shot but ViT-heavy.
-  - Relevance: Visual-prompt detection ('find more things that look like THIS crop') is a compelling UX for a security NVR (mark an object once, detect recurrences) and overlaps YOLOE's SAVPE visual-prompt encoder. YOLOE-26's visual-prompt mode (38.5 AP LVIS) gives you ~the same capability in a real-time, exportable package, so prefer that over server-class T-Rex2/OWLv2.
-- [**adopt-now** · low/medium] **Competitive positioning vs Frigate/ecosystem** → `detect_onnx + detect_openvocab (overall positioning)`
-  - SOTA: Frigate 0.17 (Dec 2025) added YOLOv9 on Coral/edgeTPU; Coral now de-emphasized in favor of GPU/OpenVINO detectors. Frigate ships closed-set COCO-ish detection; no native real-time open-vocab or DETR tier. Scrypted/Viseron similar closed-set posture.
-  - Relevance: Adopting YOLO26 (NMS-free default) + a RF-DETR/DEIM accuracy tier + YOLOE-26 open-vocab would put zm-next AHEAD of Frigate's detection stack, not just at parity. Your HwBackend (VideoToolbox/Metal/ANE/CUDA) + CoreML EP already exceeds Frigate's Apple story. This is a genuine differentiator to message.
+Since June, RF-DETR added export paths, DEIMv2 moved to a non-commercial licence, and Ultralytics announced YOLO27, which is not released. Open-vocabulary detection has moved little for us.
 
-**References:**
+We decode one output shape, `[N,6]` with no NMS (`plugins/detect_onnx/detect_postprocess.hpp`). zm-api points at `yolo26n.onnx` by default (`zm-api/src/configure/zmnext.rs`). The next step is a DETR decoder and a permissive default model.
 
-- YOLO26: Key Architectural Enhancements and Performance Benchmarking — https://arxiv.org/abs/2509.25164 ; docs https://docs.ultralytics.com/models/yolo26
-- RF-DETR (Roboflow, ICLR 2026) — https://github.com/roboflow/rf-detr ; blog https://blog.roboflow.com/rf-detr/
-- D-FINE: Redefine Regression in DETRs (ICLR 2025) — https://openreview.net/pdf?id=MFZjrTFE7h
-- DEIM: DETR with Improved Matching for Fast Convergence (CVPR 2025) — https://arxiv.org/abs/2412.04234
-- RT-DETRv2 (2024) — https://arxiv.org/abs/2407.17140 ; RT-DETRv4 (2025) — https://arxiv.org/abs/2510.25257
-- YOLOE: Real-Time Seeing Anything (ICCV 2025) — https://arxiv.org/abs/2503.07465 ; https://github.com/THU-MIG/yoloe
-- YOLOE-26: Integrating YOLO26 with YOLOE for Real-Time Open-Vocabulary Instance Segmentation (Feb 2026) — https://arxiv.org/abs/2602.00168
-- YOLO-World: Real-Time Open-Vocabulary Object Detection (CVPR 2024) — https://arxiv.org/abs/2401.17270 ; https://github.com/AILab-CVC/YOLO-World
-- Grounding DINO 1.5: Advance the Edge of Open-Set Object Detection (2024) — https://arxiv.org/abs/2405.10300
-- T-Rex2: Generic Object Detection via Text-Visual Prompt Synergy (ECCV 2024) — https://arxiv.org/abs/2403.14610
-- Best Object Detection Models 2026 (RF-DETR/YOLO12/D-FINE leaderboard) — https://blog.roboflow.com/best-object-detection-models/
-- Frigate Object Detectors (YOLOv9 / edge TPU, 0.17) — https://docs.frigate.video/configuration/object_detectors/
+Two June claims were wrong. YOLO26 was released in January 2026, not September 2025 [1]. RF-DETR is Apache-2.0 only for some sizes [4].
 
-### Promptable & video segmentation and matting SOTA (SAM2/2.1/3, EdgeTAM, EfficientTAM, FastSAM/MobileSAM/EfficientSAM, RVM/MODNet/MatAnyone/BiMatting/BiVM) mapped to zm-next detect_seg, review_export motion-synopsis cutouts, and privacy_mask redaction.
+**Findings**
 
-zm-next is already near-SOTA on the *detection* axis: detect_seg runs YOLO11-seg/YOLOv8-seg via ONNX Runtime with proper proto-mask synthesis, and review_export already exports soft per-object alpha mattes (downscaled sigmoid masks, base64) with feathered premultiply — a design that anticipates exactly the gap most NVRs ignore. The honest quality ceiling is elsewhere: (1) YOLO-seg proto masks are intrinsically coarse (160x160 grid, blocky boundaries, hair/limb fringing), so the synopsis cutouts and any future privacy redaction inherit jagged edges; (2) privacy_mask is STATIC-polygon only — it cannot follow a moving person/face/plate, which is the actual GDPR/CCPA ask competitors (Sighthound Redactor, Facit, Milestone) and the surveillance-redaction market sell; (3) there is no temporal mask propagation, so masks flicker frame-to-frame.
+- **Permissive default detector.** adopt now · effort medium, impact high · Not built · `detect_onnx`, `decode_detect`
+  - Now: D-FINE-N and S score 42.8 and 48.5 AP at 2.1 and 3.5 ms on a T4 (authors' figures) [5]. RF-DETR Nano and Small score 48.4 and 53.0 AP at 2.3 and 3.5 ms (vendor) [4].
+  - For us: add a DETR decode branch. Both our decoders accept only `[N,6]`. D-FINE exports `labels`, `boxes`, `scores` and takes a second size input [6]. Test D-FINE and RF-DETR on our clips, and YOLOX for CPU and small NPUs.
+  - Changed since June: June proposed YOLO26 as the default.
+- **YOLO26.** replace as the default, keep as a user's choice · effort low, impact high · Built · `detect_onnx`
+  - Now: released 2026-01-14 [1]. n to x score 40.9 to 57.5 AP. Code and weights are AGPL-3.0 or Enterprise, and so are models you train yourself [2].
+  - For us: current exports default to a head that needs NMS. Users must export with `nms=False` to get `[N,6]` [3]. Say so in our docs, or we warn and drop the output.
+  - Changed since June: the licence problem was not addressed in June.
+- **YOLO27.** watch · effort low, impact medium · Not built · `detect_onnx`
+  - Now: announced, not released. Launch is expected in early 2027. Preliminary figures are 42.6 to 60.5 AP at 640 (vendor). M and L are query-based and NMS-free; N and S need `nms=False`. Licence and export formats are not confirmed [7].
+  - For us: do not plan around it. It would replace YOLO26 as the opt-in model, not as our default, unless its licence is permissive.
+  - Changed since June: new.
+- **RF-DETR.** pilot · effort medium, impact high · Not built · `detect_onnx`
+  - Now: detection Nano to Large and all segmentation sizes are Apache-2.0. Atto, Femto, Pico, XL and 2XL are under Roboflow's PML 1.0 [4]. 1.14.2 shipped on 2026-12-28; INT8 export arrived in 1.12.0 [8].
+  - For us: it is one candidate for the permissive default. Use Nano to Large only.
+  - Changed since June: size-by-size licensing, and frequent releases.
+- **D-FINE, DEIM, RT-DETRv4.** pilot · effort medium, impact medium · Not built · `detect_onnx`
+  - Now: code is Apache-2.0 for D-FINE [5], DEIM [9] and RT-DETRv4 [10]. None states a separate weight licence. D-FINE warns that its Objects365 checkpoints are not cleared for commercial use by its licence [5]. RT-DETRv4 scores 49.8 to 57.0 AP [10].
+  - For us: one DETR decoder should cover these three. Prefer COCO-only checkpoints.
+  - Changed since June: the Objects365 caveat.
+- **YOLOX.** pilot · effort medium, impact medium · Not built · `detect_onnx`
+  - Now: Apache-2.0 code, no separate weight statement. Nano 25.8, Tiny 32.8, S 40.5 AP [11]. It is in both the Hailo and Rockchip model zoos [12][13]. Old, but small accelerators run it well.
+  - For us: needs its own grid decode and NMS.
+  - Changed since June: new here.
+- **Models we should not ship.** skip · effort low, impact high · Not built · model assets
+  - Now: DEIMv2 code and weights are non-commercial (licence text dated to 2026-08-24) [14]. EdgeCrafter is the same [15]. YOLO-NAS weights bar commercial and production use [16].
+  - For us: check the licence of each model file, not just the repository.
+  - Changed since June: DEIMv2 was part of the DEIM recommendation family.
+- **YOLOE and YOLOE-26.** pilot as an opt-in · effort low, impact medium · Partly built · `detect_openvocab`
+  - Now: text, visual and prompt-free modes. YOLOE-26x scores 40.6 AP on LVIS with text prompts, 1.1 less on the NMS-free head [2]. Classes are fixed at export [17]. The original repository is AGPL-3.0 [18].
+  - For us: `detect_openvocab` runs prompt-baked ONNX on CPU or CoreML, `[N,6]` only. So use YOLOE-26 exported with `nms=False`. Older YOLOE and YOLO-World exports that need NMS will not decode. It cannot be our shipped default.
+  - Changed since June: June said adopt now. The licence makes it opt-in.
+- **Permissive open-vocabulary and runtime prompts.** watch · effort high, impact medium · Not built · `detect_openvocab`
+  - Now: OmDet-Turbo code is Apache-2.0 (tiny: 30.3 LVIS AP, 140 FPS with TensorRT, authors); its weight licence is unconfirmed [19]. OWLv2 is Apache-2.0 [20]. OV-DEIM weights are CC BY-NC 4.0 [21]. WeDetect is GPL-3.0 [22].
+  - For us: changing classes without re-export needs a text encoder and a second model input. Neither exists in our code.
+  - Changed since June: a permissive route is now the condition.
+- **Grounding DINO 1.5 and 1.6.** skip for live use · effort high, impact low · Not built · none
+  - Now: the newer models are offered through a hosted API with a token, not as weights [23].
+  - For us: a hosted API does not fit a local NVR.
+  - Changed since June: June treated it as a model we could run offline.
+- **Position against Frigate.** keep watching · effort low, impact medium · Partly built · `detect_onnx`
+  - Now: Frigate 0.18.4 shipped on 2026-12-06 [24]. Its docs recommend YOLOv9 for ONNX-type detectors [25].
+  - For us: June said the three model changes would put us ahead. None has shipped, so we should not claim that.
+  - Changed since June: Frigate 0.18.
 
-The biggest, cleanest win is EdgeTAM (CVPR 2025, Apache-2.0, facebookresearch). It is a distilled SAM2 that does promptable VIDEO segmentation with memory-based tracking at 16 FPS on an iPhone 15 Pro Max (22x faster than SAM2) and 87.7 J&F on DAVIS — i.e. real-time on your exact M4 Pro/ANE target, with a commercial-friendly license. Seed it from a YOLO box/centroid (you already have those from detect_seg/tracker) and let its memory carry the mask across the clip: that single change gives temporally-stable, tight masks for BOTH dynamic privacy redaction (the missing feature) and review_export cutouts, replacing per-frame coarse proto masks. EfficientTAM (34M, ~2x speedup, Apache-2.0) is the fallback/Linux-CUDA variant.
+**References**
 
-For matte *quality* on hair/edges, MatAnyone (CVPR 2025) is the visual SOTA but its NTU S-Lab license blocks commercial use and it is heavy — watch only. MatAnyone 2 (June 2026) is MIT but 5.5B params, far too large for edge. For a genuinely deployable matte refiner, RVM (recurrent, 104 FPS HD, but no semantic targeting) or a lightweight guided-filter / mask-guided refinement pass on top of the EdgeTAM/YOLO mask is the pragmatic edge path; BiVM/BiMatting (binarized) are research-grade with no production runtime — skip for now.
+1. Ultralytics release v8.4.0, https://github.com/ultralytics/ultralytics/releases/tag/v8.4.0
+2. YOLO26 docs, https://docs.ultralytics.com/models/yolo26
+3. End-to-end detection guide, https://docs.ultralytics.com/guides/end2end-detection
+4. RF-DETR, https://github.com/roboflow/rf-detr
+5. D-FINE, https://github.com/Peterande/D-FINE
+6. D-FINE ONNX export script, https://github.com/Peterande/D-FINE/blob/master/tools/deployment/export_onnx.py
+7. YOLO27 preview, https://docs.ultralytics.com/models/yolo27
+8. RF-DETR releases, https://github.com/roboflow/rf-detr/releases
+9. DEIM licence, https://github.com/Intellindust-AI-Lab/DEIM/blob/main/LICENSE
+10. RT-DETRv4, https://github.com/RT-DETRs/RT-DETRv4
+11. YOLOX, https://github.com/Megvii-BaseDetection/YOLOX
+12. Hailo Model Zoo, https://github.com/hailo-ai/hailo_model_zoo
+13. RKNN Model Zoo, https://github.com/airockchip/rknn_model_zoo
+14. DEIMv2 licence, https://github.com/Intellindust-AI-Lab/DEIMv2/blob/main/LICENSE.md
+15. EdgeCrafter licence, https://github.com/Intellindust-AI-Lab/EdgeCrafter/blob/main/LICENSE.md
+16. YOLO-NAS weight licence, https://github.com/Deci-AI/super-gradients/blob/master/LICENSE.YOLONAS.md
+17. YOLOE docs, https://docs.ultralytics.com/models/yoloe
+18. YOLOE repository, https://github.com/THU-MIG/yoloe
+19. OmDet-Turbo, https://github.com/om-ai-lab/OmDet
+20. OWLv2 model card, https://huggingface.co/google/owlv2-base-patch16-ensemble
+21. OV-DEIM, https://github.com/wleilei/OV-DEIM
+22. WeDetect, https://github.com/WeChatCV/WeDetect
+23. Grounding DINO 1.5 API, https://github.com/IDEA-Research/Grounding-DINO-1.5-API
+24. Frigate releases, https://github.com/blakeblackshear/frigate/releases
+25. Frigate object detectors, https://docs.frigate.video/configuration/object_detectors
 
-SAM3 (Meta, Nov 2025) adds text/noun-phrase promptable *concept* segmentation ("person on bike") returning all instance masks+IDs — this maps directly onto detect_openvocab and is the strategic open-vocab successor, but it is large; track EfficientSAM3 (distillation of SAM1/2/3) for the eventual edge version. Net: adopt EdgeTAM now (high impact, medium effort) to fix dynamic privacy + flicker; keep YOLO-seg as the cheap default; watch MatAnyone/SAM3/EfficientSAM3.
+## Edge and on-device inference
 
-**Findings:**
+ONNX Runtime 1.32.0 (2026-11-13) is still the right common layer [1]. It is moving to plugin execution providers and automatic device selection [2][3]. DirectML is now in maintenance mode [4]. Coral is finished for new work [5][6]. Accelerators from Hailo and Rockchip have their own toolchains.
 
-- [**adopt-now** · medium/high] **EdgeTAM — on-device promptable video segmentation (distilled SAM2)** → `privacy_mask (dynamic person/face redaction) + detect_seg (optional high-quality mask backend) + review_export (stable per-object tube mattes) + tracker (mask-level association)`
-  - SOTA: EdgeTAM (CVPR 2025, facebookresearch). 2D Spatial Perceiver compresses SAM2 memory; RepViT backbone. 16 FPS on iPhone 15 Pro Max, 22x faster than SAM2, 87.7/70.0/72.3/71.7 J&F on DAVIS17/MOSE/SA-V val/test. Apache-2.0, weights on HF (facebook/EdgeTAM). https://github.com/facebookresearch/EdgeTAM
-  - Relevance: Solves the two biggest quality gaps at once: temporal mask flicker and (especially) the inability of privacy_mask to follow a MOVING subject. Seed it with the YOLO box/centroid you already produce in detect_seg/tracker; its memory propagates a tight, temporally-stable mask across the whole clip. Real-time on the M4 Pro/ANE target and commercially licensed — rare for this class.
-- [**adopt-now** · high/high] **Dynamic (subject-tracking) privacy redaction vs static polygons** → `privacy_mask (new 'dynamic' mode driven by detect_* + EdgeTAM masks), wired into zm-api export/render path`
-  - SOTA: Surveillance-redaction market (Sighthound Redactor, Facit, Milestone/FACIT plug-in, Ocucon Pixelate) sells AUTOMATIC face/body/plate tracking + blur for GDPR/CCPA export. MaskAnyone toolkit (arXiv 2408.03185) is the open research analogue. https://arxiv.org/pdf/2408.03185
-  - Relevance: privacy_mask today only blurs/pixelates/blacks FIXED configured polygons — it cannot anonymise a person walking through frame, which is the actual compliance ask (export-time redaction of identifiable individuals). This is a clear competitor lead and a sellable feature for zm-dashboard export. Combine detect_pose/recognize_face/lpr boxes -> EdgeTAM mask -> feather+pixelate.
-- [pilot · medium/medium] **EfficientTAM — lightweight track-anything (SAM2 distillation)** → `privacy_mask / review_export mask backend on Linux+CUDA nodes (vs EdgeTAM on Apple ANE)`
-  - SOTA: EfficientTAM (arXiv 2411.18933, yformer). Vanilla-ViT encoder + efficient memory cross-attention; ~2x speedup, 2.4x fewer params (34M vs 81M SAM2-B), comparable accuracy. Apache-2.0. https://github.com/yformer/EfficientTAM
-  - Relevance: The Linux/CUDA-side counterpart to EdgeTAM (EdgeTAM is tuned for mobile/Apple; EfficientTAM gives you a ViT-based variant that ONNX-exports cleanly for CUDA EP). Good A/B candidate against EdgeTAM for the same video-mask role; pick per-platform.
-- [watch · high/high] **SAM3 — text/concept promptable segmentation (open-vocabulary)** → `detect_openvocab (mask + concept upgrade), feeds llm_event_review / NL event search`
-  - SOTA: SAM 3 (Meta, Nov 2025, arXiv 2511.16719) 'Segment Anything with Concepts': short noun-phrase or exemplar prompt returns masks+IDs for ALL matching instances in images AND video; SAM 3.1 adds real-time multiplexing. https://blog.roboflow.com/what-is-sam3/
-  - Relevance: Direct semantic upgrade path for detect_openvocab: today open-vocab gives boxes; SAM3 gives instance MASKS from a text phrase ('person on a bike', 'delivery van') with tracking IDs. Strategic for natural-language event search (llm_event_review + sqlite-vec). But it's large/GPU-heavy — not an edge-now model.
-- [watch · medium/medium] **EfficientSAM3 / EfficientSAM family — distilled edge open-vocab seg** → `detect_openvocab (future edge mask backend)`
-  - SOTA: EfficientSAM3 (arXiv 2511.15833, SimonZeng7108) progressive hierarchical distillation of SAM1/2/3 for on-device concept seg+tracking, ONNX/CoreML export WIP. EfficientSAM (AP~45 Ti, slower than MobileSAM), EfficientViT-SAM (arXiv 2402.05008, no accuracy loss). https://github.com/SimonZeng7108/efficientsam3
-  - Relevance: The eventual EDGE realisation of the SAM3 open-vocab capability. Not yet stable/exported, but it is the model that would let detect_openvocab emit text-prompted masks on the M4 Pro without a server. Watch for the CoreML export to land.
-- [watch · high/medium] **MatAnyone — SOTA video matting (hair/edge alpha quality)** → `review_export (cutout/tube matte) — quality benchmark only, not deployable`
-  - SOTA: MatAnyone (CVPR 2025, arXiv 2501.14677) target-assigned video matting; region-adaptive consistent memory propagation; visually SOTA on fine boundaries/hair. License: NTU S-Lab 1.0 (non-commercial). MatAnyone2 (CVPR 2026, MIT) but 5.5B params. https://github.com/pq-yang/MatAnyone
-  - Relevance: This is the true matte-quality ceiling and would make review_export cutouts look studio-grade. BUT: (1) NTU S-Lab license blocks commercial shipping; (2) heavy; (3) MatAnyone2 is MIT yet 5.5B params — impractical at the edge. Use as an offline quality reference, not a shipped plugin.
-- [pilot · medium/medium] **RVM / MODNet — real-time deployable human matting** → `review_export cutout matte + privacy_mask feathering (person class)`
-  - SOTA: Robust Video Matting (RVM, ConvGRU recurrent temporal memory): HD 104 FPS / 4K 76 FPS on GTX 1080 Ti, ONNX/CoreML exports exist. MODNet trimap-free portrait matting (lighter, lower edge fidelity). RVM+ (2025) adds temporal consistency. https://github.com/PeterL1n/RobustVideoMatting
-  - Relevance: The pragmatic, license-clean (RVM permissive), real-time path to soft hair-accurate alpha for the synopsis cutouts and dynamic-privacy feathering — when the target is people/portraits. Limitation: no semantic targeting (mats the dominant subject); pair with your YOLO/tracker box to select the subject, or use it purely as an edge-refinement matte over the EdgeTAM mask.
-- [**adopt-now** · low/medium] **Mask boundary / matte refinement on top of coarse YOLO-seg masks** → `review_export/review_matte.hpp (feather -> guided-filter refine) + detect_seg/seg_postprocess.hpp`
-  - SOTA: Guided filter / PointRend / CascadePSP class-agnostic refinement; SegRefiner (diffusion, arXiv 2312.12425); Mask-Guided Iterative Refinement for matting (arXiv 2502.17093, 2025). Boundary metric: mBA (CascadePSP).
-  - Relevance: Cheapest near-term quality bump WITHOUT a new big model: replace review_matte's 3x3 box-blur feather with a fast guided-filter / matting-Laplacian edge refine that snaps the coarse 160x160 proto mask to true RGB edges. Low effort, removes the blocky-cutout look that currently betrays the YOLO-seg grid. Directly improves both synopsis and any privacy feathering.
-- [~~skip~~ · low/low] **FastSAM / MobileSAM / EdgeSAM — lightweight image-only SAM** → `zm-dashboard zone/mask authoring (optional UX), NOT the runtime pipeline`
-  - SOTA: MobileSAM (<10M params, 10 ms/img, ~AP41, 5x faster/7x smaller than FastSAM); FastSAM (68M, YOLOv8-seg based, AP37); EdgeSAM (prompt-in-loop distillation). Image-only, no video memory. https://github.com/ChaoningZhang/MobileSAM
-  - Relevance: Superseded for your use case: you want VIDEO/temporal masks (EdgeTAM/EfficientTAM) for surveillance clips, not per-frame image SAM. MobileSAM is only interesting as a one-shot 'click-to-segment a zone' authoring helper in zm-dashboard, not in the runtime path.
-- [~~skip~~ · high/low] **Binarized video matting (BiMatting / BiVM)** → `n/a (no deployable runtime for review_export/privacy_mask)`
-  - SOTA: BiMatting (NeurIPS 2023) and BiVM (TPAMI 2025) — 1-bit binarized encoders/decoders for resource-efficient video matting. https://arxiv.org/html/2507.04456v1
-  - Relevance: Academically the most edge-efficient matting direction, but there is no production-grade ONNX/CoreML runtime, accuracy trails RVM, and 1-bit kernels don't map to your ONNX Runtime / Metal / ANE backends. No path to ship today.
-- [watch · low/low] **RF-DETR-Seg / YOLO11-seg — keep YOLO-seg as the cheap default detector-mask** → `detect_seg (already implemented; possible RF-DETR-Seg A/B later)`
-  - SOTA: YOLO11-seg (Sep 2024, 22% fewer params than YOLOv8m at higher mAP); RF-DETR Segmentation (Oct 2025, claims 3x faster + more accurate than largest YOLO11 on COCO-seg). https://docs.ultralytics.com/models/yolo11
-  - Relevance: You are ALREADY here and near-SOTA: detect_seg runs YOLO11n-seg/YOLOv8-seg with correct proto synthesis. Keep it as the always-on cheap mask source; reserve EdgeTAM/matting for clips that need quality (privacy export, synopsis). Optionally benchmark RF-DETR-Seg as a future detector swap, but no urgency.
+Our NVIDIA and Apple paths are built and measured. They decode, gate on motion and detect on the GPU. Since June we added a shared inference daemon, a CPU sub-stream path, a per-mover crop gate, an analysis rate limit, and DirectML and OpenVINO options. Numbers below are our own measurements unless marked.
 
-**References:**
+The biggest saving came from detecting on the smallest stream, not from a faster model. One 4K camera fell from 1,258 MB of host memory and 1,140 MB of GPU memory to 36 MB and none. The `zm-infer` daemon costs 1,023 MB and 732 MB once per GPU (RTX 5070 Ti, one live camera).
 
-- EdgeTAM: On-Device Track Anything Model (CVPR 2025) — https://arxiv.org/abs/2501.07256 ; code/weights Apache-2.0 — https://github.com/facebookresearch/EdgeTAM ; https://huggingface.co/facebook/EdgeTAM
-- SAM 2: Segment Anything in Images and Videos — https://arxiv.org/abs/2408.00714 (SAM2.1 distractor-aware memory)
-- SAM 3: Segment Anything with Concepts (Meta, Nov 2025) — https://arxiv.org/pdf/2511.16719 ; overview — https://blog.roboflow.com/what-is-sam3/
-- EfficientTAM: Efficient Track Anything (34M, Apache-2.0) — https://arxiv.org/html/2411.18933v1 ; https://github.com/yformer/EfficientTAM
-- EfficientSAM3: Progressive Hierarchical Distillation for Video Concept Segmentation — https://arxiv.org/html/2511.15833v1 ; https://github.com/SimonZeng7108/efficientsam3
-- MatAnyone: Stable Video Matting with Consistent Memory Propagation (CVPR 2025, NTU S-Lab license) — https://arxiv.org/html/2501.14677v1 ; https://github.com/pq-yang/MatAnyone ; MatAnyone2 (MIT, 5.5B) — https://github.com/pq-yang/MatAnyone2
-- Robust Video Matting (RVM, recurrent, HD 104 FPS) — https://github.com/PeterL1n/RobustVideoMatting
-- BiVM: Accurate Binarized Neural Network for Efficient Video Matting (TPAMI 2025) — https://arxiv.org/html/2507.04456v1
-- MobileSAM / FastSAM / EfficientSAM comparison — https://github.com/ChaoningZhang/MobileSAM ; EfficientViT-SAM — https://arxiv.org/pdf/2402.05008
-- Mask-guided iterative matting refinement (2025) — https://arxiv.org/html/2502.17093v1 ; CascadePSP / SegRefiner — https://arxiv.org/html/2312.12425v1
-- MaskAnyone privacy toolkit (audio-visual redaction) — https://arxiv.org/pdf/2408.03185
-- zm-next code mapped: plugins/detect_seg/seg_postprocess.hpp (YOLO-seg proto synth + soft alpha), plugins/review_export/review_matte.hpp (polygon fill + 3x3 feather + premultiply), plugins/privacy_mask/privacy_mask.cpp (STATIC polygon black/blur/pixelate only)
+June claimed an INT8 plan. There is no INT8 code or calibration step. June also said cross-camera batching put us at the state of the art. It is built, but we now default the daemon to batches of one.
 
-### Multi-object tracking, re-identification (ReID), and multi-target multi-camera (MTMC) tracking
+**Findings**
 
-zm-next's `tracker` plugin (plugins/tracker/tracker_core.hpp + tracker.cpp) is a greedy, highest-IoU one-to-one SORT-style associator with NO Kalman filter (self-described "v1, no Kalman"), an optional cosine-similarity appearance gate (off by default), class gating, and per-stream_id state driven off EventBus "detection" events. It is clean, dependency-free, and unit-tested, but algorithmically it sits at roughly 2017-era SORT — below the tracking-by-detection SOTA on every axis that matters for surveillance: occlusion robustness, non-linear motion, camera motion, and identity persistence through gaps. The single biggest, lowest-risk gap is the missing motion model: adding a per-track Kalman filter + OC-SORT's observation-centric heuristics (ORU/OCM/OCR) is a pure-C++, no-new-dependency change that closes most of the gap to SOTA on static cameras and runs at 700+ FPS on CPU. The second gap is that real ReID is half-built: the embedding plumbing exists end-to-end (Det.embedding, EMA-smoothed track embedding, cosine gate, JSON "embedding" field) but nothing produces a discriminative embedding — the comment says detectors pass "a normalized colour histogram," which is far weaker than a learned OSNet/CLIP-ReID descriptor. Wiring a lightweight ONNX ReID head (OSNet x0.25, ~2-4MB, runs on ANE/CUDA you already have) into detect_onnx/tracker would unlock BoT-SORT/Deep-OC-SORT-class identity stability and is the prerequisite for cross-camera work. The third, larger opportunity is MTMC: zm-api owns the DB, ONVIF topology, and ingests per-camera tracks over the stream-socket — it is the natural home for an offline/online cross-camera trajectory-association layer (appearance + camera-topology + time gating), which would be a genuine differentiator vs Frigate/Scrypted, neither of which does cross-camera identity. Honest positioning: we already LEAD Frigate on architecture (Frigate's tracker is a customized Norfair with per-class Kalman tuning and optical-flow CMC, but it explicitly does NOT use ReID — "no models fast enough"), and we have a detect/ReID/ANE stack they lack; but our actual association algorithm currently TRAILS Frigate (they have Kalman + CMC; we have neither). Closing the Kalman/OC-SORT gap flips that. Two production C++ libraries (mikel-brostrom/boxmot native C++ BoT-SORT, and Geekgineer/motcpp with 10 SOTA trackers incl. UCMCTrack/BoostTrack/HybridSORT + ONNX ReID backend) mean we can adopt SOTA association without reimplementing from scratch — but our plugin's clean dependency-free core is worth preserving, so a port-the-algorithm rather than vendor-the-library approach is recommended for the core, with boxmot/motcpp as reference implementations and for ReID ONNX export.
+- **ONNX Runtime as the common layer.** keep · effort medium, impact medium · Partly built · `detect_onnx`
+  - Now: 1.31.0 added CoreML, including the Neural Engine, to device-based selection [2]. Plugin providers register as libraries and can be picked by policy [3].
+  - For us: each plugin appends a named provider from the `ep` setting. Nothing uses plugin providers or selection policies. Our Windows fetch script pins 1.24.1 (`packaging/windows/fetch-onnxruntime.ps1`).
+  - Changed since June: 1.32.0, more plugin providers, Arm Compute Library provider removed [1].
+- **Hardware probe and benchmark at install.** adopt now · effort medium, impact high · Not built · `decode_detect`, `zm-api`
+  - Now: `hw: auto` takes the first backend that is compiled in and available (`docs/GPU_Pipeline.md`).
+  - For us: list devices, time each backend and precision on a bundled clip, and store the winner.
+  - Changed since June: new.
+- **Motion gate, crops, rate limit and smallest stream.** keep · effort low, impact high · Built · `decode_detect`, `motion_gate`
+  - Now: on an M4 Pro the gate dropped 78% of frames and cut worker CPU from 33.5% to 5.6% (2026-09-13). `max_fps` 5, which zm-api now sets from the monitor's AnalysisFPSLimit (`f8eebfa`), on a quiet 25 fps clip cut worker CPU from 1.4% to 1.0% (`830a852`).
+  - For us: per-mover crops cover far less of the frame but run one at a time. On three cameras they took 22.1% CPU against 7.2% for full-frame detection (RTX 5070 Ti, our measurement of 2026-12-25). Batch the crops of a frame. CPU picture conversion is already faster (`56bcbbf`, 2.84 to 0.50 ms at 640x360). Parked objects no longer hold alarms (`87145d8`).
+  - Changed since June: most of this is new (`5e654bb`, `71a8685`, `a9e7b70`). Early-exit research adds nothing we need yet.
+- **Shared inference.** keep · effort low, impact high · Built (CUDA) · `zm-infer`, `detect_engine.cpp`
+  - Now: with few cameras the batch size keeps changing and runs slow down. Four cameras ran at about 120 frames a second with batches up to 8, and 465 with batches of one (RTX 5070 Ti).
+  - For us: the value is memory, not batching (`486c1ea`). Pose, segmentation and open-vocabulary plugins do not use it. zm-api turns it on by default where it can work (`cbe6898`) with a batch of one (`7261809`), and detects on the camera's sub stream when it has one (`abcaa7d`).
+  - Changed since June: default batch is now one for the daemon. The in-process `shared_engine` option still defaults to 8.
+- **Apple Neural Engine, fp16.** keep · effort low, impact medium · Built · `hw_backend_metal.mm`
+  - Now: yolo26n at 640 takes 1.95 ms on the Neural Engine, 4.8 ms on the GPU and 16.3 ms on CPU (M4 Pro, 2026-06-21). An fp32 model falls back to 13.9 ms.
+  - For us: the gain depends on an fp16 export; export with `quantize=16` [7]. The non-fused plugins use the older CoreML provider call with no options. Apple announced Core AI as Core ML's successor at WWDC 2026; Core ML is still supported [8].
+  - Changed since June: 8-bit palettisation is now one export flag and needs no calibration data [7]. Test it.
+- **INT8 quantisation.** pilot · effort medium, impact medium · Not built · model export
+  - Now: ONNX Runtime advises QDQ with S8S8 and calibration data [9]. Hailo and Rockchip builds rely on INT8 [10].
+  - For us: needed for NPUs, less so for our GPU path. Measure accuracy on our own night clips first. June's claim that YOLO26 keeps its accuracy under INT8 is unconfirmed.
+  - Changed since June: downgraded from adopt now.
+- **TensorRT.** pilot · effort medium, impact low · Not built · `hw_backend_cuda.cpp`
+  - Now: ONNX Runtime's TensorRT provider builds and caches engines per model and GPU [11].
+  - For us: inference is 1.8 ms on the CUDA provider already, and CPU-side work dominates. Engine builds would add start-up time.
+  - Changed since June: downgraded from adopt now.
+- **Intel GPU and NPU through OpenVINO.** keep and finish · effort medium, impact high · Partly built · `detect_onnx`
+  - Now: OpenVINO 2026.5.1 shipped on 2026-12-09 [12]. The newest ONNX Runtime OpenVINO Python package is 1.24.1 [13].
+  - For us: the provider works in `detect_onnx` only (`5e654bb`). On an Arc 140T with an 18 fps 640x360 camera, worker CPU was 19% with DirectML, 38% on OpenVINO GPU, 24% on NPU and 84% on the plain CPU provider, which fell behind. The fused `openvino` backend compiles but has never run. `decode_detect` needs an Intel path for Linux.
+  - Changed since June: June said we had OpenVINO. It is now real in one plugin.
+- **Windows: DirectML to Windows ML.** replace later · effort medium, impact medium · Built · `detect_onnx`
+  - Now: DirectML gets no new features [4]. Windows ML is Microsoft's ONNX Runtime with providers Windows installs; NPU providers need Windows 11 24H2 [14].
+  - For us: keep `ep: dml` working, and trial Windows ML before adding more vendor packages.
+  - Changed since June: the Windows build is new (`c650d30`).
+- **AMD: VAAPI and Vulkan backends.** watch · effort medium, impact low · Partly built · `detect_onnx`
+  - Now: both compile. Vulkan has not run end to end in a pipeline (`docs/GPU_Pipeline.md`).
+  - For us: do not list Vulkan as supported.
+  - Changed since June: nothing.
+- **Hailo-8, 8L and 10H.** pilot · effort high, impact high · Not built · new `HwBackend`
+  - Now: Raspberry Pi's AI HAT+ (8L or 8) starts at $70 [15]. The AI HAT+ 2 (10H, 40 TOPS at INT4, 8 GB) is $200 [16]. HailoRT 5.5.0 and the MIT model zoo are current; Hailo-8 uses the zoo's 2.x branch [17]. Frigate reports YOLOv6n at about 7 ms on Hailo-8 and 11 ms on 8L [18].
+  - For us: this is the cheapest path to low-power many-camera systems. It is not an ONNX Runtime provider in the documented list [19].
+  - Changed since June: new here.
+- **Rockchip RK3588.** watch · effort high, impact medium · Not built · new `HwBackend`
+  - Now: RKNN Toolkit 2.5.0 shipped on 2026-10-20 [20]. Its zoo lists YOLOX and YOLO26 in FP16 and INT8 [10]. ONNX Runtime's Rockchip provider is a preview [19]. Frigate reports YOLOX-nano at 14 ms [18].
+  - For us: follow Hailo, if users ask.
+  - Changed since June: new here.
+- **NVIDIA Jetson.** watch · effort medium, impact medium · Not built (untested) · `hw_backend_cuda.cpp`
+  - Now: JetPack 7.2.2 covers the Orin family [21]. ONNX Runtime 1.32.0 added Orin to its CUDA 13 arm64 packages [1].
+  - For us: the CUDA path may port, but we have not built or run it on Jetson.
+  - Changed since June: new here.
+- **Google Coral.** skip · effort high, impact low · Not built · none
+  - Now: the runtime repository was archived on 2025-10-14 [5]. Frigate no longer recommends Coral for new installs, except in very low power builds [18].
+  - For us: no backend. The newer Coral NPU is a separate open chip design, not a drop-in successor [6].
+  - Changed since June: June rated it watch.
 
-**Findings:**
+**References**
 
-- [**adopt-now** · medium/high] **Kalman motion model + OC-SORT heuristics (ORU/OCM/OCR) — the single highest-ROI upgrade** → `plugins/tracker/tracker_core.hpp (Tracker::update, struct Track) and tracker.cpp config`
-  - SOTA: OC-SORT (CVPR 2023, Cao et al., arXiv:2203.14360): adds Observation-centric Re-Update (re-corrects KF along a virtual trajectory after track loss), Observation-Centric Momentum (direction-consistency cost term), and Observation-Centric Recovery (re-associate lost/stationary tracks). SOTA on DanceTrack/MOT17/MOT20/KITTI using motion only, 700+ FPS on a single CPU. Foundation under Deep-OC-SORT and HybridSORT.
-  - Relevance: Our tracker_core.hpp explicitly has NO Kalman ('no Kalman for v1') and matches purely on greedy IoU of the last box. This fails on any occlusion gap, non-linear motion, or low-FPS detection cadence — exactly the surveillance failure modes (a person walking behind a car, a car turning). A per-track constant-velocity Kalman + OCM direction cost + OCR recovery is pure C++/std, NO new dependency, and fits our existing update() loop and Track struct. This is the change that moves us from 2017-SORT to 2023-SOTA on static cameras.
-- [pilot · medium/medium] **Camera-motion compensation / ground-plane association (UCMCTrack)** → `plugins/tracker (CMC in association) + capture_rtsp_multi/zm-api ONVIF PTZ state + analytics_rules`
-  - SOTA: UCMCTrack (AAAI 2024, arXiv:2312.08952, github.com/corfyi/UCMCTrack): Kalman filter on the GROUND PLANE via homography, Mapped Mahalanobis Distance instead of IoU, uniform (per-sequence) camera-motion compensation. #1 on MOT17 using NO appearance cues. Frigate uses a lighter optical-flow CMC via Norfair's MotionEstimator.
-  - Relevance: Matters for PTZ cameras and any non-static mount, where IoU association breaks because the whole frame shifts. We have no CMC at all today, so PTZ tracking is effectively broken in the tracker. UCMCTrack's ground-plane mapping also gives metric trajectories that feed naturally into analytics_rules (line-cross/loiter) and into MTMC topology. Needs per-camera homography/calibration (an ONVIF/config input zm-api could own).
-- [**adopt-now** · medium/high] **Real learned ReID embeddings (replace colour histogram) — BoT-SORT / Deep-OC-SORT appearance path** → `detect_onnx / tracker (embedding producer) + tracker_core.hpp appearance gate (already present)`
-  - SOTA: BoT-SORT-ReID (arXiv:2206.14651) and Deep-OC-SORT (arXiv:2302.11813, 64.9 HOTA MOT17, 63.9 HOTA MOT20 #1) fuse motion with a lightweight learned ReID backbone — OSNet is the de-facto standard (osnet_x0_25 ~2-4MB to osnet_x1_0), with adaptive feature weighting in Deep-OC-SORT. CLIP-ReID / SOLIDER / transformer ReID (survey arXiv:2401.06960) are the higher-accuracy tier.
-  - Relevance: Our appearance plumbing is ALREADY built (Det.embedding, EMA track embedding, cosine_sim gate, appearance_threshold/weight, JSON 'embedding' field) but the comment says detectors feed only a 'normalized colour histogram' — weak and lighting-sensitive. Swapping in an ONNX OSNet-x0.25 head (run on the ANE/Metal/CUDA path we already validated for detect_onnx) turns the existing gate from cosmetic into SOTA-grade ID stability through occlusion, and is the PREREQUISITE for any cross-camera ReID. Highest leverage because the consuming code already exists.
-- [pilot · low/medium] **BoxMOT / motcpp native C++ tracker libraries as reference + ReID export tooling** → `plugins/tracker (reference port) + ReID model export pipeline for detect_onnx`
-  - SOTA: mikel-brostrom/boxmot ships a native C++17 BoT-SORT with a shared native OnnxReIdModel and automatic .pt→.onnx export (no Python in the loop). Geekgineer/motcpp implements 10 SOTA trackers in C++ (SORT, ByteTrack, OC-SORT, DeepOC-SORT, StrongSORT, BoT-SORT, BoostTrack, HybridSORT, UCMCTrack, OracleTrack) with an ONNX Runtime ReID backend, 10-100x faster than Python.
-  - Relevance: These are the canonical, benchmarked C++ implementations of exactly the algorithms in the three findings above. Rather than reimplement Kalman/OC-SORT/BoT-SORT from papers, port from these references (Apache-2.0/AGPL — check license: boxmot is AGPL, motcpp is permissive) keeping our clean dependency-free tracker_core.hpp pattern. boxmot's ONNX ReID export is directly reusable to produce the OSNet embeddings for the finding above. Do NOT vendor the whole library into the plugin (license + dependency weight); use as algorithm reference and offline export tool.
-- [pilot · high/high] **Multi-Target Multi-Camera (MTMC) cross-camera identity — the genuine differentiator** → `zm-api (new MTMC association service over stream-socket tracks) + apps (zm-dashboard/zm-mobile timeline) + tracker embedding export`
-  - SOTA: AI City Challenge 2024/2025 Track 1 is now the MTMC benchmark (arXiv:2404.09432, 2508.13564). Two strategies dominate: offline geometry-first (BEV-SUSHI / MCBLT, arXiv:2412.00692 — hierarchical GNN over BEV 3D tracks) and online tracking-first (e.g. OCMCTrack corrective matching cascade). Classic non-overlapping-FOV approach: per-camera single-cam tracklets, then cross-camera association via appearance ReID + camera-topology/link model + time gating (arXiv:2105.01213). CLIP-ReID ViT encoders are the common appearance backbone.
-  - Relevance: Neither Frigate nor Scrypted does cross-camera identity — this is open competitive ground. zm-api is the right owner: it already holds the DB (SeaORM), the ONVIF client (camera discovery/topology), and ingests per-camera zm-next tracks over the binary stream-socket. An offline/near-online tracklet-association service (per-camera tracks in -> global IDs out, keyed on ReID embedding + learned camera-link transition times) would let zm-mobile/zm-dashboard show 'person X across 4 cameras' and feed natural-language event search. Depends on the learned-ReID finding landing first (need a real cross-camera embedding). Start non-overlapping-FOV appearance+topology (simpler) before any 3D/BEV (needs calibration).
-- [**adopt-now** · low/high] **ByteTrack-style two-stage low-confidence association** → `plugins/tracker/tracker_core.hpp Tracker::update (add second association pass) + detect_onnx (emit low-conf dets with a flag)`
-  - SOTA: ByteTrack (ECCV 2022): associate high-confidence detections first, then recover low-confidence boxes against unmatched tracks in a second pass — recovers occluded/blurred objects instead of discarding them. The base layer in BoT-SORT, boxmot, motcpp, Ultralytics default.
-  - Relevance: We currently apply a single iou_threshold pass and drop everything below it; low-confidence detections (partial occlusion, motion blur) are never associated, so tracks fragment. ByteTrack's second-stage pass is a small, low-risk change to our existing greedy loop (two confidence buckets, two passes) with NO new dependency and large recall gains. Natural to land together with the Kalman/OC-SORT finding.
-- [watch · medium/medium] **Global tracklet association (offline tracklet split/merge) for stored events** → `plugins/review_export + zm-api motion synopsis optimiser + llm_event_review`
-  - SOTA: GTA (arXiv:2411.08216) and GTATrack/Deep-EIoU (SoccerTrack 2025 winner, arXiv:2602.00484): offline post-process that splits mixed-ID tracklets and merges cut-off ones via ReID + unsupervised clustering. SUSHI (CVPR 2023, github.com/dvl-tum/SUSHI): hierarchical GNN unifying short/long-term association over long clips.
-  - Relevance: Online tracking inevitably fragments long events. Because we RECORD (store plugin) and do offline event review (review_export 'tubes', llm_event_review, motion synopsis in zm-api), an OFFLINE tracklet-merge pass over a completed event is high value and unconstrained by real-time budget — it makes review_export object tubes coherent and gives describe_vlm/llm_event_review stable per-object identities to narrate. This is the offline complement to the online OC-SORT finding.
-- [~~skip~~ · high/low] **End-to-end transformer trackers (MOTR / MOTRv2 / MeMOTR) and open-vocab tracking (OVTR)** → `plugins/tracker + detect_openvocab (future unification only)`
-  - SOTA: MOTR family (arXiv:2105.03247, MOTRv2, MeMOTR, MOTRv3, CO-MOT): track queries jointly model motion+appearance end-to-end, strong on DanceTrack. OVTR (arXiv:2503.10616): end-to-end open-vocabulary MOT with transformer. FastTrackTr (arXiv:2411.15811) attempts real-time. Literature consensus: lightweighting MOTR for real-time 'has been less than ideal.'
-  - Relevance: Architecturally elegant but a poor fit TODAY: heavy GPU, hard to hit real-time on many co-located cameras on an M4 Pro, and they fuse detection+tracking (we deliberately separate detect_onnx from tracker for modularity). OVTR is interesting longer-term given our detect_openvocab plugin (could unify open-vocab detect+track), but not worth the real-time/integration cost now. Keep watching real-time transformer-MOT and OVTR maturity.
-- [watch · medium/medium] **Optional appearance ReID for vehicles (vehicle ReID backbone) feeding LPR/MTMC** → `detect_onnx/tracker (class-conditional ReID head) + lpr + zm-api MTMC`
-  - SOTA: Vehicle ReID 2024/2025: IBNT-Net (ResNet50-IBN + multi-head self-attention, SOTA on VeRi-776/VehicleID with fewer params), AR-Swin/DFFNet (~82.55 mAP VeRi-776), survey arXiv:S0925231224015169. Distinct backbones from person ReID — vehicles need viewpoint/aspect-ratio handling.
-  - Relevance: Our class-gated tracker already separates person vs vehicle tracks; a vehicle-specific ReID embedding (separate ONNX head, selected by class) would strengthen vehicle track persistence and is the appearance feature for cross-camera VEHICLE tracking — complementary to lpr (a car re-identified across cameras even when the plate is unreadable from one angle). Lower priority than person ReID for typical residential/SMB surveillance but high value for parking/traffic deployments.
+1. ONNX Runtime 1.32.0, https://github.com/microsoft/onnxruntime/releases/tag/v1.32.0
+2. ONNX Runtime 1.31.0, https://github.com/microsoft/onnxruntime/releases/tag/v1.31.0
+3. Plugin execution providers, https://onnxruntime.ai/docs/execution-providers/plugin-ep-libraries/usage.html
+4. DirectML, https://github.com/microsoft/DirectML
+5. libedgetpu, https://github.com/google-coral/libedgetpu
+6. Coral FAQ, https://developers.google.com/coral/guides/faq
+7. Core ML export, https://docs.ultralytics.com/integrations/coreml
+8. Apple developer forum on Core ML, https://developer.apple.com/forums/thread/831715
+9. ONNX Runtime quantisation, https://onnxruntime.ai/docs/performance/model-optimizations/quantization.html
+10. RKNN Model Zoo, https://github.com/airockchip/rknn_model_zoo
+11. TensorRT execution provider, https://onnxruntime.ai/docs/execution-providers/TensorRT-ExecutionProvider.html
+12. OpenVINO releases, https://github.com/openvinotoolkit/openvino/releases
+13. onnxruntime-openvino on PyPI, https://pypi.org/pypi/onnxruntime-openvino/json
+14. Windows ML overview, https://learn.microsoft.com/en-us/windows/ai/new-windows-ml/overview
+15. Raspberry Pi AI HAT+, https://www.raspberrypi.com/products/ai-hat/
+16. Raspberry Pi AI HAT+ 2, https://www.raspberrypi.com/products/ai-hat-plus-2/
+17. Hailo Model Zoo, https://github.com/hailo-ai/hailo_model_zoo
+18. Frigate recommended hardware, https://docs.frigate.video/frigate/hardware
+19. ONNX Runtime execution providers, https://onnxruntime.ai/docs/execution-providers/
+20. RKNN Toolkit2 releases, https://github.com/airockchip/rknn-toolkit2/releases
+21. JetPack downloads, https://developer.nvidia.com/embedded/jetpack/downloads
 
-**References:**
+## Segmentation, video masks and matting
 
-- OC-SORT (CVPR 2023) — Observation-Centric SORT — arXiv:2203.14360 — https://arxiv.org/abs/2203.14360 ; code https://github.com/noahcao/OC_SORT
-- Deep OC-SORT (adaptive ReID, SOTA MOT17/20 HOTA) — arXiv:2302.11813 — https://arxiv.org/pdf/2302.11813
-- BoT-SORT / BoT-SORT-ReID — arXiv:2206.14651 — https://arxiv.org/pdf/2206.14651
-- UCMCTrack (AAAI 2024, ground-plane Kalman, camera motion comp, #1 MOT17 motion-only) — arXiv:2312.08952 — https://github.com/corfyi/UCMCTrack
-- ByteTrack (ECCV 2022, low-confidence two-stage association) — https://github.com/ifzhang/ByteTrack
-- SMILEtrack (AAAI 2024, similarity learning + PSA) — arXiv:2211.08824 — https://arxiv.org/pdf/2211.08824
-- SUSHI (CVPR 2023, hierarchical-graph short/long-term association) — https://github.com/dvl-tum/SUSHI
-- GTA: Global Tracklet Association for sports MOT — arXiv:2411.08216 — https://arxiv.org/abs/2411.08216 ; GTATrack/Deep-EIoU 2025 winner arXiv:2602.00484
-- BoxMOT (production python+native C++ trackers, ONNX ReID export, OSNet) — https://github.com/mikel-brostrom/boxmot
-- motcpp — 10 SOTA C++ trackers (SORT/ByteTrack/OC-SORT/DeepOC-SORT/StrongSORT/BoT-SORT/BoostTrack/HybridSORT/UCMCTrack) + ONNX ReID — https://github.com/Geekgineer/motcpp
-- Transformer for Object Re-Identification: A Survey (2024, CLIP-ReID/SOLIDER/transformer ReID) — arXiv:2401.06960 — https://arxiv.org/html/2401.06960v2
-- MOTR: End-to-End MOT with Transformer (+ MOTRv2/MeMOTR family) — arXiv:2105.03247 — https://arxiv.org/abs/2105.03247
-- OVTR: End-to-End Open-Vocabulary MOT with Transformer — arXiv:2503.10616 — https://arxiv.org/pdf/2503.10616
-- BEV-SUSHI / MCBLT: Multi-Camera Multi-Object 3D Tracking (MTMC, hierarchical GNN in BEV) — arXiv:2412.00692 — https://arxiv.org/abs/2412.00692
-- MTMC vehicle tracking: metadata-aided ReID + trajectory camera-link model — arXiv:2105.01213 — https://arxiv.org/pdf/2105.01213
-- AI City Challenge 2024/2025 (MTMC benchmark, Track 1) — arXiv:2404.09432 ; arXiv:2508.13564 — https://www.aicitychallenge.org/
-- Vehicle ReID survey 2024 + IBNT-Net/AR-Swin (VeRi-776) — https://www.sciencedirect.com/science/article/abs/pii/S0925231224015169
-- Frigate Object Tracking (customized Norfair, per-class Kalman, optical-flow CMC, NO ReID) — https://deepwiki.com/blakeblackshear/frigate
+Three things changed our reading since June. First, `privacy_mask` now follows detected people, faces and plates. June's "static polygons only" is out of date. It masks boxes, not outlines.
 
-### VLM / Video-LLM scene understanding for surveillance (describe_vlm + planned llm_event_review), Apple M4 Pro co-located deployment
+Second, licences decide more than accuracy does. Ultralytics YOLO-seg weights are AGPL-3.0 unless we buy a licence [13]. Robust Video Matting is GPL-3.0 [8]. MatAnyone 2 is non-commercial [9]. June was wrong on the last two.
 
-zm-next is close to SOTA on model FAMILY choice but is leaving most of the value on the table in serving and prompting. The current describe_vlm.cpp sends a SINGLE JPEG via OpenAI-compatible HTTP and (in the bench script) serves mlx-community/Qwen3.5-2B-OptiQ-4bit through `mlx_vlm.server`. Three things are wrong/outdated against 2025 SOTA: (1) HONEST CORRECTION — the stack describes the VLM as running "on Apple ANE"; it does NOT. MLX VLMs run on the Metal GPU; current frameworks (MLX, llama.cpp, Ollama) do not use the ANE for transformer decode (GPU is 2-5x faster, ANE is power-not-throughput). The ANE win is real but belongs to your CNN detect path (CoreML in the Metal/ANE HwBackend), not describe_vlm. Fix the docs/MEMORY. (2) MODEL — Qwen3-VL (8B/4B/2B dense, tech report arXiv 2511.21631, Oct/Nov 2025) is the correct SOTA family and is already in your mlx-vlm 0.6.3 install (qwen3_vl). Its headline features — interleaved-MRoPE + explicit textual-timestamp alignment for temporal grounding — are exactly what surveillance event review needs, but the plugin throws them away by sending one frame. Move to multi-frame (4-8 keyframes from the track). On M4 Pro 24GB, Qwen3-VL-4B-Instruct 4-bit is the sweet spot (8B-4bit fits but tighter w/ co-located decode+detect). (3) SERVING — `mlx_vlm.server` (your default) has NO continuous batching and NO vision prefix caching. vllm-mlx (waybarrios, arXiv 2601.19139) delivers OpenAI+Anthropic compatible serving with continuous batching (3.7x at concurrency) and content-hash multimodal prefix caching that cuts a cached image/video query from 21.7s to 0.78s (28x) — decisive for a multi-camera NVR re-querying overlapping frames. The existing Research_Motion_and_LLM_Review.md design doc is excellent on architecture (track-gated trigger, IVisionProvider chain, sqlite-vec NL query) but is written for a CUDA/vLLM/RTX-5070-Ti box; it needs an Apple-native serving track. Where you LEAD competitors: your in-pipeline detect+track trigger is strictly better than Frigate GenAI (Ollama thumbnail captioning, no track-gated keyframe selection) and ha-llmvision (binary-sensor trigger, whole-frame SSIM). Where competitors/research lead: streaming/online video-LLMs (StreamingVLM, VideoLLM-online) and explainable VAD (Holmes-VAU) are ahead on continuous-stream understanding — watch, don't adopt. Surveillance VLM accuracy is still mediocre in the literature (UCF-Crime multi-class ~35% top-1; fight detection ~86%), so keep the VLM as a DESCRIBER of decisions your detector/tracker already made, never as the detector.
+Third, the field moved less than expected. SAM 3.1 (March 2026) is the newest Segment Anything release [4]. We found no newer on-device video mask model. EdgeTAM is still the best small candidate, but its CoreML export leaves out the video memory [1].
 
-**Findings:**
+Our gap is mostly wiring and workflow. We have no video mask propagation and no edge refinement. From reading the code (not run), the synopsis pipeline that `zm-api` generates has no outlines stage, so cutouts come out as plain rectangles.
 
-- [**adopt-now** · low/high] **Model family: Qwen3-VL is correct SOTA; upgrade from the Qwen3.5-2B-OptiQ default** → `describe_vlm (bench/metal/run_mlx_vlm_server.sh model id) and planned llm_event_review`
-  - SOTA: Qwen3-VL (dense 2B/4B/8B/32B + MoE), tech report arXiv:2511.21631 (Nov 2025); interleaved-MRoPE for spatio-temporal modeling, DeepStack multi-level ViT features, explicit text-timestamp alignment for temporal grounding; 8B competitive with Qwen2.5-VL-72B on video. Already supported in your mlx-vlm 0.6.3 (models/qwen3_vl).
-  - Relevance: describe_vlm currently serves mlx-community/Qwen3.5-2B-OptiQ-4bit (run_mlx_vlm_server.sh) — a confusingly-named, MTP-hacked build. Qwen3-VL-4B-Instruct-4bit is the M4 Pro sweet spot: strong temporal/relational captioning ('a person left a package and walked away') at ~3-4GB, leaving headroom for co-located decode_ffmpeg + detect_onnx. 8B-4bit fits 24GB but is tighter under load.
-- [pilot · medium/high] **Serving: replace mlx_vlm.server with vllm-mlx for continuous batching + multimodal prefix caching** → `describe_vlm serving backend (bench/metal/run_mlx_vlm_server.sh); benefits all cameras`
-  - SOTA: vllm-mlx (github.com/waybarrios/vllm-mlx; 'Native LLM and MLLM Inference at Scale on Apple Silicon', arXiv:2601.19139): OpenAI + Anthropic compatible, continuous batching (3.7x at 16 concurrent), paged KV, and SHA-256 content-hash multimodal prefix caching cutting a cached image query 21.7s -> 0.78s (28x) and 32-frame video 0.38s (24.7x). Qwen3-8B ~93 tok/s on M4 Max.
-  - Relevance: Your default mlx_vlm.server has NEITHER continuous batching NOR vision caching, so a multi-camera NVR re-encodes vision for every overlapping keyframe and serializes concurrent camera events. The 28x cached-image speedup is the single biggest serving win available and maps directly to multi-stream event review re-querying overlapping frames. OpenAI-compatible wire means describe_vlm's existing curl client (vlm_client.hpp build_chat_request_json) works unchanged.
-- [**adopt-now** · low/medium] **HONEST CORRECTION: the VLM runs on the Metal GPU, not the ANE** → `describe_vlm (and docs/MEMORY 'apple-metal-ane' note); detect path is the actual ANE consumer`
-  - SOTA: Consensus 2025/2026 (InsiderLLM ANE guide; squeezebits NPU-prefill/GPU-decode; arXiv:2604.18788 MoE-on-NPU): MLX/llama.cpp/Ollama run transformer decode on the Metal GPU, ~2-5x faster than ANE for token gen; ANE is power-optimized (~2W vs ~20W) for fixed-shape CNNs, not variable-length autoregressive decode. Apple's own ANE-transformer work targets encoders, not LLM decode.
-  - Relevance: Your stack description and MEMORY say describe_vlm runs 'on Apple ANE' — it does not, and that mislabels capacity planning. The ANE win that IS real is your CNN detect path (CoreML in the validated Metal/ANE HwBackend, 8.4x vs CPU, fp16-gated). describe_vlm and detect_onnx therefore CONTEND for compute differently: detect on ANE+GPU, VLM on GPU only. Plan VRAM/util around GPU-resident VLM.
-- [**adopt-now** · medium/high] **Prompting: single-frame -> multi-keyframe to exploit Qwen3-VL temporal grounding** → `describe_vlm.cpp (run_inference_cycle, vlm_client.hpp), llm_event_review keyframe selection`
-  - SOTA: Qwen3-VL explicit text-timestamp alignment + interleaved-MRoPE are built for multi-frame temporal reasoning; surveillance-VLM eval (arXiv:2510.23190) shows VLMs win on 'spatially salient events' but need temporal consistency. SurveillanceVQA-589K (arXiv:2505.12589): performance better on normal vs abnormal clips; fine-tuning Qwen2.5-VL-3B +5%.
-  - Relevance: describe_vlm.cpp run_inference_cycle() snapshots ONE latest RGB24 frame and sends one JPEG (vlm_client.hpp build_chat_request_json takes a single image). This discards exactly the temporal capability that makes Qwen3-VL worth running. The design doc already specifies 4-8 track keyframes (Approach A); implement multi-image content arrays + per-frame timestamp text so the model can reason about motion/sequence (loiter, package-drop, approach-then-leave).
-- [**adopt-now** · low/medium] **Structured output: constrained JSON decoding for threat_level/description** → `describe_vlm response parsing (vlm_client.hpp parse_chat_response_text); llm_event_review reasoning event`
-  - SOTA: Constrained/grammar decoding over JSON Schema (JSONSchemaBench arXiv:2501.10868; vLLM V1 structured outputs near-zero overhead; mlx-vlm bundles llguidance>=1.7.0). Caveat: 'Let Me Speak Freely?' (arXiv:2408.02442) shows over-strict formats can cost reasoning quality — prefer schema-light + post-validate.
-  - Relevance: The design doc's reasoning event needs {description, threat_level: LOW|MEDIUM|HIGH, confidence, ...}. mlx-vlm already ships llguidance, so you can enforce a JSON schema server-side for free instead of regex-parsing free text in parse_chat_response_text. Keeps the worker-socket 0x0305 reasoning TLV well-formed and the sqlite-vec index clean. Use a minimal schema (enum threat_level + free-text description) to avoid the reasoning-degradation tax.
-- [watch · low/medium] **Apple-native serving fallback: FastVLM / SmolVLM2 for high-stream-count or background** → `describe_vlm model option (high-camera-count / low-latency tier)`
-  - SOTA: Apple FastVLM (CVPR 2025, github.com/apple/ml-fastvlm; FastViTHD encoder, up to 85x faster TTFT, 0.5/1.5/7B, ships Apple-Silicon stage3 builds) and SmolVLM2-2.2B (arXiv:2504.05299, <4GB, Video-MME 52.1). Both in mlx-vlm 0.6.3 (models/fastvlm, models/smolvlm).
-  - Relevance: TTFT (vision prefill) dominates event latency on Apple GPU. If you scale to many cameras or want a low-power always-on describer co-located with ANE detect, FastVLM-1.5B/SmolVLM2 give far lower latency at some quality cost — a good local-first tier below Qwen3-VL-4B. Lower priority than the Qwen3-VL+vllm-mlx path but cheap to A/B since both are already installed.
-- [**adopt-now** · low/high] **Competitor positioning: your track-gated trigger beats Frigate GenAI and ha-llmvision** → `llm_event_review trigger model (alert/tracked_detection EventBus); zm-dashboard review UX`
-  - SOTA: Frigate 0.15+ GenAI (docs.frigate.video/configuration/genai): Ollama/OpenAI/Gemini captions of tracked-object thumbnails, plus 0.17 review summaries. ha-llmvision: binary-sensor trigger + whole-frame SSIM keyframe pick. Scrypted: LLM plugins exist but no track-gated keyframe model.
-  - Relevance: zm-next's decode->motion->detect->track pipeline already produces tracked_detection/alert events with track identity — a strictly better VLM trigger than Frigate's thumbnail-only or ha-llmvision's binary-sensor. You are AT/ABOVE SOTA on trigger design; the gap is purely execution (multi-frame + caching + structured output, above). Frigate leads only on packaged UX/review-summaries, which your zm-dashboard + planned NL search will cover.
-- [watch · high/medium] **Streaming/online video-LLMs and explainable VAD — leading research, not yet adopt** → `llm_event_review (future), describe_vlm (do NOT convert to per-frame streaming)`
-  - SOTA: StreamingVLM (arXiv:2510.09608, fine-tuned Qwen2.5-VL-7B, real-time infinite streams), VideoLLM-online (CVPR 2024), StreamBridge (arXiv:2505.05467), LiveCC (CVPR 2025); explainable VAD: Holmes-VAU (arXiv:2412.06171), LAVAD, AnomalyRuler (ShanghaiTech 85.2%).
-  - Relevance: These target CONTINUOUS-stream understanding/commentary — a different problem than your event-triggered describer. Adopting them means an always-on per-camera VLM (heavy on a co-located M4 Pro and redundant with your cheap motion gate + detector). Holmes-VAU-style explainable VAD is the closest future fit for llm_event_review's 'is this anomalous?' framing, but accuracy isn't production-ready (lit. UCF-Crime ~35% top-1). Track the field; keep VLM as track-describer.
-- [pilot · medium/medium] **Grounded/dense captioning for review_export object tubes** → `review_export (per-tube captioning), zm-api motion synopsis serve`
-  - SOTA: Grounded Video Caption Generation (arXiv:2503.10781, ICCV 2025; HowToGround1M), Dense Video Object Captioning (ICLR 2025), Describe Anything (arXiv:2504.16072, localized region captioning), Florence-2 (region->caption single VLM).
-  - Relevance: review_export builds object 'tubes' (per-track trajectories) + plates for motion synopsis. Rather than full grounded-caption models, you already HAVE the grounding (track bbox trajectory from tracker). Feed the crop sequence per tube to Qwen3-VL for a per-tube caption ('white sedan, drove L->R, paused at gate'), which is cheaper and more accurate than asking a VLM to both ground AND caption. Describe-Anything-style region captioning is the conceptual match if you ever need finer within-tube description.
+**Findings**
 
-**References:**
+- **Live masking that follows detections.** keep · effort low, impact high · Built · `privacy_mask`
+  - Now: commercial tools track objects and let an operator box anything by hand [14].
+  - For us: `plugins/privacy_mask` (eddeefe, 3381e96, c46dce9, 7885705) takes boxes from `detection`, `tracked_detection`, `face` and `lpr` events. It pads them (15% default), holds them 400 ms, and can cover only the top 30% of a person box as a head. Modes are black, blur and pixelate, on RGB24, grayscale and YUV420P, with fixed regions in pixels or percent. The masked picture can be recorded and shown live. Masks are rectangles. Segmentation masks are not used. It only uses boxes already received, so frames before the first detection are not covered. The pipeline `zm-api` generates has fixed privacy zones only (b7e07e5). It accepts the `dynamic` block in a pipeline written by hand.
+  - Changed since June: dynamic mode, YUV420P, percent regions and masked live view are all new.
+- **Redaction of recorded footage.** adopt now · effort medium, impact high · Not built · `privacy_mask`, `zm-api`, `zm-web`
+  - Now: Sighthound Redactor tracks heads, people, plates and vehicles, takes hand-drawn boxes and redacts speech [14]. Its 2026 releases added audio regions and audit export detail [15].
+  - For us: we mask as frames pass through. We have no job that redacts a stored clip into a new copy. Also missing: tracking backwards and forwards from a chosen object, "hide everyone but this one", review and correction screens, audio redaction and a redaction log. Start with detector boxes plus our tracker over the stored clip. Boxes over-cover, which is the safer error for privacy.
+  - Changed since June: the live half is built; the export half is not.
+- **EdgeTAM.** pilot · effort high, impact medium · Not built · `review_export`, redaction job
+  - Now: Apache-2.0 code and weights. Vendor figures: 16 FPS on iPhone 15 Pro Max, 87.7 J&F on DAVIS 2017, 72.3 on SA-V val against 76.8 for SAM 2.1 B+ [1]. The official CoreML script exports the image encoder, prompt encoder and mask decoder only [1]. Transformers has a streaming video version [2]. Community ONNX exports seen cover image and prompt parts, not video memory (unconfirmed by us) [3].
+  - For us: seed it with a tracker box and compare against box masks and YOLO outlines on our clips. Budget for exporting memory attention ourselves.
+  - Changed since June: June said adopt now and implied it was ready for the Mac. It is not ready for video there.
+- **EfficientTAM.** skip · effort medium, impact low · Not built
+  - Now: Apache-2.0, last code push January 2025, no ONNX or CoreML export in the repo [6].
+  - For us: it adds little beside EdgeTAM. June's "exports cleanly to ONNX" is unsupported.
+  - Changed since June: nothing in the project.
+- **SAM 3 and 3.1.** watch · effort high, impact medium · Not built · `detect_openvocab`
+  - Now: text or example prompts give masks and ids for every match. 848M parameters. SAM 3.1 (27 March 2026) shares memory across tracked objects [4]. The SAM licence allows use and redistribution on its own terms, bars military, weapons and other trade-controlled uses, and bars reverse engineering [5]. Weights are gated. Meta's examples need CUDA [4].
+  - For us: do not bundle it. Those limits do not sit well inside an AGPL-3.0 product (our reading, ask a lawyer). A user-supplied offline model is the only near-term route.
+  - Changed since June: nothing. 3.1 predates the June survey, which mentioned it.
+- **EfficientSAM3.** watch · effort high, impact low · Not built
+  - Now: newest release June 2026. ONNX and CoreML export are still listed as planned [7]. The weights page says Apache-2.0, but the code repository has no licence file [16]. It distils SAM models, so check what terms carry over (unconfirmed).
+  - For us: nothing to do yet.
+  - Changed since June: new distilled models, still no export.
+- **Detector outlines model.** replace · effort medium, impact high · Built · `detect_seg`
+  - Now: RF-DETR-Seg is Apache-2.0 at all six sizes. Vendor figures on a T4 with TensorRT: Nano 40.3 mask AP at 3.4 ms, against 30.0 for YOLO11n-seg and 34.7 for YOLO26n-seg. Nano has 33.6M parameters against about 3M [17]. Ultralytics YOLO models, and models you train with them, are AGPL-3.0 or paid [13].
+  - For us: `plugins/detect_seg` loads whatever `model_path` names and decodes only the YOLOv8/11 output layout (`seg_postprocess.hpp`). Our smoke pipeline names `yolo11n-seg`. Add an RF-DETR-Seg decoder and benchmark it on CoreML and CUDA. YOLO26-seg's end-to-end output would probably not decode (from code, not tested).
+  - Changed since June: June called RF-DETR-Seg optional. The commercial licence makes it the default to aim for.
+- **Outlines in motion synopsis.** adopt now · effort low, impact medium · Partly built · `zm-api`, `review_export`
+  - Now: not an outside finding.
+  - For us: `detect_seg` can emit a soft mask (`emit_soft_mask`), `review_export` stores it, and `zm-api`'s `compositor.rs` blends it. `zm-next/pipelines/synopsis_smoke.template.json` uses this. But the synopsis branch in `zm-api`'s `pipeline.rs` goes from decoder to `review_export` with no `detect_seg` stage, so there are no masks to blend. Add that stage, with soft masks on. Verify on a real run first.
+  - Changed since June: June assumed soft mattes reached the user.
+- **Edge refinement of mattes.** pilot · effort low, impact medium · Not built · `review_export/review_matte.hpp`
+  - Now: guided filtering against the colour frame is the cheap, model-free option. SAM2Matting (June 2026) is a recent model approach, but it is CC BY-NC-SA-4.0 [10].
+  - For us: never done. The soft mask is shrunk to 64 px by nearest neighbour, stretched bilinearly, then box blurred 3x3 once (`feather`, default 1). Try a guided filter after the previous finding.
+  - Changed since June: nothing built.
+- **Robust Video Matting and MODNet.** skip · effort medium, impact low · Not built
+  - Now: RVM is GPL-3.0, with ONNX and CoreML exports, 104 FPS HD on a GTX 1080 Ti (vendor). Last push April 2024 [8]. MODNet was not rechecked.
+  - For us: GPL code and weights cannot go into our commercially licensed build. It also mats people only.
+  - Changed since June: June called RVM permissive. That was wrong.
+- **MatAnyone and MatAnyone 2.** skip to ship · effort high, impact low · Not built
+  - Now: both are non-commercial. MatAnyone 2 is NTU S-Lab License 1.0 [9][11]. It has 35.3M parameters in a 141 MB checkpoint [11][12]. It is a CVPR 2026 paper with a 28,000 clip dataset [18].
+  - For us: at most an offline quality reference, if the licence permits that use.
+  - Changed since June: June said MIT and 5.5 billion parameters. Both were wrong.
 
-- Qwen3-VL Technical Report (Nov 2025) — https://arxiv.org/abs/2511.21631
-- Qwen3-VL repo (dense 2B/4B/8B, MLX support) — https://github.com/QwenLM/Qwen3-VL
-- Native LLM and MLLM Inference at Scale on Apple Silicon / vllm-mlx (continuous batching + 28x multimodal prefix cache) — https://arxiv.org/pdf/2601.19139 and https://github.com/waybarrios/vllm-mlx
-- mlx-vlm (your installed 0.6.3 serving framework, qwen3_vl/fastvlm/smolvlm) — https://github.com/Blaizzy/mlx-vlm
-- Apple Neural Engine for LLM Inference: what actually works (ANE vs GPU reality) — https://insiderllm.com/guides/apple-neural-engine-llm-inference/
-- Disaggregated Inference on Apple Silicon: NPU prefill + GPU decode — https://blog.squeezebits.com/disaggregated-inference-on-apple-silicon-npu-prefill-and-gpu-decode-67176
-- FastVLM: Efficient Vision Encoding (CVPR 2025, FastViTHD, Apple-Silicon builds) — https://github.com/apple/ml-fastvlm
-- SmolVLM: small efficient multimodal models — https://arxiv.org/pdf/2504.05299
-- MiniCPM-V 4.5 (efficient 8B, SOTA <30B video) — https://arxiv.org/abs/2509.18154
-- Evaluation of Vision-LLMs in Surveillance Video (honest accuracy ceilings) — https://arxiv.org/html/2510.23190v1
-- SurveillanceVQA-589K benchmark — https://arxiv.org/abs/2505.12589
-- Frigate GenAI Object Descriptions (competitor) — https://docs.frigate.video/configuration/genai/genai_objects/
-- StreamingVLM: Real-Time Understanding for Infinite Video Streams — https://arxiv.org/html/2510.09608v1
-- Holmes-VAU: long-term explainable video anomaly understanding — https://arxiv.org/html/2412.06171v2
-- JSONSchemaBench (constrained structured output) — https://arxiv.org/pdf/2501.10868
-- Grounded Video Caption Generation (ICCV 2025, for review_export tubes) — https://arxiv.org/html/2503.10781v3
-- Describe Anything: localized image/video captioning — https://arxiv.org/pdf/2504.16072
-- zm-next existing design doc — /Users/stevengilvarry/Code/zm-next/docs/Research_Motion_and_LLM_Review.md
-- Current plugin — /Users/stevengilvarry/Code/zm-next/plugins/describe_vlm/describe_vlm.cpp and vlm_client.hpp
-- Current serving script — /Users/stevengilvarry/Code/zm-next/bench/metal/run_mlx_vlm_server.sh
+**References**
 
-### Video Anomaly Detection (VAD) SOTA — weakly-supervised MIL, training-free / open-set VLM-LLM, zero-shot, and memory-bank normality — mapped to a zm-next "smart alerts beyond motion+class" detect/analytics plugin
+1. EdgeTAM repository, https://github.com/facebookresearch/EdgeTAM
+2. Transformers EdgeTAM video docs, https://huggingface.co/docs/transformers/model_doc/edgetam_video
+3. EdgeTAM ONNX search results, for example https://huggingface.co/t3ta/EdgeTAM-hf and https://huggingface.co/qualcomm/EdgeTAM (search summary only, checked 2026-12-30)
+4. SAM 3 repository, https://github.com/facebookresearch/sam3
+5. SAM License, https://raw.githubusercontent.com/facebookresearch/sam3/main/LICENSE
+6. EfficientTAM repository, https://github.com/yformer/EfficientTAM
+7. EfficientSAM3 project page, https://simonzeng7108.github.io/efficientsam3/
+8. Robust Video Matting repository, https://github.com/PeterL1n/RobustVideoMatting
+9. MatAnyone 2 licence, https://github.com/pq-yang/MatAnyone2/blob/main/LICENSE.txt
+10. SAM2Matting project page, https://henghuiding.com/SAM2Matting/
+11. MatAnyone 2 model on Hugging Face, https://huggingface.co/PeiqingYang/MatAnyone2
+12. MatAnyone 2 releases, https://github.com/pq-yang/MatAnyone2/releases
+13. Ultralytics licence, https://www.ultralytics.com/license
+14. Sighthound Redactor, https://sighthound.com/products/redactor
+15. Sighthound Redactor release notes, https://dev.sighthound.com/redactor/docs/release-notes/
+16. EfficientSAM3 weights and code, https://huggingface.co/Simon7108528/EfficientSAM3 and https://github.com/SimonZeng7108/efficientsam3
+17. RF-DETR readme, https://github.com/roboflow/rf-detr
+18. MatAnyone 2 paper, https://arxiv.org/abs/2512.11782
 
-The deployable-without-per-site-training frontier has decisively moved from weakly-supervised MIL (RTFM/MGFN/UR-DMU/VadCLIP, all of which need a labeled UCF-Crime/XD-Violence training corpus and cap at ~88-90% AUC) to training-free VLM/LLM pipelines and open-vocabulary customizable VAD. The single most important, immediately-relevant pattern for zm-next is the CASCADE: a cheap always-on filter (motion/feature deviation) that wakes an expensive VLM reasoner only on candidate segments. zm-next ALREADY implements the bottom of that cascade better than almost any competitor (HW-decode → cuda motion gate → YOLO detect → tracker → analytics_rules → llm_event_review with a pluggable IVisionProvider). So the build is NOT a new heavy model; it is a new "anomaly score" layer that turns the existing detect+track+VLM signals into a per-scene normality judgement WITHOUT per-site training. Three deployable, training-free recipes stack onto our existing plugins: (1) Cerberus/SlowFastVAD-style fast-filter→VLM cascade — we already have the fast path; we need rule-deviation scoring + motion-mask prompting on the slow path (llm_event_review). (2) AnyAnomaly-style open-vocabulary customizable VAD — user types "person climbing fence"/"loitering vehicle" as the anomaly, answered by context-aware VQA with NO fine-tune; maps directly onto detect_openvocab + describe_vlm. (3) A memory-bank / CLIP-kNN normality scorer (PatchCore/AnomalyDINO/AF-CLIP lineage) — a fully-local, sub-millisecond, training-free per-camera "have I seen this before?" score that needs only a few hours of that camera's normal footage, no labels. AnomalyRuler/Holmes-VAU contribute the few-normal-shot RULE INDUCTION idea: at install, auto-derive this scene's normal-behavior rules from unlabeled normal clips and feed them to analytics_rules/llm_event_review prompts. Honest read: on object-description + semantic search we are at parity with Frigate 0.15 GenAI and ahead of Scrypted; on true scene-level anomaly scoring (the "unusual-not-just-present" alert) NO open-source NVR ships this yet — it is a genuine differentiator and the recommended build. Skip the MIL trainers (need labels/training, brittle cross-domain). Pilot the CLIP-kNN normality scorer + open-vocab VAD now; watch the heavyweight MLLM-VAU research (Holmes-VAU, CueBench) as a quality ceiling to track, not deploy.
+## Privacy, redaction and regulation
 
-**Findings:**
+The EU moved the high-risk part of the AI Act but not the rest. Regulation (EU) 2026/1744, the "Digital Omnibus on AI", was published on 24 July 2026. It puts the rules for Annex III high-risk systems, which include biometrics, back from 2 August 2026 to 2 December 2027 [1]. The general date of 2 August 2026, including the Article 50 transparency duties, stayed [1][2].
 
-- [**adopt-now** · medium/high] **Fast-filter → VLM cascade for real-time VAD (Cerberus, SlowFastVAD)** → `llm_event_review (slow path: add motion-mask prompting + deviation scoring); motion_pixel_diff/cuda motion regions (already the fast filter); alert_policy/analytics_rules (rule store)`
-  - SOTA: Cerberus (arXiv 2510.16290, Oct 2025): learns normal behavioral RULES offline, then online uses lightweight filter + VLM only on deviations; motion-mask prompting + rule-based deviation detection; 57.68 fps on L40S, 151.79x speedup, 97.2% acc — i.e. matches VLM-VAD quality at real-time. SlowFastVAD (arXiv 2504.10320, 2025): fast reconstruction-error DNN + slow RAG-augmented VLM that only fires on ambiguous segments, with rule-citing explanations.
-  - Relevance: This IS zm-next's architecture, formalized. We already have the cheap fast path (cuda motion gate → detect_onnx → tracker → alert_policy) and the slow VLM path (llm_event_review/describe_vlm with IVisionProvider). The missing pieces are (a) motion-mask prompting (crop/mask the VLM input to the motion ROI we already compute) and (b) a rule-DEVIATION score rather than only object-class alerts. Adopting this pattern is mostly wiring + prompt engineering on code we own, not a new model.
-- [pilot · medium/high] **Open-vocabulary / customizable VAD with no fine-tuning (AnyAnomaly)** → `detect_openvocab + describe_vlm + new analytics layer (or a 'custom_anomaly' rule type in analytics_rules driven by VQA yes/no)`
-  - SOTA: AnyAnomaly (WACV 2026, arXiv 2503.04504, github SkiddieAhn/Paper-AnyAnomaly): user-defined TEXT is the anomaly ('person climbing fence', 'vehicle on lawn'); context-aware VQA over segment key-frames (Key-frame Selection Module to cut latency) with a frozen LVLM — NO training, SOTA on UBnormal + best cross-dataset generalization. Related: STPrompt, AdaCLIP, Open-Vocabulary VAD (arXiv 2311.07042).
-  - Relevance: Turns 'smart alerts' into a config field the END USER writes in plain English, per camera, with zero ML expertise — exactly the 'beyond motion+class' ask. We already have detect_openvocab (open-vocab detection) and describe_vlm (VQA over a local mlx-vlm Qwen3-VL/ANE server). AnyAnomaly's KSM (only VQA on changed key-frames within a segment) is the latency trick that makes it viable on M4 Pro/CUDA, and it dovetails with our motion gate selecting which frames to send.
-- [pilot · medium/high] **Training-free memory-bank / CLIP-kNN per-camera normality scorer (PatchCore / AnomalyDINO / AF-CLIP lineage)** → `NEW plugin detect_anomaly (CLIP/DINOv2 embed via ONNX Runtime + per-camera normal memory bank; reuse sqlite-vec/usearch already planned for NL search); feeds anomaly_score into alert_policy/analytics_rules`
-  - SOTA: PatchCore + SPADE (training-free kNN over a coreset of normal embeddings); AnomalyDINO (uses DINOv2 features, training-free, strong few-shot); AF-CLIP (arXiv 2507.19949, zero/few-shot anomaly via anomaly-focused CLIP + few-normal memory bank); SubspaceAD (arXiv 2602.23013, training-free few-shot via subspace modeling); 'Search is All You Need' (arXiv 2504.11895). For video, embed per-frame/per-ROI features (CLIP/DINOv2) and score by distance to a memory bank of THIS camera's normal frames.
-  - Relevance: This is the cheapest, fully-local, no-cloud, no-label way to flag 'this scene looks unusual' — needs only a few hours of normal footage per camera (auto-collected at install), no annotation, no GPU training. Sub-ms kNN at inference. It is the ideal ALWAYS-ON anomaly score to gate the expensive VLM (the Cerberus fast path made even smarter). We already run ONNX (detect_onnx) and have CLIP-capable infra via detect_openvocab — a CLIP/DINOv2 embed + faiss/usearch memory bank is a small new plugin. Note: PatchCore-style patch banks can be memory-heavy; use a frame/ROI-level coreset to bound it.
-- [pilot · medium/medium] **Few-normal-shot RULE INDUCTION (AnomalyRuler) for auto-learning a scene's 'normal'** → `analytics_rules (auto-seeded rule set) + llm_event_review (scene-normal context injected into the deviation prompt); offline config-time tool`
-  - SOTA: AnomalyRuler (ECCV 2024, github Yuchen413/AnomalyRuler): induction stage turns a FEW unlabeled normal frames into human-readable normal/anomaly RULES via VLM captions + LLM rule-generation + voting; deduction stage applies rules with temporal smoothing. Generic over VLM/LLM backbone (GPT or open Mistral/Qwen). 85.2% on ShanghaiTech with only few-normal prompting, no training.
-  - Relevance: Solves the cold-start UX problem: at camera install, auto-generate this scene's normal-behavior rules from unlabeled normal footage and seed analytics_rules + the llm_event_review system prompt — instead of the user hand-authoring every intrusion/loiter rule. The induced rules are explainable and editable, which fits a security product's audit needs. Runs offline at config time on our existing local Qwen/VLM stack, so it adds no runtime cost.
-- [**adopt-now** · low/medium] **Object-description + semantic / natural-language event search** → `describe_vlm + llm_event_review + zm-api sqlite-vec NL search (already in roadmap docs); apps: zm-dashboard Explore-style timeline`
-  - SOTA: Frigate 0.15 GenAI (Jan 2025): sends tracked-object thumbnails to a VLM (Ollama/local or cloud) for descriptions, plus CLIP-embedding Semantic Search and GenAI Search over the Explore timeline ('red car on residential street'). Scrypted: local ONNX object detection only, NO native LLM-description/semantic search. Research analog: SlowFastVAD/Holmes-VAU use RAG over descriptions.
-  - Relevance: This is the feature users SEE, and zm-next is already at/above parity: describe_vlm + llm_event_review generate descriptions, and the documented sqlite-vec NL-search subsystem (zm-api) is the same recipe Frigate ships. We are NOT behind here — but we must finish the embed-at-ingest + NL-query loop to claim parity, and we should adopt Frigate's trigger lesson: describe on significant-change frames mid-track (for near-real-time), not only at track end.
-- [~~skip~~ · high/low] **Weakly-supervised MIL VAD (RTFM, MGFN, UR-DMU, VadCLIP) and the latest leaderboard** → `n/a — would be a detect_anomaly_mil plugin; do NOT build. Reuse only the CLIP backbone in the kNN normality scorer.`
-  - SOTA: UCF-Crime AUC: RTFM 85.66 → UR-DMU 86.97 → CLIP-TSA 87.58 → VadCLIP 88.02 → ReFLIP 88.57 → Ex-VAD 88.29 → pi-VAD 90.33 (2025). XD-Violence ~85% AP. All require a LABELED video-level anomaly training corpus (MIL bags) and a frozen I3D/CLIP feature backbone; cross-domain generalization is weak (a model trained on UCF-Crime degrades on your driveway).
-  - Relevance: Highest published frame-level AUC, but fundamentally MIS-FIT for a no-per-site-training product: they need labeled training data, generalize poorly to an arbitrary customer camera, and their 'anomaly' classes (fighting, arson, shoplifting) are dataset-specific, not the homeowner/SMB events we care about. The ONLY reusable asset is the CLIP/DINOv2 feature backbone (which the memory-bank scorer above already leverages).
-- [watch · high/medium] **Heavyweight MLLM video-anomaly UNDERSTANDING (Holmes-VAD/VAU, EventVAD, MoniTor, VADTree, CueBench)** → `llm_event_review (borrow ATS frame-sampling + hierarchical event summary); review_export (motion synopsis tubes can feed event-level VAU)`
-  - SOTA: Holmes-VAU (CVPR 2025 Highlight, github pipixin321/HolmesVAU): HIVAU-70k hierarchical (clip/event/video) benchmark + Anomaly-focused Temporal Sampler (ATS) that concentrates the MLLM on anomaly-rich frames for long videos. EventVAD/MoniTor (2025): online + event-aware extensions fixing LAVAD's frame-level/offline limits. VADTree (arXiv 2510.22693): hierarchical granularity-aware tree, explainable training-free. CueBench/FineVAU: new context-aware + human-aligned benchmarks.
-  - Relevance: This is the quality CEILING and the source of good ENGINEERING IDEAS (temporal sampling = which frames to send the VLM; hierarchical clip/event/video reasoning = how to summarize a long event). Full MLLM-per-clip is too heavy to run always-on on M4 Pro/single-GPU, but ATS-style anomaly-focused frame sampling and hierarchical summarization should directly improve llm_event_review's frame selection and the long-event narration we already do.
-- [watch · low/low] **LAVAD — the original training-free VLM+LLM VAD (and why not to copy it verbatim)** → `llm_event_review (LLM temporal-aggregation + 0-1 anomaly-score prompt design)`
-  - SOTA: LAVAD (CVPR 2024, arXiv 2404.01014, github lucazanella/lavad): caption EVERY frame with a VLM, then prompt an LLM for temporal aggregation + anomaly scoring; beats unsupervised/one-class on UCF-Crime/XD-Violence with zero training. Documented limits: OFFLINE only, frame-level captions miss global/dynamic context and small-cue anomalies, weak localization.
-  - Relevance: Conceptually validates 'no training, just VLM+LLM' (our exact bet) but its naive 'caption every frame' is far too expensive for real-time multi-camera. The correct adaptation is what we and Cerberus already do: only caption/reason on motion-gated, tracker-confirmed candidate frames. Useful as the prompt-design reference for the LLM temporal-aggregation + scoring step in llm_event_review, not as a deployment blueprint.
+For redaction, EgoBlur Gen2 is still the obvious detector for faces and plates. It is Apache-2.0, but it finds boxes only and we found no official ONNX export [3][4]. We have live masking now (`privacy_mask`); redacting a stored clip into a new copy is still not built.
 
-**References:**
+This section is our reading of public texts. It is not legal advice.
 
-- Cerberus: Real-Time VAD via Cascaded VLMs (arXiv 2510.16290) — https://arxiv.org/abs/2510.16290
-- SlowFastVAD: fast detector + RAG-enhanced VLM (arXiv 2504.10320) — https://arxiv.org/abs/2504.10320
-- AnyAnomaly: Zero-Shot Customizable VAD with LVLM (WACV 2026, arXiv 2503.04504) — https://arxiv.org/abs/2503.04504 ; code https://github.com/SkiddieAhn/Paper-AnyAnomaly
-- AnomalyRuler / 'Follow the Rules' (ECCV 2024, arXiv 2407.10299) — https://github.com/Yuchen413/AnomalyRuler
-- LAVAD: Training-free VAD via LLMs (CVPR 2024, arXiv 2404.01014) — https://lucazanella.github.io/lavad/ ; code https://github.com/lucazanella/lavad
-- Holmes-VAU: Long-term VAU at Any Granularity + HIVAU-70k (CVPR 2025 Highlight, arXiv 2412.06171) — https://github.com/pipixin321/HolmesVAU
-- AF-CLIP: Zero-Shot Anomaly Detection via Anomaly-Focused CLIP (arXiv 2507.19949) — https://arxiv.org/html/2507.19949v1
-- SubspaceAD: Training-Free Few-Shot Anomaly Detection (arXiv 2602.23013) — https://arxiv.org/pdf/2602.23013 ; 'Search is All You Need' few-shot AD (arXiv 2504.11895) — https://arxiv.org/html/2504.11895v2
-- VadCLIP (CLIP-based WS-VAD, UCF-Crime 88.02 AUC) + pi-VAD 2025 (90.33 AUC) — UCF-Crime leaderboard overview https://www.emergentmind.com/topics/ucf-crime-dataset
-- Open-Vocabulary VAD (arXiv 2311.07042) — https://arxiv.org/pdf/2311.07042
-- Awesome lists: AD Foundation Models https://github.com/mala-lab/Awesome-Anomaly-Detection-Foundation-Models ; AD with LLM/VLM https://github.com/mala-lab/Awesome-Anomaly-Detection-with-LLM-VLM
-- Frigate 0.15 GenAI object descriptions + Semantic/GenAI Search (competitor parity ref) — https://docs.frigate.video/configuration/genai/genai_objects/
+**Findings**
 
-### Natural-language video/event search & multimodal retrieval (CLIP/SigLIP/JinaCLIP embeddings, sqlite-vec/pgvector vector search, temporal grounding, video RAG, agentic query routers) mapped to zm-api event search + the sqlite-vec plan + dashboard/mobile UX.
+- **EgoBlur Gen2 for faces and plates.** pilot · effort medium, impact high · Not built · redaction job, `privacy_mask`
+  - Now: code and Gen2 models are Apache-2.0 [3][4][5]. Two Faster R-CNN ResNeXt detectors, about 104M parameters and 400 MB each, output boxes [4]. The files are `.jit` (TorchScript), not ONNX [3]. Download asks for an email and licence acceptance [4]. Package 2.0.0 appeared in December 2025 and 2.0.1 in April 2026 [6].
+  - For us: nothing loads it; `detect_onnx` needs ONNX. Try an ONNX export, or run it in an offline export job. It is too heavy to assume for live use. Live masking can already use `recognize_face` (all faces, known or not) and `lpr` (every plate).
+  - Changed since June: June said it runs through `detect_onnx`. That was not shown.
+- **Face replacement (DeepPrivacy2, NullFace).** skip · effort high, impact low · Not built
+  - Now: DeepPrivacy2 code is mostly Apache-2.0 with exceptions, checkpoints follow their dataset licences, and the last push was January 2024 [7]. NullFace is a diffusion method, accepted at FG 2026 [8].
+  - For us: realistic fake faces matter for making datasets, not for releasing CCTV copies. Black or blur is simpler to explain.
+  - Changed since June: NullFace was published; DeepPrivacy2 looks dormant.
+- **EU AI Act dates.** adopt now (plan around them) · effort low, impact high · n/a
+  - Now: applying since 2 February 2025: the banned practices, including building face databases by untargeted scraping of CCTV, emotion inference at work and school, and some biometric categorisation [2]. Since 2 August 2025: general-purpose model, governance and penalty chapters [2]. Since 2 August 2026: the general date, including Article 50 [1][2]. Still to come: 2 December 2026 (two new bans on intimate and abuse imagery, and marking of output from generators already on sale), 2 December 2027 (Annex III) and 2 August 2028 (Annex I) [1].
+  - For us: the ban on real-time remote biometric identification covers law enforcement use in public places, not a private owner as such [2].
+  - Changed since June: high-risk dates moved by 16 months. June's "transparency duties for biometric systems" covers emotion recognition and biometric categorisation (Article 50(3)), not face matching.
+- **Face matching and re-identification under the AI Act.** pilot · effort medium, impact high · Partly built · `recognize_face`, `tracker`
+  - Now: a remote biometric identification system identifies people at a distance, without their active involvement, against a reference database. Annex III lists it as high-risk. One-to-one verification is excluded [2]. A person using AI for purely personal, non-professional purposes has no deployer duties. The open-source exemption does not cover high-risk systems [2]. High-risk systems already on the market before 2 December 2027 come into scope on significant design change, with a separate 2030 date for public authority use [1][2].
+  - For us: `recognize_face` matches faces against a gallery in its config. That likely fits the definition, so treat it as a future high-risk feature, also for us as supplier. Get advice before 2027. Tracker appearance matching within one camera names nobody; whether it counts is unclear. Keep face matching off by default.
+  - Changed since June: the deadline moved; the classification did not.
+- **GDPR for a self-hosted recorder.** adopt now · effort medium, impact high · Partly built · `privacy_mask`, `zm-api`
+  - Now: the household exemption is narrow. A home camera that records the street or a neighbour's property is in scope [9]. Face data used to identify someone is special category data, often needing explicit consent; passers-by who have not consented must not have their biometrics captured [9][10]. A person can ask for a copy of their footage, and it must not harm others' rights, so blur others [9][10]. Large-scale monitoring of public areas needs an impact assessment [9][10].
+  - For us: fixed and detection-based masks exist. Missing: redacted export, a way to find one person's footage, a redaction and face match log, and consent records for gallery entries. Camera-side masks are our planned first choice for fixed zones, with server masking as fallback.
+  - Changed since June: live masking built. The Commission's November 2025 proposal to amend the GDPR was not confirmed as adopted (unconfirmed) [11].
+- **Redaction as a selling point.** pilot · effort medium, impact medium · Partly built
+  - Now: Sighthound sells automatic and manual video and audio redaction, with frequent 2026 releases [12][13].
+  - For us: local masking with no cloud upload is real today. Do not claim "GDPR compliant"; claim specific functions.
+  - Changed since June: Sighthound added audio regions and audit export detail [13].
 
-zm-next's documented NL-search design (docs/Research_Motion_and_LLM_Review.md Phase 3) is genuinely near-SOTA on the hardest, most-overlooked parts: it routes counting/temporal queries to SQL instead of the LLM, resolves relative dates to epoch bounds in code, uses sqlite-vec for in-DB pre-filtering (avoiding pgvector/FAISS post-filter recall loss), and enforces strict-citation grounding with event_id existence-verify. Those are exactly the lessons the 2024-2026 agentic-RAG/Text2SQL literature keeps re-learning, and they are things Frigate does NOT do (Frigate has pure visual+caption CLIP similarity with no SQL router, no counting, no grounded answers). The single biggest SOTA gap vs Frigate is that zm-next plans to embed ONLY VLM-generated text descriptions, while Frigate also embeds the actual thumbnail pixels with a multimodal CLIP model (Jina v1/v2) and searches text->image directly. A caption can drop salient visual attributes ("red car", "blue shirt", text on clothing) that a direct image embedding preserves; the best-known result is to do BOTH and fuse. Two concrete, low-effort upgrades stand out: (1) add a multimodal image embedding (SigLIP 2 or JinaCLIP v2) over the event thumbnail alongside the description embedding, enabling text->image and image->image "find more like this" search with no VLM caption dependency; (2) add a tiny cross-encoder reranker (bge-reranker-v2-m3 / Qwen3-Reranker-0.6B) over the hybrid candidate set, the single highest-ROI RAG quality lever in the recent benchmarks (+17% Recall@5 over hybrid-RRF alone). The current text-embedding model choice (bge-small/nomic/Qwen3-Embedding-0.6B) is fine but EmbeddingGemma-300M and Qwen3-Embedding-0.6B are the 2025 short-text/CPU sweet spot with Matryoshka truncation to keep vectors small. Temporal grounding and heavy video-RAG (VideoRAG, Video-RAG, TRACE) are research-grade and overkill here -- zm-next already has the event/track structure that those papers try to recover from raw video, so it should stay event-centric and watch, not adopt. Where Frigate clearly leads today: shipped, polished local semantic search UX in the dashboard with visual similarity and "triggers." Where zm-next leads: grounded NL Q&A with SQL routing, counting, and verifiable deep-links -- a real differentiator if shipped.
+**References**
 
-**Findings:**
+1. Regulation (EU) 2026/1744, https://eur-lex.europa.eu/eli/reg/2026/1744/oj/eng
+2. Regulation (EU) 2024/1689 (AI Act), https://eur-lex.europa.eu/eli/reg/2024/1689/oj/eng
+3. EgoBlur repository, https://github.com/facebookresearch/EgoBlur
+4. EgoBlur page, https://www.projectaria.com/tools/egoblur/
+5. EgoBlur model licence, https://www.projectaria.com/tools/egoblur/license/
+6. EgoBlur on PyPI, https://pypi.org/project/egoblur/
+7. DeepPrivacy2 repository, https://github.com/hukkelas/deep_privacy2
+8. NullFace paper, https://arxiv.org/abs/2503.08478
+9. EDPB summary of Guidelines 3/2019 on video devices, https://www.edpb.europa.eu/system/files/2026-04/summary_edpb_guidelines_201903_video_devices_en.pdf
+10. Regulation (EU) 2016/679 (GDPR), Articles 2, 9, 15 and 35, https://eur-lex.europa.eu/eli/reg/2016/679/oj/eng
+11. EDPB and EDPS joint opinion on the Digital Omnibus, https://www.edps.europa.eu/system/files/2026-02/edpb-edps_press_release_joint_opinion_on_digital_omnibus_EN.pdf (search summary only, checked 2026-12-30)
+12. Sighthound Redactor, https://sighthound.com/products/redactor
+13. Sighthound Redactor release notes, https://dev.sighthound.com/redactor/docs/release-notes/
 
-- [**adopt-now** · medium/high] **Multimodal image embeddings (SigLIP 2 / JinaCLIP v2) over event thumbnails -- the Frigate-parity gap** → `zm-api ingest of Event.REASONING/DESCRIPTION + sqlite-vec store; new compute path (could run in zm-next as a small detect-style 'embed' plugin reusing ONNX Runtime/CoreML, or in zm-api). Dashboard/mobile gain image-similarity search.`
-  - SOTA: SigLIP 2 (Google, Feb 2025, arxiv 2502.14786): +2-3pt zero-shot retrieval over SigLIP, NaFlex native-aspect variant, multilingual, dense features good for localization. JinaCLIP v2 (Dec 2024 / Apr 2025, arxiv 2412.08802): 89-language multimodal text+image in one shared space, Matryoshka truncation (1024->down to 64-256 dims) at ~3% quality cost. Frigate ships Jina CLIP v1/v2 for thumbnail+text embeddings.
-  - Relevance: zm-next's documented plan embeds ONLY the VLM text description. A direct image embedding preserves visual attributes a caption silently drops (exact colors, clothing text, vehicle make) and enables text->image search WITHOUT depending on the VLM having described that attribute, plus image->image 'find more like this' from a clicked event. This is the main thing Frigate's semantic search does that the current zm-next design does not. Best practice: store BOTH the description-text vector and an image vector, fuse at query time (RRF).
-- [**adopt-now** · low/high] **Cross-encoder reranker over hybrid candidates -- highest-ROI RAG quality lever** → `zm-api search_events() hybrid retrieval pipeline (the sqlite-vec ANN + BM25 stage feeding the grounded-answer LLM).`
-  - SOTA: bge-reranker-v2-m3 (small, multilingual), Qwen3-Reranker-0.6B/4B (2025), Jina-reranker-v2, mxbai-rerank-v2. Benchmark (arxiv 2604.01733): Hybrid-RRF + cross-encoder rerank = Recall@5 0.816 vs 0.695 hybrid-RRF alone (+17.4%) and 0.587 dense-only (+39%). Rerank top-50 in ~1.5s on modern small cross-encoders.
-  - Relevance: The documented design does SQL pre-filter -> sqlite-vec ANN + BM25 -> top-k threshold, but has NO reranking stage. Adding a tiny cross-encoder between candidate retrieval and the grounded-answer LLM is the single cheapest big accuracy win for short surveillance descriptions where dense+BM25 alone are noisy. Pairs perfectly with the existing strict-citation generation step.
-- [**adopt-now** · low/medium] **Text embedding model selection for short event descriptions on CPU** → `zm-api embed-at-ingest step; sqlite-vec vec0 vector dimension choice.`
-  - SOTA: Qwen3-Embedding-0.6B (MTEB ~64.3, Apache-2.0, Matryoshka), EmbeddingGemma-300M (2025, sub-400M, Matryoshka 768->128, mobile/CPU target), nomic-embed-text-v1.5 (Matryoshka), bge-small/bge-m3. Quantization cuts latency 30-40%; distilled small models ~2x CPU speed.
-  - Relevance: The doc lists bge-small / nomic / Qwen3-Embedding-0.6B -- all reasonable. Refinement: prefer a Matryoshka model (Qwen3-Embedding-0.6B or EmbeddingGemma-300M) and truncate to 256-384 dims to keep sqlite-vec brute-force fast and the DB small, and if you adopt llm_event_review's Qwen3-VL generator, Qwen3-Embedding keeps one model family. Descriptions are short, so a 300-600M model is plenty -- do not over-spec.
-- [**adopt-now** · low/medium] **sqlite-vec as the store -- validate scale, plan a fallback** → `zm-api sqlite-vec event-search store (the single-SQLite-file design in the plan).`
-  - SOTA: sqlite-vec v0.1.x is brute-force (no ANN index): SIFT1M/128-dim ~17ms in-memory, ~33ms on-disk; but 3072-dim hits >200ms@100k and seconds@1M. Newer sqliteai/sqlite-vector adds quantization+preload (<4ms@100k/384-dim, ~17x faster than sqlite-vec, perfect recall). pgvector wins under concurrency. Matryoshka truncation directly mitigates the dimensionality cost.
-  - Relevance: sqlite-vec is the RIGHT default for zm-next's reasons (zero-dep C, SAME-DB pre-filtering that pgvector/FAISS can't do without post-filter recall loss -- this is correctly identified in the doc). But it is brute-force: at one home install (10k-100k events, 256-384 dims) it is fine; a large multi-site deployment over 1M+ vectors will need quantization or ANN. Keep dims small via Matryoshka, and note sqlite-vector / pgvector as the documented scale-out path. zm-api already owns Postgres-capable infra via SeaORM if needed.
-- [pilot · medium/high] **Agentic query router (count vs search) with SQL routing + strict-citation grounding** → `zm-api POST /api/events/search router + llm_event_review provider abstraction (provider.hpp / llm_event_review.cpp already implement the VLM-side providers).`
-  - SOTA: 2024-2026 agentic-RAG / Text2SQL consensus: route intent to tools (count->SQL COUNT/GROUP BY, never LLM tally; search->hybrid retrieval), resolve relative dates in code, parameterized whitelisted-column tools, verify cited IDs exist. NeuSym-RAG, CSR-RAG (Text2SQL at scale), single-agent DB routing.
-  - Relevance: zm-next's documented design ALREADY does all of this (count_events->SQL, search_events->hybrid, epoch-bounds-in-code, event_id existence-verify, strict-citation). This is genuinely near-SOTA and AHEAD of Frigate (which has no grounded NL Q&A, no counting). The only refinement is to formalize the router as proper tool/function-calling on the local Qwen and add a third tool (image_similarity_search) once image embeddings land.
-- [**adopt-now** · low/medium] **Hybrid retrieval fusion (dense + BM25 via RRF) -- standardize the fusion math** → `zm-api search_events() hybrid stage (sqlite-vec vec0 + SQLite FTS5).`
-  - SOTA: Reciprocal Rank Fusion (RRF), score = sum 1/(k+rank), k=60 standard, robustly beats either dense-only or BM25-only; covers dense-misses-exact-terms and BM25-misses-paraphrases. SQLite has FTS5 for the BM25 side in the same file as sqlite-vec.
-  - Relevance: The doc says 'sqlite-vec ANN + BM25' but doesn't specify fusion. Use RRF (k=60) over the dense (sqlite-vec) and FTS5/BM25 candidate lists before the reranker. For surveillance, exact terms (license plate fragments, 'UPS', a color word) matter a lot, so BM25 must be a first-class arm, not an afterthought. All stays in one SQLite file (vec0 + fts5).
-- [pilot · medium/high] **Person/vehicle attribute & text-based ReID search ('person in red jacket', 'white van')** → `Embed tracker ROI crops; reuse optional tracker appearance/ReID embeddings; index per-track in zm-api. Surfaces as attribute search + 'find this person/vehicle again' in dashboard/mobile.`
-  - SOTA: Text-based person retrieval / open-attribute ReID 2024-2025: UFineBench (CVPR 2024, ultra-fine granularity), FitPro (zero-shot interactive pedestrian retrieval), CLIP-for-TBPS (AAAI 2024), open-attribute person retrieval (arxiv 2508.01389). These align cropped person/vehicle ROIs with attribute text in a shared space.
-  - Relevance: zm-next already produces tracks with cropped ROIs (tracker, optional ReID embeddings, recognize_face, lpr). Embedding the PER-OBJECT crop (not the whole frame) with a multimodal model gives far better attribute search ('blue shirt', 'white SUV') than whole-frame or caption embeddings -- captions average over the scene. This is a natural extension of the image-embedding finding and directly leverages zm-next's existing track/ROI structure that Frigate also exploits (it embeds the tracked-object thumbnail, not the frame).
-- [**adopt-now** · low/medium] **Frigate GenAI review summaries -> structured, classified, searchable events** → `llm_event_review (built) + zm-api ingest/index of Event 0x0305 reasoning events; dashboard event timeline filters by threat_level.`
-  - SOTA: Frigate 0.15 GenAI object descriptions (feed semantic search) -> 0.17 GenAI review summaries with STRUCTURED output (title, description, activity class: dangerous/suspicious/normal). Local LLM via Ollama, all on-box.
-  - Relevance: zm-next's llm_event_review already emits {description, threat_level: LOW/MED/HIGH, confidence, trigger_reason} on event 0x0305 -- this is the same structured-summary idea and arguably ahead (event-triggered on track/alert, not a dumb timer like describe_vlm or Frigate's per-object pass). Confirms the design direction is right; the gap is purely that the searchable INDEX over these summaries (embeddings + UI) isn't built yet on the zm-api side.
-- [pilot · medium/high] **Dashboard/mobile NL-search UX: natural-language box + visual similarity + deep-link grounding** → `zm-dashboard (web), zm-mobile (native), zmNinjaNg -- new search UI consuming zm-api POST /api/events/search; push via existing output_webhook/output_mqtt or zm-api notification path.`
-  - SOTA: Frigate's shipped UX: NL text box ('person in blue shirt at dawn'), image/visual similarity 'more like this', triggers from a saved description/image. The 2025 product bar for local NVR semantic search.
-  - Relevance: zm-next's verifiable-grounding design (every answer cites an event_id that deep-links to the clip/snapshot) is a UX ADVANTAGE over Frigate's similarity-only list -- but only if the dashboard/mobile actually render: (a) a NL query box, (b) image-similarity 'find more like this' on any event card (needs the image-embedding finding), (c) clickable citations that jump to the clip. Mobile especially benefits from a saved-search 'trigger' for push alerts ('tell me when a delivery van appears'). This is where investment converts the backend lead into a visible product win.
-- [~~skip~~ · high/low] **Temporal grounding / moment retrieval over raw video (TRACE, VTimeLLM, TimeSuite)** → `N/A directly; informs zm-api time-range slot extraction in the query router (already planned).`
-  - SOTA: ICLR/CVPR 2024-2025 temporal grounding: TRACE (causal event modeling, ICLR 2025), VTimeLLM (CVPR 2024), TimeSuite, LITA (ECCV 2024), UniversalVTG (2026). Metrics R@1 IoU=0.7 on Charades-STA, QVHighlights. Goal: localize a moment in a long video from a sentence.
-  - Relevance: These models try to RECOVER event boundaries and timestamps from raw, untrimmed video -- which zm-next ALREADY HAS for free from its decode->motion->detect->track pipeline plus per-event pts/segments in store. Adopting heavyweight VTG models would be solving a problem the architecture already solved structurally. The NL-to-time-range need ('yesterday afternoon', 'around 3pm') is met by code-side relative-date resolution + indexed ts, which the doc already specifies. Watch for ideas only.
-- [watch · high/medium] **Heavy Video-RAG frameworks (VideoRAG, Video-RAG, E-VRAG, Vgent) for long-video QA** → `zm-api embed_text enrichment (already folds camera/labels/time; add lpr plate text, audio_detect tags); informs metadata schema.`
-  - SOTA: VideoRAG (KDD 2025, arxiv 2502.01549): dual-channel graph-text + multimodal encoding over 100+ hr corpora. Video-RAG (NeurIPS 2025): training-free, fuses OCR+ASR+object-detection auxiliary text retrieved via RAG into any LVLM. E-VRAG / Vgent: resource-efficient and graph-based variants.
-  - Relevance: Architecturally validating, not adoptable wholesale. zm-next's event-centric model (one event = one chunk = one row, enriched embed_text folding camera/labels/time) IS the lightweight, surveillance-appropriate version of Video-RAG's 'fuse auxiliary structured signals into retrieval' insight. The auxiliary signals these papers bolt on (OCR via lpr, object detection via detect_onnx, ASR via audio_detect) are already first-class plugins in zm-next -- so the right move is to fold those existing signals into the embed_text/metadata, not to import a video-RAG framework.
+## Tracking, re-identification and cross-camera identity
 
-**References:**
+The June text is out of date. The same week it was written, `tracker` gained a Kalman motion model, OC-SORT style recovery, a ByteTrack second pass and an optional OSNet ReID model in `detect_onnx` (64b79d5, 68b871b). December added handling for parked vehicles (48ae5d5, 87145d8). What it still lacks: camera motion compensation, PTZ or ground-plane modes, optimal (Hungarian) assignment, and any accuracy figure on a tracking benchmark. ReID is off by default.
 
-- SigLIP 2: Multilingual Vision-Language Encoders (Google, Feb 2025) — https://arxiv.org/abs/2502.14786 ; HF blog https://huggingface.co/blog/siglip2
-- jina-clip-v2: Multilingual Multimodal Embeddings for Text and Images (Dec 2024 / Apr 2025) — https://arxiv.org/abs/2412.08802 ; https://huggingface.co/jinaai/jina-clip-v2
-- Frigate Semantic Search (Jina CLIP image+text embeddings, local) — https://docs.frigate.video/configuration/semantic_search/
-- Frigate GenAI Object Descriptions + 0.17 structured review summaries — https://docs.frigate.video/configuration/genai/genai_objects/ ; https://deepwiki.com/blakeblackshear/frigate/9.3-genai-and-review-descriptions
-- sqlite-vec v0.1.0 stable (brute-force, runs everywhere) — https://alexgarcia.xyz/blog/2024/sqlite-vec-stable-release/index.html ; repo https://github.com/asg017/sqlite-vec
-- sqlite-vector (quantization+preload, ~17x faster than sqlite-vec @100k/384) — https://github.com/sqliteai/sqlite-vector ; sqlite-vec vs pgvector — https://grokipedia.com/page/Comparison_of_sqlite-vec_and_pgvector
-- From BM25 to Corrective RAG: benchmarking retrieval (Hybrid-RRF + cross-encoder +17.4% Recall@5) — https://arxiv.org/abs/2604.01733
-- Reranking & Cross-Encoders for RAG (bge-reranker-v2-m3, Qwen3-Reranker, Jina v2) — https://localaimaster.com/blog/reranking-cross-encoders-guide
-- MTEB embedding leaderboard / small-model picks (Qwen3-Embedding-0.6B, EmbeddingGemma-300M, nomic v1.5, bge-m3) — https://www.codesota.com/benchmarks/mteb ; https://app.ailog.fr/en/blog/guides/choosing-embedding-models
-- VideoRAG: RAG with Extreme Long-Context Videos (KDD 2025) — https://arxiv.org/abs/2502.01549 ; Video-RAG (NeurIPS 2025, fuse OCR/ASR/detection) — https://github.com/Leon1207/Video-RAG-master
-- Temporal grounding SOTA: TRACE (ICLR 2025) — https://proceedings.iclr.cc/paper_files/paper/2025/file/df027cf11469e746ef94d583f9f5537f-Paper-Conference.pdf ; VTimeLLM (CVPR 2024)
-- Text-based person retrieval / open-attribute ReID: UFineBench (CVPR 2024) — https://openaccess.thecvf.com/content/CVPR2024/papers/Zuo_UFineBench_Towards_Text-based_Person_Retrieval_with_Ultra-fine_Granularity_CVPR_2024_paper.pdf ; open-attribute retrieval — https://arxiv.org/html/2508.01389v1
-- CLIP image-embedding vs caption-embedding tradeoff (captions drop visual instance detail) — https://milvus.io/ai-quick-reference/what-is-the-difference-between-image-captioning-and-multimodal-embedding-approaches
-- zm-next internal design (near-SOTA baseline): /Users/stevengilvarry/Code/zm-next/docs/Research_Motion_and_LLM_Review.md (Phase 3 NL query, sqlite-vec, SQL router, strict-citation) and /Users/stevengilvarry/Code/zm-next/docs/AI_Architecture.md
+In the field, the main changes are a permissive tracker library (Roboflow `trackers`) and new preprints. On published numbers, the gains over OC-SORT are small, a few HOTA points at most. The licence problem is now ReID weights: the usual public checkpoints come from research-only datasets.
 
-### Edge / on-device inference & efficiency SOTA (quantization, distillation, Apple ANE/CoreML+MLX, NVIDIA TensorRT/DeepStream, ONNX Runtime EPs, streaming/early-exit, batching/scheduling across many cameras) mapped to zm-next co-located on Apple M4 Pro (Metal/ANE) and Linux/CUDA.
+Cross-camera identity is still open ground. I found no open video recorder that documents it. We have not built it.
 
-zm-next is already near-SOTA on the hardest edge-inference plumbing: detect_onnx has a shared batched InferenceEngine (one ORT session, cross-camera dynamic batching with a maxWaitUs latency knob, max-batch cap), a multi-EP HwBackend (CUDA, CoreML, OpenVINO, VAAPI, Vulkan/NCNN), a validated fp16 ANE path (~2ms, 8.4x vs CPU on M4 Pro), and a motion_gate cascade pre-filter. The tracker even has optional ReID/appearance-embedding hooks wired (cosine sim + EMA), just lacking an embedding producer. This is architecturally ahead of Frigate (which forbids mixing detector types and exposes only per-detector instances, no true dynamic batching) and matches the design philosophy of NVIDIA DeepStream/Triton without the lock-in. The biggest concrete, low-effort wins are: (1) make INT8 the default export/calibration path for detect_onnx — YOLO26's NMS-free, DFL-free design holds mAP under INT8 where YOLOv11/12 drop 3-7%, giving 1.5-3.3x on CPU/OpenVINO/NPU and unlocking Tensor-Core INT8 + Coral-class accelerators for cheap many-camera scale; (2) wire a lightweight ReID embedding head (LITE-style in-detector features, or a tiny OSNet) into the already-present tracker hooks; (3) adopt the ORT TensorRT EP (not raw TensorRT) on Linux/CUDA to get fp16/INT8 kernel fusion through the existing one-codebase abstraction. Higher-value bets to pilot: Apple FastVLM (0.5B/1.5B, FastViT-HD encoder, 85x faster TTFT) as the describe_vlm backend on the ANE/MLX, replacing the generic Moondream/Qwen path for real-time-ish scene description; and an explicit per-frame/temporal early-exit gate (E4/FrameExit/NoScope-style) layered on motion_gate to skip redundant frames. Where competitors lead: nothing fundamental — Frigate has a more mature off-the-shelf model zoo and Coral integration, and DeepStream has hardware-batched NVDEC→inference fusion we approximate in software, but our cross-platform ORT abstraction is the better long-term bet.
+**Findings**
 
-**Findings:**
+- **Motion model and OC-SORT recovery.** keep · effort low, impact high · Built · `tracker`
+  - Now: the reference OC-SORT code is MIT [1].
+  - For us: `plugins/tracker/tracker_core.hpp` has a constant-velocity Kalman filter on the box centre (not size), a direction term, recovery from the last observation and a simplified re-update (it re-seeds velocity rather than replaying a virtual path). Matching is greedy. Track age counts detection messages, not time. Next: measure against a reference implementation on our own clips.
+  - Changed since June: built (64b79d5).
+- **ByteTrack second pass.** keep · effort low, impact medium · Built · `tracker`
+  - Now: the reference code is MIT [2].
+  - For us: the schema default splits at 0.5 confidence. zm-api's default detector threshold is 0.35 (`zm-api/src/configure/zmnext.rs`), so only boxes from 0.35 to 0.5 reach the second pass. Test a lower detector floor.
+  - Changed since June: built.
+- **Parked vehicle memory.** keep · effort low, impact medium · Built · `tracker`
+  - Now: our own design. Frigate has a separate stationary classifier [3].
+  - For us: a vehicle that stands still keeps its number while traffic passes, and gets it back if a passing car takes it.
+  - Changed since June: new.
+- **Buffered IoU (C-BIoU) for low frame rates.** pilot · effort low, impact medium · Not built · `tracker`
+  - Now: on MOT17 at default settings, Roboflow reports HOTA 61.9 for OC-SORT, 63.0 for C-BIoU, 63.7 for BoT-SORT and 64.1 for McByte, which needs segmentation models [4]. On DanceTrack and SportsMOT, C-BIoU also beats OC-SORT [5]. These are the vendor's figures.
+  - For us: it is pure box geometry, so it fits our dependency-free core. It should help fast objects at a low detection rate (our inference).
+  - Changed since June: new to this survey.
+- **Camera motion compensation and ground-plane tracking.** watch · effort medium, impact low to medium · Not built · `tracker`
+  - Now: BoT-SORT in `trackers` includes camera motion compensation [4]. UCMCTrack (ground-plane Kalman) is MIT, last pushed March 2024 [6]. Frigate configures motion estimation and appearance matching for PTZ autotracking only [3].
+  - For us: fixed cameras do not need it. Build it only with a PTZ tracking feature. `vehicle_speed` already holds a road calibration that a ground-plane mode could reuse.
+  - Changed since June: June said Frigate uses no ReID. Its tracker does use a colour histogram match for PTZ tracking of people [3]. It has no learned ReID there.
+- **Learned ReID model.** pilot · effort medium, impact medium · Partly built · `detect_onnx`, `tracker`
+  - Now: OSNet code is MIT [7]. The model zoo lists checkpoints from 0.2M to 2.2M parameters trained on Market-1501, DukeMTMC and MSMT17, and states no weight licence [8]. The MSMT17 agreement bars any commercial use of the dataset [9]. Market-1501's page states no licence [10]. On MOT17, adding ReID to BoT-SORT moved HOTA only from 63.7 to 63.9 at defaults [5].
+  - For us: the plumbing works: `reid_model_path`, smoothed track embedding and an appearance gate. Without a model it uses a colour histogram. zm-api does not turn it on, and we ship no weights. Do not bundle MSMT17 or Market-1501 weights under the commercial licence.
+  - Changed since June: built. The data licence question is new.
+- **Commercially clean ReID weights.** watch · effort medium, impact medium · Not built · `detect_onnx`
+  - Now: Intel's `person-reidentification-retail-0277` to `0288` are OSNet-based and Apache-2.0, with Market-1501 rank-1 from 86.1% (0.18M parameters) to 96.2% [11]. Their cards do not clearly state the training data (unconfirmed). They are OpenVINO format, not ONNX, and Open Model Zoo is in maintenance mode [11].
+  - For us: the best option found. It needs an OpenVINO path and different preprocessing. Otherwise let users supply their own model.
+  - Changed since June: new.
+- **Tracker libraries as references.** keep as reference only · effort low, impact low · Not built · `tracker`
+  - Now: BoxMOT is AGPL-3.0, v26.0.0 on 2026-10-27, with native C++ ByteTrack, BoT-SORT and OccluBoost [12]. motcpp is AGPL-3.0, not permissive as June said; last push April 2026 [13]. Roboflow `trackers` is Apache-2.0, v2.7.2 on 2026-12-29, Python [4].
+  - For us: port from `trackers` or the MIT originals. Do not copy BoxMOT or motcpp code into a product we also license commercially.
+  - Changed since June: licence corrected, permissive library added.
+- **New real-time trackers.** watch · effort medium, impact low · Not built · `tracker`
+  - Now: Ultralytics Tracker (preprint, December 2026) claims first place on HOTA in 101 of 110 settings at 8.7 ms a frame on an RTX PRO 6000, using features from its own detector [14]. Vendor claim. Ultralytics code is AGPL-3.0 [15]. End-to-end transformer trackers were not re-checked; skip them on cost.
+  - For us: nothing to adopt yet.
+  - Changed since June: new.
+- **Cross-camera identity.** pilot · effort high, impact high · Not built · `zm-api`
+  - Now: Frigate's face recognition docs describe identity per tracked person, with no cross-camera matching [16]. I found none in Viseron's readme [17].
+  - For us: the tracker drops embeddings from its output, so nothing downstream receives them. Start with plates, which `lpr` already reads, then faces, then appearance plus camera layout and travel time.
+  - Changed since June: nothing built. The ReID prerequisite is now partly met.
+- **Offline tracklet merging for recorded events.** watch · effort medium, impact medium · Not built · `review_export`, `zm-api`
+  - Now: BoxMOT can run GTA post-processing during evaluation [12].
+  - For us: still useful for review and synopsis. It waits on a usable ReID model.
+  - Changed since June: nothing.
+- **Vehicle ReID.** watch · effort medium, impact low · Not built · `lpr`
+  - Now: OpenVINO `vehicle-reid-0001` is OSNet-based, rank-1 96.31% on VeRi-776, with an MIT licence link [18]. VeRi asks that the data be used for non-commercial purposes only [19].
+  - For us: the `lpr` design names this model for its planned car check. "MIT" covers the code, not the data question. Settle that before shipping it.
+  - Changed since June: licence of the data checked.
 
-- [**adopt-now** · low/high] **INT8 post-training quantization as the default detector export path** → `detect_onnx (export pipeline + HwBackend OpenVINO/CUDA EPs); detect_seg/detect_pose share the engine`
-  - SOTA: YOLO26 (NMS-free, DFL-removed) retains near-FP32 mAP under INT8 where YOLOv11/YOLOv12 drop ~3-7% absolute mAP50-95; static INT8 gives 1.5-3.3x vs FP32 on CPU/NPU. ONNX Runtime static quantization w/ per-channel + S8S8 QDQ calibration (100-1000 representative frames). arXiv:2509.25164 (YOLO26 benchmarking), arXiv:2508.19600 (quant robustness), ORT quantization docs.
-  - Relevance: Many-camera scale is dominated by detector cost. INT8 nearly doubles CPU/OpenVINO throughput and unlocks Tensor-Core INT8 on CUDA and Coral-class NPUs, the cheapest path to dozens of cameras. We already standardized on YOLO26 NMS-free which is the most quant-robust family, so the accuracy tax is minimal.
-- [**adopt-now** · low/high] **Cross-camera dynamic batching / shared inference engine** → `detect_onnx InferenceEngine (detect_engine.cpp/.hpp)`
-  - SOTA: NVIDIA DeepStream nvstreammux + Triton dynamic batching: queue requests server-side until optimal batch, amortize per-Run overhead, one model serves many streams. Triton docs / DeepStream 7.x (2024-2025).
-  - Relevance: This is THE many-camera efficiency lever and we already have it: detect_onnx/detect_engine.* implements one ORT session + a queue that coalesces concurrent per-camera requests into one batched Run with a maxWaitUs linger knob and maxBatch cap. We are at SOTA here, ahead of Frigate (no true dynamic batching; one inference per detector instance).
-- [**adopt-now** · medium/high] **ONNX Runtime TensorRT EP (fp16/INT8) on Linux/CUDA** → `detect_onnx HwBackend (hw_backend_cuda.cpp) — add TensorRT EP option alongside CUDA EP`
-  - SOTA: ORT TensorRT EP delivers kernel fusion + fp16/INT8 over CUDA EP; needs INT8 calibration cache and ORT graph-opt disabled so TRT can consume the graph. Christian Mills YOLOX/ORT-TRT guides (2024-2025); ORT TensorRT EP docs.
-  - Relevance: On the CUDA box this is the largest single throughput gain available and fits our 'EP is a config switch, not a rewrite' design. Notably Frigate REMOVED its dedicated TensorRT detector in 2025 in favor of the ONNX detector — validating our ORT-as-abstraction bet — but they thereby gave up TRT fusion; we can keep both by exposing the TRT EP.
-- [**adopt-now** · low/medium] **Apple ANE fp16 detector path (already validated) + INT8/palettization next** → `detect_onnx HwBackend Metal/CoreML (hw_backend_metal.mm)`
-  - SOTA: CoreML EP MLComputeUnits=ALL uses the ANE only when the model is fp16 (fp32 falls back to ~CPU). Apple Core ML also supports 8-bit/4-bit weight palettization for further ANE speedups. ORT CoreML EP docs; Apple ML research on ANE transformers.
-  - Relevance: We've already proven the fp16 ANE win (~2ms, 8.4x vs CPU on M4 Pro) — this is genuinely near-SOTA and ahead of most open NVRs on Apple. Next increment: ensure exports are fp16 by default for the CoreML EP and trial Core ML palettization. Watch the known CoreML-EP pitfall where unsupported ops (e.g. Pad mode=reflect) silently split the model into many ANE<->CPU subgraph round-trips — validate op coverage per model.
-- [pilot · medium/high] **Temporal early-exit / frame-skip gate beyond motion** → `motion_gate + detect_onnx (add a per-stream temporal-change gate / detection reuse)`
-  - SOTA: E4 (AAAI 2024, early-exit + DVFS, 2.8x speedup, 26% energy), FrameExit/RSEE (conditional early exit + adaptive resolution, up to 3.18x), NoScope-style lightweight difference detectors / keyframe-vs-non-keyframe split. arXiv:2501.07451 survey; ojs.aaai.org/index.php/AAAI/article/view/32104.
-  - Relevance: motion_gate already gives the cheap-stage-first cascade (free luma diff -> detect_onnx -> describe_vlm). The next increment is intra-detector temporal skipping: reuse last detections + cheap tracking on near-identical frames, only run full YOLO on 'changed enough' frames. Multiplies camera count per box on top of batching+INT8.
-- [pilot · medium/medium] **Lightweight ReID embedding to feed the existing tracker hooks** → `detect_onnx (emit per-box embedding) -> tracker (consume existing embedding hook)`
-  - SOTA: LITE (arXiv:2409.04187) extracts appearance features inside the detector pipeline (near-free vs a separate ReID net); OSNet remains the lightweight ReID accuracy reference; BoT-SORT/ByteTrack are the strong base trackers. Edge ReID survey: Springer s10044-025-01492-z (YOLOv10n edge + OSNet server split).
-  - Relevance: tracker.cpp ALREADY has appearance_threshold/appearance_weight/embedАlpha + cosine matching wired and just drops detections lacking an 'embedding' field. We only need a producer. LITE-style shared-backbone features avoid a second model — ideal for the batched engine. This turns IoU/SORT into appearance-robust tracking across occlusion, the main quality gap vs commercial NVRs.
-- [pilot · medium/high] **FastVLM / MobileCLIP2 as the describe_vlm + open-vocab backend on Apple** → `describe_vlm (swap server model) + detect_openvocab (image/text encoder)`
-  - SOTA: Apple FastVLM (CVPR 2025): FastViT-HD hybrid encoder, sizes 0.5B/1.5B/7B, up to 85x faster time-to-first-token and 7.9x faster inference vs Cambrian-1-8B at comparable accuracy; MobileCLIP2 2.5x lower latency than DFN ViT-L/14, ideal as an open-vocab image encoder. machinelearning.apple.com/research/fast-vision-language-models.
-  - Relevance: describe_vlm today is a thin client to a generic Moondream/Qwen server. FastVLM on the ANE/MLX would make near-real-time scene description and Q&A practical (the package-left/weapon-held differentiator) at far lower latency, and MobileCLIP2 could back detect_openvocab embeddings. Note MLX runs on GPU not ANE; FastVLM's Core ML export targets ANE — pick the export accordingly.
-- [watch · low/medium] **Image/feature caching for VLM to bound multi-camera VLM cost** → `describe_vlm (client-side change gating) + shared VLM server`
-  - SOTA: MLX-VLM with image caching cuts Qwen3-VL response latency from 21.7s to 0.78s; one shared VLM server amortized across monitors on a cadence. Pebblous/MLX-VLM reports (2025).
-  - Relevance: describe_vlm runs on a trigger/cadence and one server is shared by all monitors, but repeated encodes of similar frames waste compute. Caching the vision-encoder output for static scenes (and only re-encoding on change, reusing the early-exit gate signal) keeps VLM cost bounded as cameras grow.
-- [watch · high/medium] **Knowledge distillation for camera-specific tiny detectors** → `detect_onnx model assets (offline; zm-api model management)`
-  - SOTA: Distill a large detector/teacher (RT-DETRv4/D-FINE/YOLO26-x) into a nano student per deployment domain; pairs with INT8. General trend in 2024-2025 edge detection literature (arXiv:2510.09653 YOLO evolution; SPEED-Q arXiv:2511.08914 staged distillation for low-bit on-device VLM quant).
-  - Relevance: For fixed surveillance scenes a domain-distilled nano model can match a generic small model at a fraction of the cost — relevant only once we have a labeling/training loop. Premature today; revisit when zm-api owns model/asset management and can run an offline distillation pipeline.
-- [watch · high/medium] **Coral EdgeTPU / dedicated low-cost NPU offload path** → `detect_onnx HwBackend (add EdgeTPU/TFLite-INT8 backend; OpenVINO already present)`
-  - SOTA: Frigate's reference scaling story: Coral USB/M.2 EdgeTPU + multiple detector instances; OpenVINO on iGPU as the no-extra-hardware default. Frigate object_detectors docs (2025).
-  - Relevance: For cheap Linux many-camera scale without a discrete GPU, a Coral or OpenVINO-on-iGPU detector is the proven low-watt path and is exactly where Frigate's ecosystem currently leads us in turnkey support. Our HwBackend already has OpenVINO; an EdgeTPU/INT8-TFLite backend would close the gap. Lower priority than CUDA/ANE since our primary boxes are M4 Pro + CUDA.
+**References**
 
-**References:**
+1. OC-SORT, https://github.com/noahcao/OC_SORT
+2. ByteTrack, https://github.com/FoundationVision/ByteTrack
+3. Frigate tracker source, https://github.com/blakeblackshear/frigate/tree/dev/frigate/track
+4. Roboflow trackers, https://github.com/roboflow/trackers
+5. Roboflow trackers evaluation results, https://github.com/roboflow/trackers/blob/develop/docs/evaluations/results.md
+6. UCMCTrack, https://github.com/corfyi/UCMCTrack
+7. deep-person-reid (torchreid), https://github.com/KaiyangZhou/deep-person-reid
+8. torchreid model zoo, https://kaiyangzhou.github.io/deep-person-reid/MODEL_ZOO
+9. MSMT17 release agreement, https://www.pkuvmc.com/agreement/RELEASE_AGREEMENT-MSMT17.pdf
+10. Market-1501 project page, https://zheng-lab-anu.github.io/Project/project_reid.html
+11. Open Model Zoo person re-identification models, https://github.com/openvinotoolkit/open_model_zoo/tree/master/models/intel
+12. BoxMOT, https://github.com/mikel-brostrom/boxmot/releases/tag/v26.0.0
+13. motcpp, https://github.com/Geekgineer/motcpp
+14. Ultralytics Tracker preprint, https://arxiv.org/abs/2612.14102
+15. Ultralytics repository, https://github.com/ultralytics/ultralytics
+16. Frigate face recognition, https://docs.frigate.video/configuration/face_recognition
+17. Viseron, https://github.com/roflcoopter/viseron
+18. vehicle-reid-0001 model card, https://github.com/openvinotoolkit/open_model_zoo/tree/master/models/public/vehicle-reid-0001
+19. VeRi dataset page, https://vehiclereid.github.io/VeRi/
 
-- YOLO26 architecture & INT8 robustness benchmarking — https://arxiv.org/html/2509.25164 ; https://arxiv.org/pdf/2510.09653
-- Quantization robustness for object detection (INT8 mAP impact) — https://arxiv.org/pdf/2508.19600
-- ONNX Runtime model quantization (static INT8, per-channel, S8S8 QDQ) — https://onnxruntime.ai/docs/performance/model-optimizations/quantization.html
-- ONNX Runtime CoreML Execution Provider (MLComputeUnits/ANE, MLProgram, fallback pitfalls) — https://onnxruntime.ai/docs/execution-providers/CoreML-ExecutionProvider.html ; CoreML reflect-pad subgraph round-trips — https://github.com/microsoft/onnxruntime/issues/28022
-- ORT TensorRT EP fp16/INT8 calibration guide — https://christianjmills.com/posts/pytorch-train-object-detector-yolox-tutorial/ort-tensorrt-ubuntu/
-- NVIDIA Triton dynamic batching & DeepStream nvstreammux multi-camera batching — https://docs.nvidia.com/deeplearning/triton-inference-server/user-guide/docs/index.html ; https://clarion.ai/nvidia-deepstream-101-the-ultimate-guide/
-- Frigate object detectors (TensorRT detector removed for ONNX; Coral/OpenVINO; multi-detector scaling) — https://docs.frigate.video/configuration/object_detectors/
-- Apple FastVLM (FastViT-HD, 0.5/1.5/7B, 85x TTFT) — https://machinelearning.apple.com/research/fast-vision-language-models
-- Apple MobileCLIP2 (2.5x lower latency encoder for VLMs) — https://arxiv.org/pdf/2508.20691
-- E4: Energy-efficient DNN inference via early exiting + DVFS (AAAI 2024) — https://ojs.aaai.org/index.php/AAAI/article/view/32104 ; Dynamic neural networks survey — https://arxiv.org/pdf/2501.07451
-- LITE: lightweight integrated tracking + in-detector ReID features — https://arxiv.org/pdf/2409.04187 ; edge ReID (YOLOv10n+OSNet+ByteTrack) — https://link.springer.com/article/10.1007/s10044-025-01492-z
-- SmolVLM efficient multimodal (<1GB) — https://arxiv.org/pdf/2504.05299 ; MLX-VLM image caching latency (Qwen3-VL) — https://blog.pebblous.ai/blog/mlx-vlm-physical-ai-edge/en/
+## Number plates and vehicle speed
 
-### Action recognition, pose-based event detection, and audio event detection SOTA mapped to zm-next detect_pose, analytics_rules, and audio_detect
+Both are new since June. `lpr` was rewritten on 2026-12-25 to give one record per vehicle visit, voting over many frames, with an optional daily log and watchlist (merge 759230c). `vehicle_speed` is new the same day (fd452c2): a per-camera road calibration and a fit of each pass, with an error margin and a browser calibration page.
 
-zm-next is well-positioned architecturally but under-uses learned temporal models. The biggest gap: detect_pose emits high-quality per-frame COCO-17 skeletons, but NOTHING consumes them temporally — analytics_rules ignores pose entirely and works purely on tracker bbox geometry (intrusion/linecross/loiter as hand-coded math). So fall/fight/collapse/loiter-with-intent are not actually recognized as actions today; loiter is just a dwell timer. The single highest-leverage move is a new lightweight skeleton-sequence action classifier stage that consumes detect_pose output and emits action events into analytics_rules. Two mature, ONNX-exportable families exist: (1) GCN-based ST-GCN++/CTR-GCN/PoseConv3D (PYSKL/MMAction2) — top accuracy, heavier; (2) a YOLO-pose-keypoints -> small LSTM/TCN/Transformer sequence head — the dominant practical 2024-2025 surveillance pattern (97-98% fall accuracy, ~1% false alarm, real-time on CPU). Recommendation: pilot the lightweight TCN/Transformer-on-keypoints head first (it slots directly onto the existing 17-keypoint stream and your ANE path), keep PoseConv3D/STGCN++ as a watch for the multi-person/occlusion-heavy case. For audio_detect, the architecture (FFmpeg decode -> resample 16k mono -> sliding window -> ONNX -> top-k) is already SOTA-shaped, but a YAMNet backbone is ~0.37 mAP vs SOTA ~0.49 mAP. Drop-in swapping the ONNX model to CED (mispeech/ced-base, ViT, 49.0 mAP, HF + custom code, ~10M params) or EfficientAT (MobileNetV3 distilled from transformers, 0.483 mAP, scales to CPU-tiny) is near-zero-effort, high-impact and needs no plugin code change beyond labels/window length. CLAP (LAION-CLAP, 89.5% ESC-50 zero-shot) enables open-vocabulary audio events ("glass break","scream","gunshot") via text prompts with no retraining — a strong pilot that mirrors your detect_openvocab philosophy. Audio-visual fusion (XD-Violence, MACIL-SD, HyperVD) for fight/violence detection is real SOTA but heavy and is a watch given your event-bus architecture could fuse audio_event + pose-action cheaply at the analytics layer instead. Competitor reality check: Frigate has YAMNet audio (same tier you already match) and NO fall/action recognition; nobody in the prosumer NVR space ships skeleton-action — adding it would put zm-next ahead. Finally, your documented describe_vlm/llm_event_review direction overlaps with the strongest research trend (Video-LLM temporal reasoning, Qwen2.5-VL/TEMPURA) — but those models still struggle with fine-grained temporal action discrimination, so use them for event-level review/explanation, not as the primary fall/fight detector.
+The open field has not moved much. fast-alpr and its sister projects are the usual building blocks. Frigate ships both plate reading and speed estimation. OpenALPR is effectively stale.
 
-**Findings:**
+Two gaps matter. The licence of the plate-finder weights is unclear. And the results stop at the engine: zm-api accepts both plugins in a pipeline and can keep a plate log beside a monitor's recordings (8cf9434), but it has no table or endpoint for plates or speeds, and zm-web has no page for either.
 
-- [pilot · medium/high] **Skeleton-sequence action classifier (the missing temporal layer on top of detect_pose)** → `NEW plugin detect_action (DETECT stage) consuming detect_pose 'pose' events -> emits 'action' events; feeds analytics_rules`
-  - SOTA: YOLO-pose keypoints -> small temporal head (TCN / 1-2 layer LSTM / tiny Transformer). 2024-2025 surveillance papers report 97.6-98% fall accuracy and ~1.05% false-alarm using exactly this pattern (Sensors 2024 'Sudden Fall Detection... Transformer', 10.3390/s24248051; Sci.Rep. 2025 YOLO-LSTM action recognition s41598-025-01898-z; 30-frame keypoint window -> LSTM is the common recipe). Real-time skeleton TCN+Transformer-encoder fall detector (ScienceDirect S1574119225000057).
-  - Relevance: detect_pose ALREADY emits the exact input these models need: per-person 17 COCO keypoints with x/y/visibility per frame, with stream_id and pts_usec. There is currently no consumer of pose temporally — this is a pure additive win that turns existing skeleton output into fall/collapse/fight/sit/stand action events. Slots onto your ANE/CoreML EP path (tiny model, fp16-friendly).
-- [watch · high/medium] **GCN / 3D-heatmap skeleton action models (top-accuracy alternative)** → `detect_action (alternative backbone), MMAction2/PYSKL as the training toolbox`
-  - SOTA: ST-GCN++ and PoseConv3D (PYSKL, github.com/kennymckormick/pyskl; built on MMAction2), CTR-GCN, BlockGCN (CVPR 2024), and Mamba-based SkelMamba/TSkel-Mamba (2024-2025) for efficiency. On fall benchmarks 2s-AGCN/PoseC3D/STGCN++ tie at F1 0.748; PoseConv3D handles multi-person via stacked 2D-pose heatmap volumes into a 3D-CNN.
-  - Relevance: Higher ceiling than a per-track LSTM, especially multi-person fights and occlusion. But heavier, needs ONNX export work (PYSKL has CPU real-time ST-GCN++ demos but no first-class ONNX path), and multi-person heatmap volumes don't map as cleanly to your per-person keypoint event stream. Keep as the upgrade target once the lightweight head proves the use-case.
-- [**adopt-now** · medium/medium] **Pose-aware analytics rules (use keypoints, not just bbox geometry)** → `analytics_rules (add pose-feature rule types: 'fall'/'person_down'), fed by detect_pose`
-  - SOTA: Fall/collapse detection from skeleton aspect-ratio + head/hip vertical velocity + on-ground duration is a well-established cheap heuristic layer (ElderFallGuard arXiv 2505.11845; YOLOv8-nano elevator fall arXiv 2501.01985). Combine with your existing dwell/zone logic for 'loiter near door + crouch', 'person down in zone'.
-  - Relevance: analytics_rules today derives only bbox bottom-center ground position from tracked_detection — it never sees keypoints. A cheap pose-feature path (head-below-hip, low bbox aspect ratio, sustained immobility) would catch falls with ZERO new model, complementing the geometry rules you already ship, and gating the heavier detect_action model to reduce false alarms.
-- [**adopt-now** · medium/high] **Audio tagging backbone upgrade (YAMNet -> CED / EfficientAT)** → `audio_detect (model_path swap + add log-mel front-end for transformer/CNN taggers)`
-  - SOTA: CED (Consistent Ensemble Distillation, Microsoft/Dinkel et al., arXiv 2308.11957; HF mispeech/ced-base) ViT audio tagger, 49.0 mAP AudioSet, ~10M params, label-free distillation. EfficientAT (fschmid56/EfficientAT, ICASSP 2023) MobileNetV3 distilled from transformer ensembles, up to 0.483 mAP, scales DOWN to tiny CPU models. Both far exceed YAMNet (~0.37 mAP) on AudioSet (which already covers gunshot/glass-break/scream/alarm/dog-bark classes).
-  - Relevance: audio_detect is ALREADY a model-agnostic ONNX sliding-window classifier with configurable labels and auto-detected input rank — swapping the .onnx + labels list is essentially free and is the single highest impact-per-effort change in this domain. Need to confirm/produce an ONNX export and match preprocessing (CED/EfficientAT use log-mel front-ends, not raw waveform like YAMNet, so the plugin needs an optional mel-spectrogram front-end OR an ONNX that bakes in mel).
-- [pilot · medium/medium] **Open-vocabulary audio events via CLAP (zero-shot, text-prompted)** → `audio_detect (new 'openvocab' mode) or a sibling audio_openvocab plugin`
-  - SOTA: LAION-CLAP (Wu et al. 2023) contrastive audio-text: 89.5% ESC-50 / 76.3% US8K zero-shot; CLAP is the best zero-shot audio classifier across datasets. Define new sound classes ('breaking glass','car alarm','baby crying','aggressive shouting') by text prompt, no retraining; few-shot boosts further (arXiv 2507.20036).
-  - Relevance: Direct audio analogue of your detect_openvocab philosophy. Lets users add custom alarm sounds without curating a labelled dataset — a differentiator vs Frigate's fixed YAMNet classes. Architecturally it's two ONNX graphs (audio encoder + text encoder) with cosine-sim scoring; the audio encoder reuses your existing window/resample path.
-- [watch · high/medium] **Strong-label SED transformer (frame-level onset/offset, not clip-level top-k)** → `audio_detect (event-boundary output mode) feeding store/review_export timeline`
-  - SOTA: DCASE 2024 Task 4 baseline = CRNN + frozen BEATs features with mean-teacher (arXiv 2406.08056); 'Effective Pre-Training of Audio Transformers for SED' (arXiv 2409.09546) gives AudioSet-strong pretrained transformers producing per-frame event boundaries. BEATs (Microsoft, iterative acoustic tokenizer) is the dominant SED backbone.
-  - Relevance: Your audio_detect emits clip-level top-k per window — fine for 'a gunshot occurred', but strong-label SED gives precise onset/offset timestamps, useful for store/review_export to bookmark the exact moment and for fusing with the video timeline. Heavier than a pure tagger and BEATs ONNX export is nontrivial; revisit after the CED/EfficientAT tagging upgrade lands.
-- [pilot · medium/high] **Audio-visual fusion for violence/fight detection** → `analytics_rules (cross-modal fusion rule combining audio_event + action events)`
-  - SOTA: XD-Violence dataset (217h CCTV/movies, audio+visual). MACIL-SD (ACM MM 2022, modality-aware contrastive instance learning + self-distill), HyperVD (hyperbolic space, +2.27% over MACIL-SD, github.com/xiaogangpeng/HyperVD), multi-scale bottleneck transformer (arXiv 2405.05130), 'Aligning First Then Fusing' (arXiv 2501.07496); top AP ~86% on XD-Violence.
-  - Relevance: Fights are exactly where audio (shouting/impact) + visual (pose/motion) fusion beats either alone. But full AV-fusion models are heavy and weakly-supervised on curated data. Your event-bus architecture already lets you do CHEAP late fusion at analytics_rules: combine audio_event('scream'/'glass') + detect_action('fight'/'fall') within a time window for a high-confidence alarm — capture most of the value without the heavy joint model.
-- [~~skip~~ · high/low] **Video action transformers / foundation models (RGB clip recognition)** → `would be a new heavyweight detect_videoaction stage (not recommended near-term)`
-  - SOTA: InternVideo2 (ECCV 2024, SOTA K400/SSv2), VideoMAE V2 (CVPR 2023, dual-masking pretraining), UniFormerV2; efficient/edge: TSM (Temporal Shift Module), X3D, Video Mamba Suite (arXiv 2403.09626). Adapter methods ZeroI2V / DiST for cheap image->video transfer.
-  - Relevance: These operate on raw RGB clips, not skeletons — much heavier, and on a co-located M4 Pro / single CUDA box running many cameras the cost is hard to justify when skeleton-based models give you fall/fight at a fraction of the FLOPs. Skeleton path is the right primary bet; keep RGB action transformers as a watch for a few high-value cameras or offline review.
-- [watch · medium/medium] **Video-LLM temporal reasoning for event review/explanation** → `describe_vlm / llm_event_review (consume detect_action + audio_event for grounded summaries)`
-  - SOTA: Qwen2.5-VL, VideoLLaMA, TemporalVLM (arXiv 2412.02930, first to add LSTMs into a video-LLM), TEMPURA (arXiv 2505.01583, 2-stage causal temporal training, beats Qwen2.5-VL on temporal grounding). Known limitation: Video-LLMs still struggle with fine-grained temporal action discrimination.
-  - Relevance: Directly matches your documented describe_vlm + llm_event_review + NL-search direction and your existing mlx-vlm Qwen3-VL ANE server. Right tool for HUMAN-readable event summaries and natural-language search ('show me someone falling near the porch'), but NOT a reliable primary fall/fight trigger — keep the deterministic skeleton-action model as the detector and the VLM as the explainer/search layer.
-- [**adopt-now** · low/high] **Competitive positioning: action + audio vs Frigate/Scrypted/Viseron/HA** → `detect_pose + detect_action + analytics_rules + audio_detect as a combined story`
-  - SOTA: Frigate ships built-in CPU audio detection via YAMNet (bark/whistle/etc., AudioSet classes) and BirdNET integrations, but NO fall/fight/skeleton-action recognition. Scrypted/Viseron/HA: object detection + some VLM-description plugins, no skeleton-action, no native AV-fusion violence detection.
-  - Relevance: On audio you are at parity with Frigate today (YAMNet) and a CED/EfficientAT/CLAP swap would put you AHEAD. On pose-based ACTION recognition the prosumer NVR field is empty — shipping detect_action (fall/fight/person-down) is a genuine differentiator, not catch-up. Prioritize it.
+**Findings**
 
-**References:**
+- **Visit-based plate reader.** keep · effort medium, impact high · Built · `lpr`
+  - Now: fast-alpr (MIT code, v0.4.0, March 2026) pairs a plate detector with fast-plate-ocr (v1.1.0, March 2026), whose current global models are `cct-s-v2` and `cct-xs-v2` [1][2].
+  - For us: `plugins/lpr` runs both models in ONNX Runtime from C++, from paths the user sets. Our own results on an RTX 5070 Ti, three clips of one 4K road camera: 48 certain plates, 45 right, 0 wrong, 3 unjudgeable. One live hour: 829 records, 363 certain, 87 doubtful, 379 unreadable; of 40 certain ones checked by eye, 37 agreed, 1 looked wrong, 2 were too blurred. Cars recorded against cars by eye: 65 of 69, 28 of 29, 40 of 43 (`docs/superpowers/specs/2026-12-25-lpr-design.md`). Plate width is the limit: aim for 50 px or more.
+  - Changed since June: rewritten.
+- **Plate model licences.** adopt now (resolve before release) · effort medium, impact high · Not built · `lpr`
+  - Now: the detector repo is MIT [3], but its author says he trained the plate models with his fork of YOLOv9, which is GPL-3.0, and is not sure how that applies to exported weights [4][5]. He says the OCR weights are free for commercial use [6]. The detector data is about 11,000 images scraped mostly from free or open sets [7]. Two licence questions were opened in late December and are unanswered [8].
+  - For us: we ship no weights, which limits the exposure. Before offering a default download, either get a written answer or train our own detector on a permissive architecture. `open-image-models` 0.6.0 added RF-DETR support [3].
+  - Changed since June: new.
+- **Frigate as the comparison.** watch · effort low, impact medium · Partly built · `lpr`
+  - Now: Frigate uses a YOLOv9 plate detector and PaddleOCR, runs on CPU with AVX2, matches known plates with regex and a character distance, and supports dedicated plate cameras [9]. PaddleOCR is Apache-2.0 [10].
+  - For us: we lack regex and fuzzy watchlist matching and a user interface. We have visit records, certain or doubtful marking and plate layouts. No head-to-head accuracy test exists.
+  - Changed since June: new.
+- **Other readers.** skip · effort low, impact low · Not built · `lpr`
+  - Now: OpenALPR is AGPL-3.0, last release 2016, last push January 2024 [11].
+  - For us: nothing to take. I found no open 2026 global model shown to beat fast-plate-ocr (unconfirmed either way).
+  - Changed since June: new.
+- **Verified known cars.** watch · effort high, impact medium · Not built · `lpr`, `zm-api`
+  - Now: the vehicle matching model the design names was trained on data limited to non-commercial use [12][13].
+  - For us: the car check and second proof in the design (stages 2 and 3) are not built. Choose a model with clean data first.
+  - Changed since June: new.
+- **Speed from tracked boxes.** pilot · effort low, impact medium · Built · `vehicle_speed`
+  - Now: Frigate estimates speed from a four-point zone with measured edge lengths, calls it an estimate, and says not to use it for law enforcement [14].
+  - For us: `plugins/vehicle_speed/speed_core.hpp` corrects lens bend, maps the road, fits a footprint to each pass and drops uncertain ones. Our own result: typically 2.4% (0.9 km/h) off, worst 7%, against speeds taken from wheel positions in the same footage on 42 cars. It is not checked against GPS or radar, or in darkness (`docs/superpowers/specs/2026-12-25-vehicle-speed-design.md`). Do one drive-past at a known speed, then call it built and proven. It is not legal evidence.
+  - Changed since June: new.
+- **Store and show plates and speeds.** adopt now · effort medium, impact high · Not built · `zm-api`, `zm-web`
+  - Now: our own gap.
+  - For us: zm-api's plugin list now has `lpr` and `vehicle_speed`, and `log_dir: true` keeps a plate log per monitor (`zm-api/src/service/zmnext/graph.rs`, 8cf9434). Nothing reads that log back. Add tables, endpoints and a search page for `plate_pass` and `vehicle_speed`. Until then results live in MQTT, webhooks or the log files.
+  - Changed since June: new.
 
-- CED: Consistent Ensemble Distillation for audio tagging (49.0 mAP AudioSet) — https://arxiv.org/abs/2308.11957 ; model https://huggingface.co/mispeech/ced-base ; code https://github.com/jimbozhang/hf_transformers_custom_model_ced
-- EfficientAT: Transformer-to-CNN KD audio tagging (MobileNetV3, 0.483 mAP) — https://arxiv.org/abs/2211.04772 ; repo https://github.com/fschmid56/EfficientAT
-- LAION-CLAP zero-shot audio-text (89.5% ESC-50) — https://github.com/LAION-AI/CLAP ; few-shot transition https://arxiv.org/pdf/2507.20036
-- PYSKL (ST-GCN++ / PoseConv3D toolbox, CPU real-time demo) — https://github.com/kennymckormick/pyskl ; PoseConv3D 'Revisiting Skeleton-based Action Recognition' CVPR 2022
-- Sudden Fall Detection Using Transformer Model (Sensors 2024, ~98% acc) — https://doi.org/10.3390/sensors24248051 ; pose+transformer fall (Tandfonline 2024) https://www.tandfonline.com/doi/full/10.1080/20476965.2024.2395574
-- YOLO-LSTM keypoint-sequence action recognition (Sci.Rep. 2025) — https://www.nature.com/articles/s41598-025-01898-z ; real-time skeleton TCN+Transformer fall https://www.sciencedirect.com/science/article/abs/pii/S1574119225000057
-- DCASE 2024 Task 4 SED (CRNN + frozen BEATs, mean-teacher) — https://arxiv.org/abs/2406.08056 ; AudioSet-strong transformer pretraining for SED https://arxiv.org/pdf/2409.09546
-- XD-Violence audio-visual violence detection: MACIL-SD https://dl.acm.org/doi/10.1145/3503161.3547868 ; HyperVD https://github.com/xiaogangpeng/HyperVD ; multimodal align-then-fuse https://arxiv.org/abs/2501.07496
-- Frigate audio detectors (YAMNet, CPU) — https://docs.frigate.video/configuration/audio_detectors/
-- Video-LLM temporal reasoning: TemporalVLM https://arxiv.org/abs/2412.02930 ; TEMPURA https://arxiv.org/pdf/2505.01583 ; InternVideo2 (ECCV 2024) https://arxiv.org/abs/2403.15377 ; Mamba skeleton SkelMamba https://arxiv.org/pdf/2411.19544
+**References**
 
-### Competitive AI NVR ecosystem, streaming transport SOTA, and privacy/redaction for zm-next
+1. fast-alpr, https://github.com/ankandrew/fast-alpr
+2. fast-plate-ocr, https://github.com/ankandrew/fast-plate-ocr
+3. open-image-models, https://github.com/ankandrew/open-image-models
+4. Maintainer reply on detector training, https://github.com/ankandrew/open-image-models/issues/22
+5. YOLOv9, https://github.com/WongKinYiu/yolov9
+6. Maintainer reply on weight licences, https://github.com/ankandrew/open-image-models/issues/20#issuecomment-4653891541
+7. Maintainer reply on detector data, https://github.com/ankandrew/open-image-models/issues/14#issuecomment-3660472823
+8. Open licence questions, https://github.com/ankandrew/open-image-models/issues/39 and https://github.com/ankandrew/open-image-models/issues/40
+9. Frigate licence plate recognition, https://docs.frigate.video/configuration/license_plate_recognition/
+10. PaddleOCR, https://github.com/PaddlePaddle/PaddleOCR
+11. OpenALPR, https://github.com/openalpr/openalpr
+12. vehicle-reid-0001 model card, https://github.com/openvinotoolkit/open_model_zoo/tree/master/models/public/vehicle-reid-0001
+13. VeRi dataset page, https://vehiclereid.github.io/VeRi/
+14. Frigate zones and speed estimation, https://docs.frigate.video/configuration/zones
 
-zm-next's AI tier is already at or ahead of the open-source NVR field on the model layer: detect_onnx/seg/openvocab/pose, tracker with ReID, recognize_face, lpr, audio_detect, and describe_vlm (mlx-vlm Qwen3-VL on ANE) collectively match or exceed Frigate 0.17, Scrypted NVR, and Viseron. The competitive frontier in 2024-2025 has shifted from "can you detect a person" to (a) semantic/NL search over events via CLIP/SigLIP embeddings + GenAI text descriptions, (b) GenAI review summaries with risk classification surfaced in a review/timeline UI, and (c) a clean detector-abstraction story across heterogeneous accelerators. Frigate 0.15-0.17 is the pace-setter on search+GenAI+review UX; zm-next's plugin ABI is arguably a cleaner detector abstraction than Frigate's, but zm-next has NO shipped semantic/NL search or GenAI-summary-in-timeline yet — that is the single biggest competitive gap, and the documented llm_event_review + sqlite-vec direction is the right fix. On STREAMING, zm-next/zm-api are near-SOTA with WebRTC+MSE+HLS; the live edges are go2rtc-class sub-0.5s WebRTC (WHEP/WHIP), H.265-over-WebRTC (now shipping in Chrome), and AV1+SVC for bandwidth — with Media-over-QUIC (MoQ) as a watch-only horizon item (Cloudflare relay + nanocosmos production in 2025, but spec still pre-RFC). On PRIVACY, zm-next has a structural ADVANTAGE to press: it is fully local/on-prem (no cloud GenAI by default), and the review_export tube-synopsis feature is the natural home for on-device face/plate redaction. EgoBlur (Meta, Apache-2.0) and DeepPrivacy2 are drop-in SOTA for redaction; the EU AI Act (prohibited-practices live Feb 2025, transparency obligations Aug 2026) plus GDPR DSAR redaction are concrete product-positioning levers vs cloud-dependent competitors. Net: zm-next leads on local-first models and codec breadth; it trails Frigate on shipped search/GenAI-review UX and should prioritize sqlite-vec NL search + redaction-on-export to leapfrog into a "private, local, searchable" position.
+## Actions, falls and sound
 
-**Findings:**
+Since June we added a pose-based fall rule in `analytics_rules` (025ad8c, September) and a log-mel front end in `audio_detect` (b44f170). There is still no `detect_action` plugin and no speech to text.
 
-- [**adopt-now** · high/high] **Semantic / natural-language event search (CLIP-style embeddings)** → `NEW llm_event_review plugin + sqlite-vec store; zm-api (search API/serve); describe_vlm (caption source); detect_onnx (crop source); zm-dashboard / zm-mobile / zmNinjaNg (query UI)`
-  - SOTA: Frigate 0.15-0.17 Semantic Search uses CLIP embeddings over tracked-object thumbnails for text + visual-similarity search, plus 'Search Triggers' that auto-act when an object matches a text/image. SOTA embedders: SigLIP / SigLIP2 (sigmoid loss, better recall than CLIP), jina-clip-v2 (89 languages, 512x512 input, Dec 2024), jina-embeddings-v4 (Qwen2.5-VL-3B backbone, Jun 2025). Local vector store: sqlite-vec (handles tens of thousands to low-millions of vectors on one machine, no extra service), or pgvector inside the existing zm-api Postgres-class DB.
-  - Relevance: This is the single largest feature gap vs Frigate. zm-next already produces all the inputs (detect crops, describe_vlm captions, tracker tubes) but has no embedding index or NL query path. The documented sqlite-vec direction is correct; describe_vlm captions can be embedded as text and object crops as images for hybrid search. zm-api owns the DB and is the natural query surface for dashboard/mobile.
-- [**adopt-now** · medium/high] **GenAI object descriptions + review summaries with risk classification** → `describe_vlm (add structured JSON output: title/description/risk_class); zm-api (review item ingest/serve); output_mqtt / output_webhook (notification payload); zm-dashboard review UI`
-  - SOTA: Frigate 0.16/0.17 GenAI: per-object natural-language descriptions (feeds semantic search) AND structured review-item summaries (LLM emits title + description + activity class dangerous/suspicious/normal) shown automatically in the review UI. Providers: Ollama (local), OpenAI, Gemini. Home Assistant 'LLM Vision' integration popularized 'a delivery driver in a brown uniform left a box' style notifications over MQTT.
-  - Relevance: zm-next's describe_vlm (local mlx-vlm Qwen3-VL on ANE) is architecturally AHEAD of Frigate here — Frigate mostly leans on external/Ollama providers, zm-next runs a real local VLM on the Neural Engine. The gap is purely product: structured output (title/desc/risk-class) and surfacing it in a review/timeline UI, not raw capability. This is a low-effort, high-visibility win that directly differentiates 'fully local GenAI'.
-- [**adopt-now** · medium/high] **Review / timeline UX as the primary interaction model** → `review_export (tube synopsis); zm-api (motion synopsis optimiser+render+serve, already in progress); zm-dashboard / zm-mobile timeline + synopsis player`
-  - SOTA: Frigate 0.17 'Review' replaces raw-event scrolling: review items on a vertical timeline, bandwidth-optimized low-fps/low-res preview grid, GenAI summaries inline, severity coloring. Milestone acquired BriefCam (video-synopsis pioneer) in 2024 — synopsis/review is now a commercial differentiator. Academic tube-set synopsis (ScienceDirect 2024, YOLOv4+Kalman tubes) underpins zm-next's review_export approach.
-  - Relevance: zm-next's NEW review_export (object tubes + plates synopsis) is conceptually AHEAD of Frigate's preview-grid review (true synopsis vs sampled previews) and aligns with the BriefCam/Milestone direction. But review UX lives in apps; the synopsis must be served and browsable. This is where zm-next can claim 'BriefCam-style synopsis, fully local, free'.
-- [pilot · medium/medium] **Detector abstraction across heterogeneous accelerators** → `detect_onnx (add execution-provider backends: OpenVINO, TensorRT, Hailo, RKNN, Coral/EdgeTPU); HwBackend abstraction; decode_ffmpeg`
-  - SOTA: Frigate builtin detector types: cpu, edgetpu, hailo8l, onnx, openvino, rknn, tensorrt; multiple detectors in dedicated processes; 0.17 adds CUDA Graphs, OpenVINO NPU, RKNN auto-ONNX->RKNN conversion, Apple Silicon NPU via IPC, community MemryX/Degirum/Synaptics. Constraint: cannot mix detector backends for one object-detection task. Scrypted: CoreML(ANE)/OpenVINO/ONNX/Coral plugins.
-  - Relevance: zm-next's C-ABI plugin model (dlopen, per-thread StageRunner, HwBackend with VideoToolbox/CUDA/Metal/ANE validated bit-exact) is a CLEANER abstraction than Frigate's process-per-detector config — and zm-next already runs co-located Apple ANE + Linux CUDA. zm-next is at/above SOTA here; the gap is breadth of shipped backends (no Hailo/Coral/RKNN/OpenVINO-NPU yet). Hailo-8 and Coral are the cheap-edge backends competitors lean on.
-- [**adopt-now** · low/medium] **SOTA detection models (YOLOv11/v12, RT-DETR/RF-DETR)** → `detect_onnx (model weights/export); bench/metal harness (validation); detect_seg / detect_pose (newer seg/pose variants)`
-  - SOTA: YOLOv11 (Oct 2024, ~22% fewer params than v8m at higher mAP), YOLOv12 (Feb 2025, attention-centric: Area-Attention A2 + R-ELAN + FlashAttention, beats RT-DETR at larger scales in speed/params), RF-DETR (Roboflow, transformer SOTA on COCO), YOLOv9-on-Coral quantized (Frigate 0.17 default upgrade over mobiledet). RT-DETR removes NMS for cleaner end-to-end latency.
-  - Relevance: zm-next's detect_onnx is model-agnostic (ONNX), so adopting YOLOv11/v12/RF-DETR is a model-swap, not an engineering project. Frigate just moved its Coral default to YOLOv9; staying on older YOLO would be a quiet accuracy deficit. Low effort to validate newer weights through the existing ONNX path + the bit-exact Metal/ANE bench harness.
-- [**adopt-now** · medium/high] **Sub-second WebRTC live (WHEP/WHIP) + go2rtc-class gateway** → `output_webrtc (WHEP/WHIP endpoint); zm-api live streaming (signaling); signaling/ Node bridge (replace with WHEP); zm-dashboard/zm-mobile players`
-  - SOTA: go2rtc delivers ~0.5s WebRTC latency browser-direct, universal RTSP/RTMP/HLS/MSE/WebRTC restream, WHEP/WISH support; it is the de-facto live layer behind Frigate and Home Assistant. WHEP (WebRTC-HTTP Egress) is the standardized one-shot WebRTC playback signaling; WHIP for ingest.
-  - Relevance: zm-api already owns live streaming (WebRTC/HLS/MSE) and zm-next has output_webrtc (LibDataChannel) + output_mse. The gap vs go2rtc is (a) standardized WHEP/WHIP signaling instead of the custom Node bridge in signaling/, and (b) a single gateway that restreams any input. Adopting WHEP makes zm-api interoperable with standard players and removes bespoke signaling. This is near-SOTA already; WHEP is the polish.
-- [pilot · medium/medium] **H.265/HEVC over WebRTC (avoid transcode)** → `output_webrtc (H.265 payload); decode_ffmpeg / capture_rtsp_multi (passthrough path); zm-api streaming; zm-mobile (iOS HEVC)`
-  - SOTA: Chrome ships RTC H.265 decode from v127 (Intent-to-Ship landed); HEVC decode in WebCodecs; HW HEVC decode coverage ~99% macOS, ~90% iOS, ~86% Android, ~75% Windows; draft-ietf-avtcore-hevc-webrtc IETF profile. This lets servers stream camera-native H.265 without transcoding to H.264.
-  - Relevance: Most modern IP cameras emit H.265; zm-next currently leans H.264 for WebRTC (output_webrtc) which forces transcode or restricts cameras. With Chrome/Safari/iOS HEVC-over-WebRTC now viable, zm-api could passthrough camera H.265 to browsers, cutting CPU/GPU transcode load — a direct efficiency win on the M4 Pro / CUDA boxes. Apple ecosystem (Safari/iOS) is HEVC-strong, aligning with zm-mobile.
-- [watch · high/medium] **AV1 + SVC for bandwidth-efficient adaptive WebRTC** → `output_webrtc (AV1+SVC layering); zm-api ABR/streaming; zm-mobile (cellular viewing)`
-  - SOTA: AV1 is the first codec with SVC by default; AV1 RTP payload + W3C webrtc-svc let one encoder emit layered streams (temporal/spatial) adapting per-viewer without server transcode. Chrome/Edge ship AV1; Safari AV1 still limited. AI encoders (Visionular Aurora1) push AV1 bitrate savings at low latency.
-  - Relevance: Useful for remote/mobile viewing of many cameras over constrained links (zm-mobile on cellular). SVC single-encode-many-layers fits zm-next's per-stream model and avoids transcode fan-out. But AV1 encode is CPU-heavy without HW encoders, and Safari/iOS support lags — so impact is real but bounded near-term. Watch HW AV1 encode on M4 Pro / NVIDIA.
-- [watch · high/low] **Media over QUIC (MoQ) next-gen transport** → `zm-api streaming transport (future); output_webrtc (future MoQ sibling)`
-  - SOTA: IETF MOQ WG; draft-ietf-moq-transport (pre-RFC, draft ~05+ Oct 2024) over QUIC/WebTransport; sub-second demos. 2025 milestones: Cloudflare launched first MoQ relay network (330+ cities); nanocosmos first production MoQ at IBC 2025. Still experimental, not widely deployed, browser support immature.
-  - Relevance: Strategically interesting (unifies live + scalable fan-out + low latency) but premature for a self-hosted NVR: no stable spec, thin browser support, and zm-next's value is local LAN where WebRTC already wins. Track it so zm-api's transport layer stays MoQ-ready, but do not build now.
-- [**adopt-now** · medium/high] **On-device face & license-plate redaction (export + live)** → `NEW privacy_mask plugin (EgoBlur/LPDNet detectors via detect_onnx); review_export (redacted synopsis/export); store (redacted clips); lpr / recognize_face (reuse detections)`
-  - SOTA: EgoBlur (Meta, Apache-2.0): two FasterRCNN/ResNeXt detectors (face, plate), ~104M params each, trained 23M images/790M boxes; CLI blurs images+video; Gen2 (2025) improved. DeepPrivacy2 (WACV 2023): style-GAN realistic full-body + face anonymization with text-guided edits (preserves utility vs blur). NullFace (2025): training-free localized diffusion face anonymization. NVIDIA LPDNet for plate detect. EU/GDPR vendors (Facit, Brighter AI/blurit, Sighthound Redactor) sell this as a paid feature.
-  - Relevance: review_export already isolates object tubes + plate crops — redaction is a natural bolt-on. EgoBlur is the pragmatic adopt: Apache-2.0, ONNX-exportable through detect_onnx, runs on the existing HW backends. This unlocks GDPR DSAR-compliant exports and 'blur bystanders' that Frigate notably LACKS (Frigate masks don't redact). A genuine feature LEAD opportunity, not catch-up.
-- [pilot · low/high] **Regulatory positioning: EU AI Act + GDPR as product levers** → `Product positioning + docs; recognize_face / tracker ReID (consent gating, audit log); privacy_mask (DSAR redaction); zm-api (audit/retention policy)`
-  - SOTA: EU AI Act: prohibited practices live Feb 2025 (incl. untargeted scraping of CCTV to build face-rec DBs; emotion recognition in workplaces/education; biometric categorization); real-time remote biometric ID in public spaces largely banned for law enforcement w/ narrow exceptions + FRIA + EU DB registration; transparency obligations for biometric/emotion systems applicable 2 Aug 2026. GDPR treats CCTV footage as PII; DSAR responses require redacting third parties.
-  - Relevance: zm-next is local/on-prem with optional, off-by-default ReID and local-only GenAI — structurally well-placed for compliance vs cloud-GenAI competitors. Concrete moves: (1) keep recognize_face/ReID opt-in with clear consent docs; (2) ship redaction-on-export for DSAR; (3) add transparency/audit logging for biometric features; (4) avoid emotion-recognition and untargeted-DB framings. Position 'private by design, EU-AI-Act-aware' as differentiation vs Frigate/Scrypted/cloud.
-- [pilot · medium/medium] **Audio transcription / speech events** → `audio_detect (add STT via faster-whisper/sherpa-onnx); llm_event_review/sqlite-vec (index transcripts); zm-api search`
-  - SOTA: Frigate 0.17 adds local audio transcription via sherpa-onnx or faster-whisper, with live speech event analysis (searchable speech-to-text alongside object events).
-  - Relevance: zm-next has audio_detect (sound classification) but not speech-to-text. faster-whisper/sherpa-onnx are local, ONNX-friendly, and would feed the same semantic-search index (transcripts are highly searchable). Modest effort given the audio path already exists; complements NL search.
+`audio_detect` ships no model. It runs any ONNX classifier the user supplies, on a 1 s window every 0.5 s, from a raw waveform (YAMNet style) or a log-mel spectrogram.
 
-**References:**
+In the field, sound tagging has moved little: CED and EfficientAT remain the sensible choices. The changes are in open zero-shot audio (LAION CLAP2, Meta PE-AV) and in speech to text, where Frigate now ships transcription and several small streaming models run in sherpa-onnx.
 
-- Frigate Semantic Search & GenAI (0.15) docs — https://docs.frigate.video/configuration/semantic_search/
-- Frigate 0.17.0 release (review summaries, audio transcription, YOLOv9/Coral, NPU detectors) — https://github.com/blakeblackshear/frigate/releases/tag/v0.17.0
-- Frigate GenAI Object Descriptions — https://docs.frigate.video/configuration/genai/genai_objects/
-- Frigate Object Detectors (detector abstraction: cpu/edgetpu/hailo8l/onnx/openvino/rknn/tensorrt) — https://docs.frigate.video/configuration/object_detectors/
-- Frigate Review UI — https://docs.frigate.video/configuration/review/
-- Scrypted NVR features (CoreML/ANE, OpenVINO, ONNX, Coral; smart motion by person/plate) — https://docs.scrypted.app/scrypted-nvr/features.html
-- Viseron NVR (object/motion/face, Hailo-8, CodeProject.AI, webhook) — https://github.com/roflcoopter/viseron
-- Home Assistant LLM Vision integration — https://github.com/valentinfrlch/ha-llmvision and https://llmvision.org/
-- jina-clip-v2 multilingual multimodal embeddings (Dec 2024) — https://arxiv.org/abs/2412.08802
-- jina-embeddings-v4 (Qwen2.5-VL-3B backbone, Jun 2025) — https://arxiv.org/pdf/2506.18902
-- sqlite-vec local vector search — https://github.com/asg017/sqlite-vec (overview: https://dev.to/aairom/embedded-intelligence-how-sqlite-vec-delivers-fast-local-vector-search-for-ai-3dpb)
-- YOLOv12 attention-centric (A2 + R-ELAN, Feb 2025) & RF-DETR comparison — https://blog.roboflow.com/best-object-detection-models/ and https://arxiv.org/html/2504.13099v1
-- go2rtc ultimate camera streaming (~0.5s WebRTC, WHEP/WISH) — https://go2rtc.org/ and https://github.com/AlexxIT/go2rtc
-- H.265 (HEVC) over WebRTC in Chrome v127+ — https://chromestatus.com/feature/5153479456456704 ; IETF draft — https://datatracker.ietf.org/doc/draft-ietf-avtcore-hevc-webrtc/
-- WebCodecs + WebTransport + WebRTC (HEVC in WebCodecs, real-time stacks) — https://webrtchacks.com/webcodecs-webtransport-and-webrtc/
-- W3C SVC Extension for WebRTC (webrtc-svc) — https://www.w3.org/TR/webrtc-svc/ ; AV1 SVC for WebRTC — https://www.red5.net/blog/av1-webrtc-streaming/
-- Media over QUIC Transport (IETF MOQ WG draft) — https://moq-wg.github.io/moq-transport/draft-ietf-moq-transport.html ; Cloudflare MoQ relay — https://blog.cloudflare.com/moq/
-- EgoBlur (Meta, Apache-2.0 face+plate FasterRCNN detectors) — https://github.com/facebookresearch/EgoBlur and https://huggingface.co/projectaria/EgoBlur
-- DeepPrivacy2 full-body/face GAN anonymization (WACV 2023) — https://arxiv.org/abs/2211.09454 and https://github.com/hukkelas/deep_privacy2
-- NullFace training-free localized diffusion face anonymization (2025) — https://arxiv.org/pdf/2503.08478
-- NVIDIA LPDNet vs Meta EgoBlur plate blurring — https://medium.com/starschema-blog/nvidia-lpdnet-vs-meta-egoblur-blurring-license-plates-with-deep-learning-d7cc2d770685
-- EU AI Act Article 5 prohibited practices (live Feb 2025) — https://artificialintelligenceact.eu/article/5/
-- EU AI Act real-time remote biometric ID restrictions (FPF analysis) — https://fpf.org/blog/red-lines-under-the-eu-ai-act-restricting-real-time-remote-biometric-identification-systems-for-law-enforcement-purposes/
-- GDPR CCTV redaction guidance (Facit) — https://facit.ai/insights/cctv-video-redaction-and-gdpr
-- Surveillance video synopsis tube-set framework (2024) — https://www.sciencedirect.com/science/article/abs/pii/S1047320324000129 ; BriefCam acquired by Milestone 2024 — https://en.wikipedia.org/wiki/Video_synopsis
+**Findings**
 
----
+- **Pose-based fall rule.** keep · effort low, impact medium · Built · `analytics_rules`
+  - Now: no outside model. It uses our pose keypoints.
+  - For us: `plugins/analytics_rules/fall.hpp` combines torso tilt, a wide box and a low head, then requires the person to stay down and still after being upright. Tests are synthetic; I found no measurement on real falls. Measure it before relying on it.
+  - Changed since June: built.
+- **Skeleton action classifier.** watch · effort high, impact medium · Not built · new `detect_action`
+  - Now: PYSKL (Apache-2.0, last release 2022) and MMAction2 (Apache-2.0, last release 2023) are the toolboxes [1][2]. NTU RGB+D, the main training set, is for academic, non-commercial use only [3].
+  - For us: confirmed absent. A clean commercial model needs our own or permissively licensed data. Start only if the fall rule proves too weak.
+  - Changed since June: downgraded from pilot. June's fall accuracy figures were not re-checked and should not guide us.
+- **CED and EfficientAT sound taggers.** adopt now · effort low, impact high · Partly built · `audio_detect`
+  - Now: CED code on Hugging Face is Apache-2.0, with ready ONNX. AudioSet mAP is 48.1 (tiny, 5.5M parameters), 49.0 (mini, 9.6M), 49.6 (small, 22M) and 50.0 (base, 86M) [4]. EfficientAT is MIT, mAP 43.2 to 47.7 from 1M to 10.6M parameters for the MobileNet variants listed [5]. YAMNet scores 0.306 balanced mAP on its own AudioSet evaluation [6]. sherpa-onnx packages all four CED sizes [7].
+  - For us: the front end exists but does not match CED's preprocessing, which uses centred frames and a decibel scale with a 120 dB range [8]. Ours uses uncentred frames and a natural log by default. I found no test against either model. Match it, verify outputs against the reference, then ship a label file and a default download. June's "CED-base 49.0 mAP, about 10M parameters" mixed up base and mini.
+  - Changed since June: front end built, models not wired.
+- **Zero-shot sound events.** pilot · effort medium, impact medium · Not built · `audio_detect`
+  - Now: LAION released CLAP2 on 2026-10-26, 27M to 340M parameters (both towers), Apache-2.0 [9]. About 94% of its training samples carry a Creative Commons licence [9]. Its paper reports no zero-shot classification figure on the abstract page [10]. Meta's PE-AV is Apache-2.0 [11]. Original LAION CLAP weights are Apache-2.0 [12]. Microsoft CLAP is archived [13].
+  - For us: embed the user's labels once with the text tower, then run only the audio tower live. CLAP2 publishes no ONNX file [9], so we would export it. Test its smallest size against CED on real gunshot, glass and scream clips.
+  - Changed since June: newer and more permissive options.
+- **Speech to text.** pilot · effort medium, impact medium · Not built · new plugin or `zm-api` job
+  - Now: Frigate transcribes live with sherpa-onnx or faster-whisper, and recorded speech events on request [14]. sherpa-onnx (Apache-2.0, 2.0.4) packages Parakeet, Moonshine, Nemotron 3.5 streaming and Cohere Transcribe [15]. Licences: Parakeet TDT 0.6b v3 is CC-BY-4.0 with 25 European languages [16]; Moonshine streaming and English models are MIT, but some older non-English models are non-commercial [17]; Nemotron 3.5 ASR streaming is OpenMDW-1.1 with 40 locales [18]; Cohere Transcribe 2.0 Nano is Apache-2.0 [19]; faster-whisper is MIT, last release October 2025 [20].
+  - For us: trigger on a speech tag, transcribe the clip, and store text for search. Recording speech has legal limits in many places, so keep it off by default. CPU speed is not measured by us.
+  - Changed since June: not covered in June.
+- **Fusing sound and vision in rules.** watch · effort low, impact medium · Not built · `analytics_rules`
+  - Now: a design choice of ours; no outside model needed.
+  - For us: `analytics_rules` reads `tracked_detection` and `pose`, not `audio_event`. A time-window rule (scream or glass plus person in zone) is cheap once tagging is verified. zm-api can already start an event on `audio_event`, but I found no code there that reads `analytics` events.
+  - Changed since June: nothing.
 
-## Caveats
+**References**
 
-- Several models cited are very recent (2025–2026); confirm the exact release, license, and a working CoreML/ONNX export exists before committing.
-- One correction surfaced repeatedly: **`describe_vlm` runs on the Metal GPU, not the ANE** (MLX/llama.cpp don't use the ANE for transformer decode). The real ANE win is the CNN detect path (CoreML EP). Fix any docs/MEMORY that say otherwise — it skews capacity planning.
-- This is a survey snapshot, not a commitment; turn individual items into implementation plans before building.
+1. PYSKL, https://github.com/kennymckormick/pyskl
+2. MMAction2, https://github.com/open-mmlab/mmaction2
+3. NTU RGB+D terms, https://rose1.ntu.edu.sg/dataset/actionRecognition/
+4. CED-base model card, https://huggingface.co/mispeech/ced-base
+5. EfficientAT, https://github.com/fschmid56/EfficientAT
+6. YAMNet readme, https://github.com/tensorflow/models/tree/master/research/audioset/yamnet
+7. sherpa-onnx audio tagging models, https://github.com/k2-fsa/sherpa-onnx/releases/tag/audio-tagging-models
+8. CED feature extractor, https://huggingface.co/mispeech/ced-base/blob/main/feature_extraction_ced.py
+9. CLAP2 large model card, https://huggingface.co/laion/clap2-large-audioxl-s1B
+10. LAION-Audio-XL paper, https://arxiv.org/abs/2611.11592
+11. Perception Models (PE-AV), https://github.com/facebookresearch/perception_models
+12. LAION CLAP weights, https://huggingface.co/laion/larger_clap_general
+13. Microsoft CLAP, https://github.com/microsoft/CLAP
+14. Frigate audio detectors and transcription, https://docs.frigate.video/configuration/audio_detectors/
+15. sherpa-onnx ASR models, https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models
+16. Parakeet TDT 0.6b v3, https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3
+17. Moonshine licence, https://github.com/moonshine-ai/moonshine/blob/main/LICENSE
+18. Nemotron 3.5 ASR streaming, https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b
+19. Cohere Transcribe 2.0 Nano, https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano
+20. faster-whisper, https://github.com/SYSTRAN/faster-whisper
+
+## Vision language models for describing events
+
+Small open models have moved on. Qwen3.5 (0.8B to 9B, March 2026) and Gemma 4 (April 2026) read images and video natively and are Apache-2.0 [1][2][3][4]. No Qwen release since adds a small size: 3.6 and 3.8 start at 27B, and Qwen4 is 35B [1][5]. Serving has caught up too. All five common local servers accept the OpenAI chat format, so the model and server can be the user's choice.
+
+June was wrong to call our Qwen3.5-2B build outdated and point us to Qwen3-VL. Qwen3.5 is the newer family, and its build was a normal quantization with an extra draft-model file that the loader tripped on [6][7]. Qwen3-VL can still win on small details [8], so choose by testing, not by release date.
+
+We have two working plugins. `describe_vlm` describes on a timer or after an event, and on demand. `llm_event_review` reviews alerts as a montage and writes a summary per tracked object. Only the first one's text reaches the database. Neither can use a native cloud API. Small models still invent details, so they should describe what the detector found, not decide it.
+
+**Findings**
+
+- **Default local model.** replace · effort low, impact high · Built · `describe_vlm`, `llm_event_review`
+  - Now: Qwen3.5-4B's card claims it beats Qwen3-VL (vendor claim). It thinks before answering by default; the 2B does not [2][3]. Gemma 4 comes as E2B, E4B and 12B with image, video and audio input; E4B holds 8B parameters in total despite its name [4][9]. MiniCPM-V 4.7 1B (October 2026, Apache-2.0) is a new very small option [10]. Frigate reports that Qwen3.6 and 3.8 miss small objects and hand interactions that Qwen3-VL catches [8].
+  - For us: defaults are `moondream` in `describe_vlm.cpp` and Qwen3-VL-8B-FP8 in `llm_event_review.cpp`; `pipelines/person_alert.template.json` uses Qwen3-VL-4B; `bench/metal/run_mlx_vlm_server.sh` uses Qwen3.5-2B (our figure: about 4 s a frame at 720p on an M4 Pro). Test Qwen3.5-4B, Gemma 4 E4B and Qwen3-VL-4B on our own clips and set one default per hardware tier. `describe_vlm` cannot turn thinking off, so add that before trying the 4B with its 128 token limit.
+  - Changed since June: Qwen3.5 is no longer treated as the wrong choice.
+- **Models to avoid or hold.** skip · effort low, impact medium · Not built · `describe_vlm`
+  - Now: FastVLM's weights are licensed for research only [11]. LFM3-VL-2B (October 2026) allows commercial use only below USD 10 million annual revenue [12]. Moondream 3.1 weights are source-available: commercial products are allowed, hosting the model for others is not [13]. SmolVLM2 is Apache-2.0 but has had no new model since April 2025 [14]. InternVL3.5 small models date from September 2025 [15].
+  - For us: do not ship or default to FastVLM or LFM. The `moondream` default names an older Apache-2.0 release, not 3.1 [16]; replace it anyway with the model chosen above.
+  - Changed since June: June offered FastVLM as a fallback. Its weight licence rules that out.
+- **Local serving.** adopt now · effort medium, impact high · Partly built · `describe_vlm`, packaging
+  - Now: llama.cpp server (b13810, MIT) has continuous batching by default, image, audio and video input, JSON schema output and prompt caching [17][18]. vLLM 0.36.0 (Apache-2.0) batches, constrains output to a schema and reuses image encoder output by content hash [19][20]. mlx-vlm 0.8.6 (MIT, now at Neywa-Labs) has continuous batching, a vision feature cache, prefix caching and JSON schema output [21]. vllm-mlx 0.7.0 (Apache-2.0) has batching, schema output and an opt-in image cache [22][23]. Ollama 0.40.26 (MIT) takes parallel requests and a JSON schema locally [24][25].
+  - For us: our plugins are plain OpenAI clients, so keep that. Package llama.cpp server as the default (there are official Qwen3.5 and Gemma 4 GGUF files) [18][26]. On Macs keep mlx-vlm; it merged a fix for the Qwen draft-weights load error, so the workaround in our script is probably unneeded (untested) [7]. MLX runs on the CPU and GPU, not the Neural Engine [27]; correct the script comment that says "ANE/GPU".
+  - Changed since June: mlx-vlm now batches and caches, so switching to vllm-mlx is no longer needed. The 28x speedup June quoted is for a repeated identical image (vendor figure, M4 Max) [28]. New camera frames are not identical.
+- **Several frames per request.** keep · effort low, impact medium · Built · `describe_vlm`, `llm_event_review`
+  - Now: Frigate sends up to 20 frames to summarize a review item [29]. A December 2026 lab benchmark of mostly cloud models found they often mislocate things, and that marking the subject with a box helped most [30].
+  - For us: `describe_vlm` sends up to 8 frames with time captions (default 1; template 4) (2cc7e31). `llm_event_review` tiles 6 frames cropped to the track into one image of about 400,000 pixels. Compare the montage with separate images, and try a box on the tracked object.
+  - Changed since June: built.
+- **Structured output.** adopt now · effort low, impact medium · Partly built · `describe_vlm`
+  - Now: OpenAI's strict mode requires every field to be required and `additionalProperties: false` [31]. Claude requires the latter too [32].
+  - For us: `kSceneSchema` in `describe_vlm.cpp` has no `additionalProperties: false` and leaves `confidence` optional, so by those documents a cloud API would refuse it (untested). Fix the schema and keep the tolerant parser. `llm_event_review` returns free text only, so it has no threat level.
+  - Changed since June: `describe_vlm` now asks for `description`, `threat_level` and `confidence` (2cc7e31).
+- **Bring your own key providers.** adopt now · effort medium, impact high · Not built · `llm_event_review/provider.hpp`
+  - Now: Claude's native API takes `output_config.format` for schema output and `cache_control` for caching, including images [32][33]. Its OpenAI layer is meant for testing, has no prompt caching and accepts only strict schemas [34]. Gemini's OpenAI layer is still beta [35]; its current docs lead with the Interactions API, which caches implicitly only [36][37]. OpenRouter takes images and schemas, but schema support differs per provider, so set `require_parameters` [38][39]. OpenAI caches image prefixes from 1,024 tokens on GPT-5.6 and later [40].
+  - For us: one local provider exists. It can send a bearer key, but the `provider` setting is ignored; `describe_vlm` has no key at all. A cloud adapter should also drop the local `chat_template_kwargs` field. Add one OpenAI-compatible adapter (OpenAI, Gemini, OpenRouter, local) and one native Claude adapter. Caching needs a long fixed prompt (512 to 4,096 tokens on Claude) [33], so our one-line prompts gain nothing from it.
+  - Changed since June: not listed in June.
+- **Descriptions people can see and search.** adopt now · effort medium, impact high · Partly built · `zm-api`, `zm-web`
+  - Now: Frigate 0.18 has review summaries, a chat agent over its events and several model providers [29][41].
+  - For us: zm-api writes each timed or triggered description to the event's notes, replacing the last one, and indexes it for search, which is off by default (`service/zmnext/ingest.rs`). It drops `threat_level`. It ignores `llm_event_review` output, because no event code exists for it yet. zm-web shows notes, but calls neither the describe endpoint (cf07d20) nor the search endpoint. Store reviews, keep every description and add both to zm-web.
+  - Changed since June: on-demand describe is new (71fed43). June's claim that we are ahead of Frigate no longer holds.
+- **Event-gated review, and the model as describer only.** keep · effort low, impact high · Built · `llm_event_review`, `alert_policy`
+  - Now: on 550 UCF-Crime videos, Gemma 3 4B caught almost every anomaly but raised false alarms on 67% to 91% of normal videos; better prompted InternVL3.5-8B and Qwen3-VL-8B reached about 0.88 balanced accuracy [42]. A benchmark of 13 models found none above 20% on its strictest warning measure [43]. In the lab benchmark of cloud models, smaller ones often matched larger ones, and invented answers came with high stated confidence [30].
+  - For us: the track-gated trigger and per-object cooldown are right. Keep counts in the database, treat `confidence` from the model as unreliable, and do not let a description silence an alert.
+  - Changed since June: newer evidence, same advice.
+
+**References**
+
+1. Qwen3.6 repository news, https://github.com/QwenLM/Qwen3.6
+2. Qwen3.5-4B model card, https://huggingface.co/Qwen/Qwen3.5-4B
+3. Qwen3.5-2B model card, https://huggingface.co/Qwen/Qwen3.5-2B
+4. Gemma 4 announcement, https://blog.google/innovation-and-ai/technology/developers-tools/gemma-4/
+5. Qwen models by creation date, https://huggingface.co/api/models?author=Qwen&sort=createdAt&direction=-1&limit=40
+6. Qwen3.5-2B-OptiQ-4bit card, https://huggingface.co/mlx-community/Qwen3.5-2B-OptiQ-4bit
+7. mlx-vlm pull request 1754, https://github.com/Neywa-Labs/mlx-vlm/pull/1754
+8. Frigate generative AI configuration, https://docs.frigate.video/configuration/genai/genai_config
+9. Gemma 4 E4B model card, https://huggingface.co/google/gemma-4-E4B-it
+10. MiniCPM-V 4.7 1B model card, https://huggingface.co/openbmb/MiniCPM-V-4.7-1B
+11. FastVLM model licence, https://github.com/apple/ml-fastvlm/blob/main/LICENSE_MODEL
+12. LFM3-VL-2B licence, https://huggingface.co/LiquidAI/LFM3-VL-2B
+13. Moondream Model License 1.0, https://moondream.ai/licenses/model/1.0
+14. SmolVLM models by creation date, https://huggingface.co/api/models?author=HuggingFaceTB&search=SmolVLM&sort=createdAt&direction=-1
+15. InternVL models by creation date, https://huggingface.co/api/models?author=OpenGVLab&search=InternVL&sort=createdAt&direction=-1
+16. Moondream models and licences, https://huggingface.co/api/models?author=moondream&sort=createdAt&direction=-1
+17. llama.cpp server README, https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md
+18. llama.cpp multimodal documentation, https://github.com/ggml-org/llama.cpp/blob/master/docs/multimodal.md
+19. vLLM structured outputs, https://github.com/vllm-project/vllm/blob/v0.36.0/docs/features/structured_outputs.md
+20. vLLM multimodal inputs, https://github.com/vllm-project/vllm/blob/v0.36.0/docs/features/multimodal_inputs.md
+21. mlx-vlm README and releases, https://github.com/Neywa-Labs/mlx-vlm
+22. vllm-mlx README, https://github.com/waybarrios/vllm-mlx
+23. vllm-mlx multimodal guide, https://github.com/waybarrios/vllm-mlx/blob/main/docs/guides/multimodal.md
+24. Ollama structured outputs, https://docs.ollama.com/capabilities/structured-outputs
+25. Ollama FAQ on concurrency, https://github.com/ollama/ollama/blob/main/docs/faq.mdx
+26. ggml-org Qwen3.5-4B GGUF, https://huggingface.co/ggml-org/Qwen3.5-4B-GGUF
+27. MLX README, https://github.com/ml-explore/mlx
+28. Native LLM and MLLM inference at scale on Apple Silicon, https://arxiv.org/abs/2601.19139
+29. Frigate review summaries, https://docs.frigate.video/configuration/genai/genai_review
+30. NC State LAS, Benchmarking vision-language models on surveillance video, https://ncsu-las.org/2026/12/benchmarking-vision-language-models-on-surveillance-video/
+31. OpenAI structured outputs, https://developers.openai.com/api/docs/guides/structured-outputs
+32. Claude structured outputs and schema rules, https://platform.claude.com/docs/en/build-with-claude/structured-outputs
+33. Claude prompt caching, https://platform.claude.com/docs/en/build-with-claude/prompt-caching
+34. Claude OpenAI SDK compatibility, https://platform.claude.com/docs/en/api/openai-sdk
+35. Gemini OpenAI compatibility, https://aistudio.google.com/docs/openai
+36. Gemini structured output, https://aistudio.google.com/docs/structured-output
+37. Gemini caching, https://aistudio.google.com/docs/caching
+38. OpenRouter structured outputs, https://openrouter.ai/docs/guides/features/structured-outputs
+39. OpenRouter image inputs, https://openrouter.ai/docs/guides/overview/multimodal/image-understanding
+40. OpenAI prompt caching, https://developers.openai.com/api/docs/guides/prompt-caching
+41. Frigate 0.18.0 release notes, https://github.com/blakeblackshear/frigate/releases/tag/v0.18.0
+42. Evaluating prompting strategies for compact vision-language models, https://arxiv.org/abs/2612.14206
+43. PaSBench-Video, https://arxiv.org/abs/2606.02443
+
+## Anomaly detection and unusual activity alerts
+
+"Unusual activity" alerts ship today. Avigilon has Unusual Activity Detection, which learns what a scene normally looks like and flags people or vehicles in odd places or at odd speeds [1]. Ring announced alerts in January 2026 that learn each camera's routine from text descriptions of past events [2]. Frigate, the closest open recorder, has no learned baseline: it asks a model to rate each review item against a written account of what is normal, which can be set per camera [3]. The 2026 announcements I opened from UniFi Protect, Verkada and Milestone BriefCam name none [4][5][6].
+
+Research has moved to methods that need no training and use a frozen vision language model. Two 2026 papers warn that the headline scores are less meaningful than they look [7][8]. Small models can also raise many false alarms [9].
+
+We have no anomaly score. We do have the parts in front of one: motion gating, detection, tracking, zone rules and event review. The best next step is simple statistics on what each camera normally sees, then a model check of the outliers. June was wrong that no open-source recorder had anything like this.
+
+**Findings**
+
+- **Per-camera statistics on detections.** pilot · effort medium, impact high · Not built · `zm-api`, `analytics_rules`
+  - Now: Avigilon learns typical location and speed per scene [1]. Ring learns each camera's routine from descriptions [2].
+  - For us: we already have tracked class, position and time, plus speed from `vehicle_speed` on calibrated roads. Flag a class in a place, hour or direction that this camera rarely sees. This needs no new model and the reason is easy to show. It is our proposal, not a tested result.
+  - Changed since June: not listed in June.
+- **Written "what is normal here" prompt and rating.** adopt now · effort low, impact medium · Partly built · `llm_event_review`, `describe_vlm`
+  - Now: Frigate returns a threat level of 0 to 2 against an activity context, per camera if wanted [3].
+  - For us: both plugins take a free prompt, and `describe_vlm` can return `threat_level` (2cc7e31), which zm-api does not yet store. Add a normal-activity field per camera and a rating to `llm_event_review`. Use it to rank and label, not to hide alerts.
+  - Changed since June: not listed in June.
+- **Fast filter, then model on the outliers.** pilot · effort medium, impact high · Partly built · `llm_event_review`, `motion_gate`, `tracker`
+  - Now: Cerberus learns normal behaviour rules offline, then calls the model only on deviations, with the moving region marked. The authors report 57.68 fps on an L40S [10].
+  - For us: the cheap path and track crop exist (`llm_event_review.cpp`). No deviation score feeds it. Use the statistics above as that score.
+  - Changed since June: the fast path is built; the scoring is not. Dropped from adopt now until a score exists.
+- **Anomalies the user writes in words.** pilot · effort medium, impact medium · Not built · `llm_event_review`, `alert_policy`
+  - Now: AnyAnomaly (WACV 2026, code MIT) takes a text description such as an event to watch for and answers it with a frozen vision language model on key frames, with no training [11][12].
+  - For us: ask a yes or no question on alert frames. `detect_openvocab` cannot do this alone: its word list is fixed when the model is exported (`detect_openvocab.schema.json`).
+  - Changed since June: June said it maps directly onto `detect_openvocab`. It does not.
+- **Scoring a model's answer.** watch · effort low, impact medium · Not built · `llm_event_review`
+  - Now: scoring by the probability of each possible answer, not the one answer printed, raised benchmark results by 7.66 to 19.95 points (August 2026) [8]. FAM-VAD (December 2026) applies a similar idea to when an event happens in a clip [13].
+  - For us: needs token probabilities from the server, which many cloud APIs may not give (unconfirmed). Consider it when we build a score on a local model.
+  - Changed since June: new.
+- **Normality from image embeddings.** watch · effort medium, impact medium · Not built · new plugin
+  - Now: NOVA builds a normal reference from the first frames of each video and reports 89.86 AUC on UCF-Crime [14]. The training-free memory and subspace methods June cited target industrial and medical images [15][16].
+  - For us: I found no evidence that a per-camera embedding memory works on security cameras over days of changing light and weather. Try it only after the statistics, and measure it on our footage.
+  - Changed since June: moved from pilot to watch.
+- **Learning rules from normal footage.** watch · effort medium, impact medium · Not built · `analytics_rules`
+  - Now: AnomalyRuler (ECCV 2024, code MIT) turns a few normal frames into written rules that a model then applies [17][18].
+  - For us: a possible setup helper that drafts the per-camera normal text for the user to edit.
+  - Changed since June: moved from pilot to watch.
+- **Trained anomaly detectors.** skip · effort high, impact low · Not built · none
+  - Now: weakly supervised detectors need labelled training video. A study of pooled frame scores shows that one score per video can reach 81.40% to 97.18% on the usual measure while locating nothing within the video [7].
+  - For us: do not build one, and do not choose any method by its benchmark AUC alone.
+  - Changed since June: June ranked methods by that measure.
+
+**References**
+
+1. Avigilon Unity and Alta analytics guide (2024), https://www.avigilon.com/fs/documents/Unity-and-Alta-guide.pdf
+2. Ring at CES 2026, https://ring.com/blog/about-ring/ring-unveils-a-new-generation-of-smarter-more-connected-security-at-ces-2026
+3. Frigate review summaries, https://docs.frigate.video/configuration/genai/genai_review
+4. UniFi Protect 7.2, https://blog.ui.com/article/welcome-to-protect-7-2
+5. Verkada, new camera alerts September 2026, https://www.verkada.com/blog/new-camera-alerts-september-2026/
+6. Milestone, open platform press release (March 2026), https://www.milestonesys.com/company/news/press-releases/open-platform-ai-native-era/
+7. Look inside each video, https://arxiv.org/abs/2608.21854
+8. A VLM answer is not an anomaly score, https://arxiv.org/abs/2608.21244
+9. Evaluating prompting strategies for compact vision-language models, https://arxiv.org/abs/2612.14206
+10. Cerberus, https://arxiv.org/abs/2510.16290
+11. AnyAnomaly, https://arxiv.org/abs/2503.04504
+12. AnyAnomaly code, https://github.com/SkiddieAhn/Paper-AnyAnomaly
+13. Marginalizing temporal answers for training-free video anomaly detection, https://arxiv.org/abs/2612.09485
+14. NOVA, https://arxiv.org/abs/2609.06360
+15. AF-CLIP, https://arxiv.org/abs/2507.19949
+16. SubspaceAD, https://arxiv.org/abs/2602.23013
+17. AnomalyRuler paper, https://arxiv.org/abs/2407.10299
+18. AnomalyRuler code, https://github.com/Yuchen413/AnomalyRuler
+
+## Natural-language event search and multimodal retrieval
+
+Local search over camera events is now ordinary. Frigate 0.18 (September 2026, 0.18.4 in December) searches thumbnails and descriptions, has "find similar", triggers and a tool-calling chat [1][2]. Permissively licensed models that put text and images in one space are small enough to run on site [3].
+
+Since June we built the first slice in zm-api: hybrid search over event descriptions on MariaDB VECTOR, not sqlite-vec as June assumed. It is off by default and has no image embeddings, no packaged model servers and no screen in zm-web.
+
+Two June claims no longer hold. Jina CLIP v2, which June recommended, is non-commercial (CC BY-NC 4.0) [4]. And we do not lead Frigate on grounded questions and answers: Frigate shipped a chat agent [2], while our counting and date handling are much thinner than the June design.
+
+**Findings**
+
+- **MariaDB VECTOR as the store.** keep · effort low, impact high · Built · `zm-api`
+  - Now: VECTOR is generally available from MariaDB 11.8. The index is a modified HNSW with cosine or euclidean distance [5]. 12.3.4 and 11.8.10 are current [6]. MariaDB claims up to 30% more queries per second in 12.3 than 11.8 at equal recall [7]. A WHERE clause is applied after the index returns candidates [8]. New enough: Debian 13 (11.8.9) [9], Ubuntu 26.04 (11.8.6) [10], Fedora 44 and 45 [11], openSUSE Leap 16.0 [12], CentOS Stream 9 and 10 through the optional 11.8 packages [13]. Too old: Debian 12, Ubuntu 22.04 and 24.04 [9][10].
+  - For us: `src/service/search/mariadb.rs` (dfc9887). It over-fetches 8 times when filtered, so narrow filters can return fewer results than exist. It does not pre-filter, whatever the plan and code comments say. Document 11.8 as the requirement.
+  - Changed since June: replaced sqlite-vec as the primary store.
+- **Fallback for other databases.** skip (sqlite-vec) · effort low, impact medium · Not built · `zm-api`
+  - Now: MySQL 9.7 Community has a VECTOR type but no `DISTANCE()` function; that is limited to HeatWave and MySQL AI [14]. sqlite-vec is at 0.1.9, pre-v1, Apache-2.0, with IVF and DiskANN indexes in 0.1.10 alphas [15]. sqliteai/sqlite-vector is at 1.2.0, Apache-2.0 [16].
+  - For us: do not build a second store. Fix the reporting instead. With search enabled on MySQL or older MariaDB, `backend = "auto"` picks `sqlite`, which has no implementation. `mod.rs` then reports search as enabled and returns empty results with no error. It should report disabled.
+  - Changed since June: June planned sqlite-vec as the store.
+- **One image and text model: EmbeddingGemma 2.** adopt now · effort medium, impact high · Not built · `zm-api`
+  - Now: released October 2026, Apache-2.0, 440M parameters for text and images (270M text only), 768 dimensions with 512, 256 and 128 truncation [3]. Google's figures on MMEB-v2 image tasks: 57.3 at 768, 56.9 at 512, 55.5 at 256, 45.6 at 128. Its report does not compare against SigLIP 2 [17]. llama.cpp (MIT) supports it [18]. Frigate's docs recommend it [19]. Fallback: SigLIP 2, Apache-2.0 [20].
+  - For us: `image_embed` is a config key with no code behind it, and only `kind=text` rows are written. Pilot on our own crops, then use one model for both. Set `embed_dim` to 512 (the default 384 is not a listed size), add the model's query and document prompts [3], and change the provider: it speaks TEI `/embed`, which carries text only [21]. Make `similar` choose a kind once two rows exist per event.
+  - Changed since June: new model. June proposed SigLIP 2 or Jina CLIP v2.
+- **Text-only alternative: Qwen3-Embedding-0.6B.** watch · effort low, impact medium · Partly built · `zm-api`
+  - Now: Apache-2.0 [22]. TEI 1.10 serves it [21][23]. EmbeddingGemma 1 is under the Gemma terms, which carry use restrictions [24]; version 2 is not [3].
+  - For us: the provider and 384-dimension default suit it today (`provider.rs`). No model is chosen or shipped. Use it if EmbeddingGemma 2 loses on short event text.
+  - Changed since June: EmbeddingGemma 1 is superseded.
+- **Models we cannot ship.** skip · effort low, impact high · Not built · licensing
+  - Now: Jina CLIP v2 [4], jina-embeddings-v5 [25] and jina-reranker-v3 [26] are CC BY-NC 4.0. jina-embeddings-v4 is under the Qwen Research License [27]. Apple's MobileCLIP2 weights are for research only [28]. Qwen3-VL-Embedding-2B is Apache-2.0 and scores higher (74.8 on MMEB-v2 image retrieval, its own claim), but is far larger [29].
+  - For us: keep these out of defaults and docs. Jina CLIP v1 is Apache-2.0 but older [30].
+  - Changed since June: June gave no licences.
+- **Cross-encoder reranker.** keep · effort low, impact medium · Built · `zm-api`
+  - Now: bge-reranker-v2-m3 is Apache-2.0 [31]. TEI serves this model family [21] and llama.cpp accepts the same `/rerank` request shape [32]. June's gain (Recall@5 0.816 with reranking) is real, but was measured on financial documents, not camera events [33].
+  - For us: built, on by default once search is on, falls back to fused order if the server fails (`mod.rs`, 4641909). Name this model in the docs and measure it.
+  - Changed since June: built.
+- **Hybrid retrieval with reciprocal rank fusion.** keep · effort low, impact medium · Built · `zm-api`
+  - Now: vector plus full-text, fused with k=60.
+  - For us: `fusion.rs` and `mariadb.rs`. The lexical side is MariaDB FULLTEXT natural-language mode, not BM25 as June wrote. Test plate fragments and short words.
+  - Changed since June: built.
+- **Counting, time words and grounded answers.** adopt now · effort medium, impact high · Partly built · `zm-api`
+  - Now: endpoints are `GET /api/v3/search` (query, monitor, from, to, class, k up to 50) and `GET /api/v3/events/{id}/similar`, both bounded by the user's monitor permissions.
+  - For us: there is no query router. A keyword test ("how many", "number of") triggers a SQL count that uses the request's filters and ignores the words, so "how many cars" counts every indexed event unless `class=car` is sent. Nothing turns "yesterday" into a time range. The prompt asks for cited event ids but nothing checks them. Build these as tools in the assistant.
+  - Changed since June: June called this design near state of the art. Only part of it exists.
+- **Index lifecycle.** adopt now · effort medium, impact high · Partly built · `zm-api`
+  - Now: an event is indexed when a description arrives from zm-next (`ingest.rs`).
+  - For us: `rebuild()` only creates the table, so older events are never indexed. Add backfill. Rows for deleted events are now left out of results and removed every hour (fcee748). Events without a description, including all zmc events, are not searchable; image embeddings would fix that.
+  - Changed since June: new finding.
+- **Packaging and model servers.** adopt now · effort medium, impact high · Not built · `zm-api` packaging
+  - Now: TEI is Apache-2.0 [23], llama.cpp MIT [18].
+  - For us: defaults expect embed and rerank on port 8090 and a chat model on 8091 (`settings/base.toml`). Operators must run all three. llama.cpp can rerank in our format [32] but has no TEI `/embed` route, despite the config comment. Accept the OpenAI embeddings shape and ship one tested setup with units.
+  - Changed since June: new finding.
+- **Search screen.** adopt now · effort medium, impact high · Not built · `zm-web`, `zm-mobile`
+  - Now: Frigate ships a search box, "find similar" and chat cards [1][2].
+  - For us: zm-web has generated types for the endpoints and no page that calls them, checked at its first alpha (28 December). Add a query box, "more like this" on event cards and links from citations.
+  - Changed since June: backend exists, screen does not.
+- **Saved searches that notify (triggers).** pilot · effort medium, impact medium · Not built · `zm-api`
+  - Now: Frigate triggers per camera on a thumbnail or description match, with a similarity threshold. It does not offer text-to-image triggers because scores are too inconsistent [1].
+  - For us: follow image embeddings. Start with image-to-image triggers.
+  - Changed since June: Frigate's limits are now documented.
+- **Attribute search on object crops.** pilot · effort medium, impact high · Not built · `zm-next` crops, `zm-api` index
+  - Now: a general model on per-object crops is the cheap first step; Frigate embeds tracked-object thumbnails [1].
+  - For us: the index holds one text row per event. Add one row per track crop. zm-next's optional ReID embedding (68b871b) is not stored by zm-api.
+  - Changed since June: nothing built.
+
+**References**
+
+1. Frigate semantic search, https://docs.frigate.video/configuration/semantic_search
+2. Frigate 0.18.0 release notes, https://github.com/blakeblackshear/frigate/releases/tag/v0.18.0
+3. EmbeddingGemma 2 model card, https://huggingface.co/google/embeddinggemma-2
+4. jina-clip-v2 model card, https://huggingface.co/jinaai/jina-clip-v2
+5. MariaDB vector overview, https://mariadb.com/docs/server/reference/sql-structure/vectors/vector-overview
+6. MariaDB releases, https://mariadb.org/mariadb/all-releases/
+7. MariaDB 12.3 vector search blog, https://mariadb.com/resources/blog/mariadb-12-3-faster-vector-search-with-matryoshka-optimization/ (seen as a search summary, checked 2026-12-30)
+8. MariaDB.org on filtered vector search, https://mariadb.org/bagisto-mariadb-vector-semantic-search/
+9. Debian package versions, https://api.ftp-master.debian.org/madison?package=mariadb-server&text=on
+10. Ubuntu package versions, https://ubuntu-archive-team.ubuntu.com/madison.cgi?package=mariadb-server&text=on
+11. Fedora package data, https://mdapi.fedoraproject.org/f44/pkg/mariadb
+12. openSUSE Leap 16.0 repository, https://download.opensuse.org/distribution/leap/16.0/repo/oss/x86_64/
+13. CentOS Stream packages, https://mirror.stream.centos.org/10-stream/AppStream/x86_64/os/Packages/
+14. MySQL 9.7 vector functions, https://dev.mysql.com/doc/refman/9.7/en/vector-functions.html
+15. sqlite-vec releases, https://github.com/asg017/sqlite-vec/releases
+16. sqlite-vector, https://github.com/sqliteai/sqlite-vector
+17. EmbeddingGemma 2 technical report, https://arxiv.org/abs/2610.37364
+18. llama.cpp EmbeddingGemma 2 support, https://github.com/ggml-org/llama.cpp/pull/30054
+19. Frigate GenAI configuration, https://docs.frigate.video/configuration/genai/genai_config
+20. SigLIP 2 model card, https://huggingface.co/google/siglip2-base-patch16-224
+21. Text Embeddings Inference readme, https://github.com/huggingface/text-embeddings-inference
+22. Qwen3-Embedding-0.6B, https://huggingface.co/Qwen/Qwen3-Embedding-0.6B
+23. TEI releases, https://github.com/huggingface/text-embeddings-inference/releases
+24. Gemma terms of use, https://gemma.ai/resources/terms/
+25. jina-embeddings-v5-omni-small, https://huggingface.co/jinaai/jina-embeddings-v5-omni-small
+26. jina-reranker-v3, https://huggingface.co/jinaai/jina-reranker-v3
+27. jina-embeddings-v4, https://huggingface.co/jinaai/jina-embeddings-v4
+28. MobileCLIP2 licence, https://huggingface.co/apple/MobileCLIP2-S2/raw/main/LICENSE
+29. Qwen3-VL-Embedding-2B, https://huggingface.co/Qwen/Qwen3-VL-Embedding-2B
+30. jina-clip-v1, https://huggingface.co/jinaai/jina-clip-v1
+31. bge-reranker-v2-m3, https://huggingface.co/BAAI/bge-reranker-v2-m3
+32. llama.cpp server readme, https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md
+33. From BM25 to Corrective RAG, https://arxiv.org/abs/2604.01733
+
+## Assistants, MCP and agents
+
+June did not cover this. By December most of the video products we checked offer an assistant, an MCP server, or both. Frigate 0.18 has a built-in chat agent [1]. Home Assistant, Agent DVR, Genetec, Verkada and Rhombus ship first-party MCP [2][3][4][5][6]. In our own family, zmNinjaNg has a client-side assistant that can use an Ollama server or an on-device model [7].
+
+The protocol also changed. The 2026-07-28 MCP specification made the core stateless, moved tasks to an extension and deprecated several features [8][9]. The Rust SDK, rmcp, supports it since 3.0 and is at 3.17.1 [10].
+
+We have a plan (`zm-api/docs/ASSISTANT_MCP_PLAN.md`, 73e1a94, 2026-09-13) and none of it is built: no tool registry, no chat endpoint, no `/mcp`. The only related code is the single-turn chat client used by search (`src/service/search/provider.rs`).
+
+**Findings**
+
+- **One tool registry and a server-side chat loop.** adopt now · effort high, impact high · Not built · `zm-api`
+  - Now: Frigate's chat has tools to search objects, find similar ones, read live context, change camera settings, start and stop a model watching a camera, and recap activity [1][11]. Changing settings needs the admin role; we saw no per-action approval step in its chat code [12].
+  - For us: the plan's read-only tools on service functions, with the caller's permissions, are still the right shape. Add `count_events` with real time and object arguments, which search lacks today. Build tools first, then the loop.
+  - Changed since June: new topic.
+- **MCP server on the same tools.** adopt now · effort medium, impact high · Not built · `zm-api`
+  - Now: specification 2026-07-28; rmcp 3.x serves it and older clients, with a fresh handler per request [8][10]. rmcp 3.0 needs Rust 1.88 [10].
+  - For us: build against rmcp 3, read-only, after the registry. This is the cheapest way to reach Claude, IDEs and Home Assistant users.
+  - Changed since June: new topic.
+- **Parts of the plan that are now out of date.** adopt now (revise the plan) · effort low, impact medium · Not built · `zm-api` docs
+  - Now and for us:
+    - "Each MCP session resolves claims and scope": protocol sessions and the `initialize` handshake are gone. Resolve on every request, and implement `server/discover` [9].
+    - Results need `resultType`. List results need `ttlMs` and `cacheScope`; use `private` because our tool list depends on the user [9].
+    - "The HMAC approval flow doesn't apply to MCP": a server can now answer a call with `input_required` and have the client retry with the user's reply [9]. A signed, expiring `requestState` can carry our token. It still trusts the client to ask the user.
+    - A dropped response stream now cancels the request and cannot be resumed, so a retried write must be safe [9].
+    - "Bearer zm-api JWT": authorisation is optional, but an HTTP server that follows the specification must publish protected resource metadata and accept only tokens issued for it [13]. The plan has neither. Dynamic client registration is deprecated in favour of client ID metadata documents [9].
+    - "Needs a spike to confirm the rmcp API": rmcp 3 exists [10].
+    - Do not use Roots, Sampling or Logging; they are deprecated [9].
+  - Changed since June: the plan was written after the July revision but does not reflect it.
+- **Approval and limits for actions.** adopt now · effort medium, impact high · Not built · `zm-api`
+  - Now: the MCP specification says there should always be a human able to deny a tool call; clients must treat tool annotations as untrusted unless the server is trusted, and servers must validate inputs, control access, rate limit and sanitise outputs [14]. Genetec lets administrators choose view-only or actions and requires user approval for consequential actions [4]. Home Assistant added a read-only option to its MCP server in 2026.11 [15]. Agent DVR splits view, control and rules permissions on its cloud endpoint [3].
+  - For us: keep the plan's defaults: read-only, writes off, admin only, per-call approval in chat. Do not count `readOnlyHint` as a control.
+  - Changed since June: new topic.
+- **Prompt injection through what cameras see.** adopt now · effort medium, impact high · Not built · `zm-api`, `zm-next`
+  - Now: text on signs or objects can steer a vision-language model. One paper reports up to 98% attack success across 10 models (authors' figure) [16]. OWASP ranks prompt injection first and advises least privilege, human approval and labelling of untrusted content, and says no method is foolproof [17]. The UK NCSC advises deterministic limits on what the system can do, and dropping the model's privileges to those of whoever supplied the content [18]. Meta's "rule of two" says one session should not combine untrusted input, private data and the power to change state or send data out without approval [19].
+  - For us: treat descriptions, plate and OCR text, event notes, names and images as data from a stranger. An assistant that reads footage already has untrusted input and private data, so any write or outbound call needs approval. Keep checks in code. Add a test with an instruction written on a sign.
+  - Changed since June: new topic.
+- **What other products ship.** watch · effort low, impact medium · Not built · market
+  - Now:
+
+    | Product | What | Who ships it | Where it runs |
+    |---|---|---|---|
+    | Frigate 0.18 | Chat agent [1]; MCP servers from others [20] | First-party chat, community MCP | On site, cloud models optional [21] |
+    | Home Assistant | MCP server with OAuth [2] | First-party | On site |
+    | Agent DVR 8.0.3+ | MCP, viewing and control [3] | First-party | On site and vendor cloud |
+    | Genetec Security Center | MCP connector, November 2026 [4] | First-party | Deployment type unconfirmed |
+    | Verkada | MCP "Catalyst", private beta [5] | First-party | Cloud |
+    | Rhombus | MCP server [6] | First-party | Cloud |
+    | Scrypted | LLM plugin [22]; MCP plugin [23] | First-party LLM, community MCP | On site |
+    | UniFi Protect | MCP servers from others [24] | Community only, no official one found | On site |
+    | Nx Witness | MCP server from others [25] | Community only, no official one found | On site |
+    | Eagle Eye, Milestone | No official MCP found (unconfirmed) | | |
+
+  - For us: local, permission-checked and read-only by default is a reasonable position. Frigate is the closest comparison.
+  - Changed since June: new topic.
+- **Assistant in zmNinjaNg.** keep · effort low, impact medium · Built (in zmNinjaNg) · `zmNinjaNg`
+  - Now: the README suggests `qwen3:8b` on Ollama or Qwen3 4B on device, and says phone built-in models scored lower in its evaluations [7].
+  - For us: reuse its grounding checks and evaluation cases, as the plan says. The client can keep its own loop or call our MCP server.
+  - Changed since June: new topic.
+
+**References**
+
+1. Frigate 0.18.0 release notes, https://github.com/blakeblackshear/frigate/releases/tag/v0.18.0
+2. Home Assistant MCP server, https://www.home-assistant.io/integrations/mcp_server/
+3. Agent DVR AI assistants, https://www.ispyconnect.com/docs/agent/ai-assistants
+4. Genetec MCP connector, trade press, https://www.securityinfowatch.com/ai/news/55422129/genetec-genetec-introduces-security-center-mcp-connector-for-ai-assisted-security-workflows
+5. Verkada open platform updates, September 2026, https://www.verkada.com/blog/open-platform-updates-september-2026/
+6. Rhombus llms.txt, https://rhombus.com/llms.txt
+7. zmNinjaNg, https://github.com/ZoneMinder/zmNinjaNg
+8. MCP 2026-07-28 announcement, https://blog.modelcontextprotocol.io/posts/2026-07-28/
+9. MCP 2026-07-28 changelog, https://modelcontextprotocol.io/specification/2026-07-28/changelog
+10. MCP Rust SDK releases, https://github.com/modelcontextprotocol/rust-sdk/releases
+11. Frigate tool definitions at v0.18.4, https://github.com/blakeblackshear/frigate/blob/v0.18.4/frigate/genai/prompts.py
+12. Frigate chat API at v0.18.4, https://github.com/blakeblackshear/frigate/blob/v0.18.4/frigate/api/chat.py
+13. MCP authorisation, https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization
+14. MCP tools, https://modelcontextprotocol.io/specification/2026-07-28/server/tools
+15. Home Assistant 2026.11 release notes, https://www.home-assistant.io/blog/2026/11/04/release-202611/
+16. Physical prompt injection attacks on large vision-language models, https://arxiv.org/abs/2601.17383
+17. OWASP LLM01:2025 prompt injection, https://genai.owasp.org/llmrisk/llm01-prompt-injection/
+18. NCSC, Prompt injection is not SQL injection, https://www.ncsc.gov.uk/blog-post/prompt-injection-is-not-sql-injection
+19. Meta, Agents rule of two, https://ai.meta.com/blog/practical-ai-agent-security/
+20. frigate-mcp (community), https://github.com/jakekeeys/frigate-mcp
+21. Frigate GenAI configuration, https://docs.frigate.video/configuration/genai/genai_config
+22. Scrypted LLM plugin, https://github.com/scryptedapp/llm
+23. Scrypted MCP plugin (community), https://github.com/sv-tools/scrypted-mcp-plugin
+24. unifi-mcp (community), https://github.com/sirkirby/unifi-mcp
+25. nx-witness-mcp (community), https://github.com/TWG-Security/nx-witness-mcp
+
+## Competing products
+
+The bar moved from detection to using it. Frigate 0.18, Scrypted, UniFi and Genetec now search footage in plain language or summarise events, Milestone has announced the same, and Frigate and Genetec let an AI assistant work with the system.[1][9][16][20][23] Genetec ships an MCP connector at no extra cost, and Home Assistant has a built-in MCP server.[21][14]
+
+zm-next now has detection, tracking, faces, plates, audio events, scene descriptions, event review and masking of detected objects. In December zm-web gained an engine switch per monitor, detector settings, worker status and live detection boxes over the picture (91aa358), all in its first alpha of 28 December. It still has no screen for search, summaries, plates, faces, speed or synopsis. That is the main gap, more than model quality. MCP is a plan only (`zm-api/docs/ASSISTANT_MCP_PLAN.md`). Classic ZoneMinder has no detector of its own; it tags events with what the camera reports over ONVIF. ZoneMinder pull request 7732, open and still being worked on, would add detection to `zmc` with a plug-in backend.
+
+ONVIF ends support for Profile S on 31 March 2027. Deployed systems keep working.[26]
+
+| Feature | Classic ZoneMinder (1.39, soon 1.40) | zm-api + zm-next + zm-web (today, pre-release) | Frigate 0.18 | Scrypted NVR | UniFi Protect | Milestone XProtect | Genetec Security Center |
+|---|---|---|---|---|---|---|---|
+| ONVIF | Discovery, PTZ, events | Discovery, PTZ, events | PTZ only, no event input | Yes (plugin) | Third-party cameras | All editions | unconfirmed |
+| Object detection | Camera's own, or external scripts; PR 7732 open | Yes, with settings and live boxes (alpha) | Yes | Yes | Camera or AI Port | BriefCam, add-ons | Yes (SaaS) |
+| Plate reading | Camera's own tags only | In engine; no screen | Yes | Yes | AI hardware | Licensed add-on, BriefCam | AutoVu |
+| Faces | Camera's own tags only | In engine; no screen | Yes | Yes | AI hardware | BriefCam (optional) | unconfirmed |
+| Semantic search | No | API only, off by default | Yes, local | Yes | AI Key | BriefCam; XProtect due end 2026 | Yes (SaaS) |
+| AI event summaries | No | In engine; no screen | Yes | Yes, local or cloud | AI Key (unconfirmed) | Video Summarization add-on | Yes (SaaS) |
+| Assistant or MCP | No | Planned, not built | Built-in chat agent | unconfirmed | unconfirmed | unconfirmed | MCP connector |
+| Audio | Loudness alarm, record, listen | Sound classes in engine; level meter and live audio visible | Sound classes, transcription | Two-way audio on some cameras | Speech to text (AI Key) | unconfirmed | unconfirmed |
+| Privacy redaction | Privacy zones burned in | Zones in zm-web; object masking in engine; no export redaction | No (masks only tune detection) | unconfirmed | unconfirmed | Anonymization add-on, announced | Clearance automatic redaction |
+| Multi-server | Yes | Yes (zm-api forwards to the owner) | No clustering documented | Cluster mode (shares processing) | unconfirmed | Federation (Expert, Corporate) | Federation |
+| Failover | No | No | No (none documented) | unconfirmed | unconfirmed | Recording server: Expert, Corporate | Yes |
+| SSO and audit log | Proxy auth; audit log of web actions | Neither | Proxy auth; no audit log documented | No SSO from cloud account; audit unconfirmed | unconfirmed | OIDC and audit log, all editions | SSO (SaaS Premium), audit trails |
+| Signed evidence export | No | No (plain zip) | unconfirmed | unconfirmed | unconfirmed | Expert, Corporate | Yes |
+| Mobile apps | zmNinjaNg on iOS, Android and desktop | Responsive web; zmNinjaNg not checked against zm-api v3 | Installable web app | iOS, Android, web | iOS, Android | Yes | Yes |
+| Runs without cloud | Yes | Yes | Yes (models download once) | Local AI possible; licence check unconfirmed | Local recording | Yes; on-premises summarization unconfirmed | On-premises edition yes; SaaS no |
+| Price | Free, GPL-2.0 | AGPL-3.0 or commercial | Free, MIT; Frigate+ $50 a year [36] | About $40 a year for 4 cameras (unconfirmed) | Hardware; AI Key $799, AI Port $199 | Quote; per device (no public list) | SaaS $149 or $199 per camera a year; on-premises by quote |
+
+Sources for the table are the numbered references below. Our two columns come from reading the source of ZoneMinder master, zm-api, zm-web and zm-next as of 28 to 30 December 2026.
+
+**Findings**
+
+- **Frigate.** adopt now (its review, search and settings screens) · effort high, impact high · Partly built · `zm-web`, `zm-api`
+  - Now: stable 0.18.4 (6 December 2026).[2] 0.18.0 (12 September) added full UI configuration, profiles, a tool-calling chat agent, motion search, export cases, debug replay and remote embeddings.[1] Face, plate, semantic search with local Jina models, review summaries and audio transcription are all in.[3][4] No roadmap is published.[5] The development branch adds Apple Neural Engine detection through the lighter runtime and DEEPX and Axelera support; 0.18 notes say 0.19 drops FFmpeg 5 and DeepStack.[1][6] Limits: no SSO of its own, no audit log or clustering in its docs, ONVIF used only for PTZ.[3][7] The project declined a proposal to gate detection on camera ONVIF events.[8] MIT.
+  - For us: detection settings and live boxes are done in zm-web. zm-api has the search endpoints (`zm-api/src/handlers/search.rs`) with no screen over them. Build search and review next. Camera events, audit log, multi-server and failover are where we can differ.
+  - Changed since June: 0.18 shipped.
+- **Scrypted NVR.** watch · effort low, impact medium · Partly built · `zm-web`
+  - Now: server v0.149.1 (7 December).[12] NVR features include AI search, AI summaries with push notifications, face and plate recognition.[9] Summaries use OpenAI, Anthropic, Gemini or a local model.[10] Cluster mode spreads detection and transcoding.[11] The NVR plugin source is not in the public repository, and licences vary by plugin.[12] Price comes from third parties only.[13]
+  - For us: its provider choice (cloud key or local OpenAI-compatible server) is the pattern to copy.
+  - Changed since June: June did not mention its AI search or summaries.
+- **Viseron.** skip · effort low, impact low · Partly built · `zm-next`
+  - Now: 3.7.0 (17 September), MIT. Added ONVIF (Profile S client) and local plate reading with FastALPR. No semantic search or summaries in its docs.[24]
+  - For us: nothing to copy.
+  - Changed since June: ONVIF and local LPR.
+- **Blue Iris.** watch · effort low, impact low · Partly built · `zm-web`
+  - Now: 6.1.5 (9 November). Windows only. AI detection is built in since 6.0.1. $99.95 for up to 128 cameras, $39.95 for one, maintenance from $44.95 a year. Its Android app is unpublished.[25] Face and plate support in the built-in AI is unconfirmed.
+  - For us: its built-in AI removes the setup step that our external-server approach would need.
+  - Changed since June: new to this survey.
+- **UniFi Protect.** watch · effort low, impact medium · Partly built · `zm-web`
+  - Now: the newest release page seen is 7.4.114; its date is unconfirmed.[18] Protect 7.0 (March) added local image-based search on the AI Key.[17] Plain-language search and speech to text run on the AI Key (1,000 to 1,800 events an hour, the vendor's own pages disagree).[15][16] An AI Port adds detection to third-party ONVIF cameras.[19]
+  - For us: the lesson is one search box over every camera, with no setup.
+  - Changed since June: new to this survey.
+- **Home Assistant.** keep (integration) · effort medium, impact high · Partly built · `zm-api`
+  - Now: 2026.12.4 (28 December). Built-in MCP server, ONVIF events such as line crossing, two-way audio preview for Ring cameras.[14] AI Task accepts camera images, with local models through Ollama.[27]
+  - For us: our own integration (`SteveGilvarry/zm-homeassistant`) covers live cameras, recordings, motion, monitor controls and PTZ, and uses WebRTC where zm-api offers it. It does not need more until zm-api has plates, summaries and search results worth showing there.
+  - Changed since June: new to this survey.
+- **Nx Witness.** watch · effort low, impact medium · Partly built · `zm-api`
+  - Now: 6.1.4 (9 December, from a search index of the release page).[28] Automatic failover between servers, LDAP and audit trail.[29] AI Manager is a paid per-channel add-on in Enterprise since April.[30] No natural-language search found. Price per channel is not public.
+  - For us: its peer failover without a central server is the simplest model to study.
+  - Changed since June: new to this survey.
+- **Milestone XProtect and BriefCam.** watch · effort medium, impact medium · Partly built · `zm-api`, `zm-next`
+  - Now: newest version found is 2026 R2 (R3 unconfirmed). AI Search due by end of 2026, on-premises through BriefCam; Video Summarization; face and plate anonymization announced.[20] New BriefCam engine and a Linux container App Platform were due late 2026; general availability is unconfirmed.[31] BriefCam has video synopsis, optional face recognition, plates and cross-camera search.[32] Editions: OIDC and audit log everywhere; signing, recording failover and federation need Expert or Corporate.[22] Free Essential+: search results from Milestone's own comparison and licensing pages say it was discontinued at 2025 R2, but neither page showed that sentence when fetched today, so treat as unconfirmed.[33]
+  - For us: our synopsis (`zm-next/plugins/review_export`, `zm-api/src/service/synopsis/`) has the same idea as BriefCam's but no screen.
+  - Changed since June: AI Search and summarization announced in March.
+- **Genetec Security Center.** adopt now (MCP permission model) · effort medium, impact high · Not built · `zm-api`
+  - Now: 5.14 line. MCP connector (18 November) is free; administrators choose whether an assistant may only read or also act, and users approve consequential actions.[21] SaaS has natural-language search and clip summaries.[23] Signed, watermarked export, audit trails and failover.[34] Clearance redacts automatically.[35]
+  - For us: our MCP plan already has read-only defaults and approval. Build the read-only part first.
+  - Changed since June: new to this survey.
+- **Audit log, SSO and signed export.** adopt now · effort medium, impact high · Not built (SSO, signing), Partly built (audit log) · `zm-api`, `zm-web`
+  - Now: Milestone and Genetec have all three in at least some tiers; Frigate documents neither SSO nor an audit log.[3][22][34]
+  - For us: classic writes `AuditAction` entries (`web/includes/logger.php`). zm-api has roles and monitor permissions but no equivalent. Its `event-audit` report checks media gaps, not user actions.
+  - Changed since June: new to this survey.
+- **ONVIF Profile T and M.** adopt now (Profile T) · effort medium, impact medium · Partly built · `zm-api`, classic
+  - Now: Profile S conformance claims end 31 March 2027.[26]
+  - For us: zm-api finds a camera's Media2 service but uses it only when the older Media service is missing (`zm-api/src/onvif/device.rs`), and its `docs/ONVIF_TASKS.md` still lists Media2 as unbuilt. Classic uses mostly the older service too. Move both to Media2.
+  - Changed since June: new to this survey.
+
+**References**
+
+1. Frigate 0.18.0 release notes, https://github.com/blakeblackshear/frigate/releases/tag/v0.18.0
+2. Frigate releases, https://github.com/blakeblackshear/frigate/releases
+3. Frigate authentication, https://docs.frigate.video/configuration/authentication
+4. Frigate semantic search, https://docs.frigate.video/configuration/semantic_search/ ; 0.17.0 notes, https://github.com/blakeblackshear/frigate/releases/tag/v0.17.0
+5. Frigate roadmap discussion, https://github.com/blakeblackshear/frigate/discussions/24053
+6. Frigate detectors, development branch, https://github.com/blakeblackshear/frigate/blob/dev/docs/docs/configuration/object_detectors.md
+7. Frigate camera configuration, https://docs.frigate.video/configuration/cameras ; masks, https://docs.frigate.video/configuration/masks/ ; installable app, https://docs.frigate.video/configuration/pwa
+8. Frigate camera analytics RFC, https://github.com/blakeblackshear/frigate/discussions/25255
+9. Scrypted NVR features, https://docs.scrypted.app/scrypted-nvr/features.html
+10. Scrypted AI summaries, https://docs.scrypted.app/scrypted-nvr/ai-summaries.html
+11. Scrypted cluster mode, https://docs.scrypted.app/maintenance/cluster.html ; access, https://docs.scrypted.app/maintenance/access.html
+12. Scrypted repository and releases, https://github.com/koush/scrypted
+13. Scrypted pricing, third party only, https://smarthomefieldguide.com/blog/scrypted-review-2026/ (checked 2026-12-30, search result, unconfirmed)
+14. Home Assistant 2026.12, https://www.home-assistant.io/blog/2026/12/02/release-202612/
+15. UniFi AI enhancements, https://ui.com/physical-security/special-devices/ai-enhancements
+16. UniFi AI Key store page, https://store.ui.com/us/en/products/ai-key
+17. UniFi Protect 7.0, https://blog.ui.com/article/introducing-protect-7-0
+18. UniFi Protect 7.4.114, https://community.ui.com/releases/UniFi-Protect-Application-7-4-114/1ddcd89e-4ac4-4de9-a224-574532cad2ab (title only, checked 2026-12-30)
+19. UniFi AI Port, https://store.ui.com/us/en/products/up-ai-port ; https://ui.com/physical-security
+20. Milestone AI announcement, 19 March 2026, https://www.milestonesys.com/press-releases/ai-built-for-security-operations
+21. Genetec MCP connector, https://www.genetec.com/press-center/press-releases/2026/11/genetec-introduces-security-center-mcp-connector-to-accelerate-physical-security-operations-in-large-scale-deployments
+22. XProtect comparison chart, https://content.milestonesys.com/asset/462cc41e-6d0f-4bb4-8b4e-eb1f0030c2cf/XProtect-VMS-Comparison-Chart.pdf
+23. Genetec investigation features, https://www.genetec.com/press-center/press-releases/2026/02/genetec-advances-investigation-speed-and-efficiency-with-built-for-enterprise-capabilities-in-security-center-saas ; pricing, https://www.genetec.com/products/unified-security/security-center-saas/saas-pricing
+24. Viseron 3.7.0 and components, https://github.com/roflcoopter/viseron/releases/tag/v3.7.0 ; https://viseron.netlify.app/components-explorer
+25. Blue Iris, https://blueirissoftware.com/
+26. ONVIF Profile S deprecation, https://www.onvif.org/profiles/profile-s/profile-s-deprecation-qna/
+27. Home Assistant AI Task, https://www.home-assistant.io/integrations/ai_task/
+28. Nx Witness release notes, https://nxvms.com/download/other/releases (search index, page renders empty to fetchers, checked 2026-12-30)
+29. Nx enterprise guide, https://www.networkoptix.com/blog-unlisted/blog/what-are-the-best-enterprise-video-management-systems (search result, checked 2026-12-30); https://www.networkoptix.com/nx-witness
+30. Nx AI Manager, https://www.networkoptix.com/blog/nx-ai-manager-is-now-available-in-nx-witness-enterprise
+31. Milestone open platform, 13 March 2026, https://www.milestonesys.com/company/news/press-releases/open-platform-ai-native-era/
+32. BriefCam, https://www.milestonesys.com/products/briefcam
+33. Milestone comparison and Essential+ licensing pages, https://www.milestonesys.com/products/software/xprotect-comparison/ ; https://doc.milestonesys.com/en-US/bundle/doc1040_2025r1/page/content/standard_features/sf_mc/sf_licensing/mc_free.htm
+34. Genetec evidence and data protection, https://www.genetec.com/products/unified-security/omnicast/evidence-management ; https://www.genetec.com/products/unified-security/omnicast/data-protection
+35. Genetec Clearance, https://www.genetec.com/products/operations/clearance
+36. Frigate+, https://frigate.video/plus
+
+## Live streaming and transport
+
+Live view now belongs to zm-api. zm-next removed `output_webrtc`, `output_mse` and the Node signalling bridge on 13 September (`5c714e2`). June's advice to add WHEP and H.265 inside zm-next is void. zm-api has HLS, WebRTC over a WebSocket, WHEP (`d668d2c`, merged 24 October) and an RTSP server (`09ba9c1`). It takes video from zmc or a zm-next worker over one socket.
+
+H.265 over WebRTC is usable in Chrome and Safari where the device has hardware for it, but not in Firefox.[1][2][3] zm-api answers WHEP with `406` when the browser cannot take the camera's codec. Our main gaps are two-way audio, working low latency HLS, and browser testing of H.265.
+
+WHEP is still not an RFC. It is draft 05, under area director review.[4] RFC 9725 is WHIP, the publishing protocol.[5] zm-api's comments call WHEP "RFC 9725" (`src/handlers/whep.rs`, `src/streaming/live/whep.rs`), which needs correcting.
+
+**Findings**
+
+- **WHEP playback.** keep · effort low, impact medium · Built · `zm-api`
+  - Now: draft-ietf-wish-whep-05, proposed standard, revision requested by the area director.[4] go2rtc supports it.[6]
+  - For us: `POST /api/v3/live/{id}/webrtc/whep` with trickle and delete (`src/routes/live.rs`). zm-web still uses the WebSocket path (`src/streaming/webrtcManager.ts`), so WHEP serves outside players. Fix the RFC number.
+  - Changed since June: built in zm-api, not zm-next.
+- **H.264 and H.265 over WebRTC.** keep · effort low, impact high · Partly built · `zm-api`, `zm-web`
+  - Now: Chrome 136 added HEVC, hardware only, with no software fallback.[1][7] Safari 18 added the HEVC RTP payload.[2] MDN lists no other browser; Mozilla's request is still open.[3][8] Edge support is unconfirmed. The IETF HEVC WebRTC profile is draft 10.[9]
+  - For us: zm-api packetizes both and offers no video transcode (`src/streaming/live/webrtc.rs`). `docs/HEVC_WEBRTC_TASKS.md` records no browser verification. Test Chrome and Safari, and check that zm-web falls back cleanly on Firefox.
+  - Changed since June: the server side exists.
+- **HLS.** keep · effort low, impact medium · Built · `zm-api`
+  - Now: fragmented MP4 with `avc1` or `hvc1` video and AAC audio, 2 s segments by default. zm-web falls back to it from WebRTC.
+  - For us: G.711 audio is not muxed into HLS (`src/streaming/hls/segmenter.rs`).
+  - Changed since June: nothing.
+- **Low latency HLS.** watch · effort medium, impact low · Partly built · `zm-api`
+  - Now: WebRTC already covers the low latency case.
+  - For us: the playlist code and blocking reload exist, but the segmenter never produces parts (`parts: vec![]` in `hls/session.rs`) and the option is off by default. Finish it for iOS if needed, otherwise remove it.
+  - Changed since June: nothing.
+- **Live audio.** keep · effort low, impact medium · Built · `zm-api`
+  - Now: WebRTC browsers take Opus and G.711.
+  - For us: G.711 passes through and AAC is transcoded to Opus per viewer (`src/streaming/live/audio.rs`). The RTSP server sends video only (`src/streaming/rtsp/sdp.rs`); add audio.
+  - Changed since June: built.
+- **Two-way audio.** adopt now · effort high, impact high · Not built · `zm-next`, `zm-api`, `zm-web`
+  - Now: go2rtc does it for ONVIF Profile T RTSP and many vendor protocols, and 1.10 added WebRTC renegotiation for it.[6][10] Home Assistant and Scrypted offer it on some cameras.[11][12]
+  - For us: zm-next has only the socket message and a logging handler (`core/src/WorkerLink.cpp`, `docs/Two_Way_Audio.md`). zm-api and WHEP are send only. Pilot with go2rtc beside zm-api before writing a backchannel.
+  - Changed since June: not covered in June.
+- **go2rtc.** watch · effort low, impact medium · Not built (optional sidecar) · classic, `zm-api`
+  - Now: 1.11.0 (16 December), MIT, active. New: built-in AAC-LC and G.722 transcoding, FFmpeg over NUT pipes, a slim image, more two-way audio work.[13] The project had a long quiet spell in 2026 before this.[14]
+  - For us: classic ZoneMinder already plays through it (`Go2RTCEnabled`). zm-api no longer needs it for WHEP or restreaming. Keep it for odd cameras and two-way audio.
+  - Changed since June: releases resumed in October after a pause.
+- **RTSP restreaming.** keep · effort low, impact medium · Built · `zm-api`
+  - Now: players such as VLC and Home Assistant take a URL.
+  - For us: signed links, off by default (`src/streaming/rtsp/`).
+  - Changed since June: built.
+- **AV1.** watch · effort high, impact low · Not built · `zm-api`
+  - Now: Chrome and Firefox 136 and later take AV1 over WebRTC.[3] Safari decodes it only on hardware that supports it.[15]
+  - For us: zm-api does not transcode, so AV1 matters only when cameras send it.
+  - Changed since June: nothing important.
+- **Media over QUIC.** watch · effort high, impact low · Not built · `zm-api`
+  - Now: draft-ietf-moq-transport-23, not an RFC.[16] Cloudflare's relay is a free beta and recommends draft 18.[17] Safari 26.4 added WebTransport.[18]
+  - For us: nothing to build. A LAN recorder gains little over WebRTC.
+  - Changed since June: June cited a 2024 draft.
+- **zm-next WebRTC and MSE outputs.** skip · effort low, impact low · Removed · `zm-next`
+  - Now: removed in `5c714e2`.
+  - For us: keep streaming in one place. SVC layering is dropped with it.
+  - Changed since June: removed.
+
+**References**
+
+1. Chrome 136 beta, https://developer.chrome.com/blog/chrome-136-beta
+2. Safari 18 release notes, https://developer.apple.com/documentation/safari-release-notes/safari-18-release-notes
+3. MDN WebRTC codecs, https://developer.mozilla.org/en-US/docs/Web/Media/Guides/Formats/WebRTC_codecs
+4. WHEP draft, https://datatracker.ietf.org/doc/draft-ietf-wish-whep/
+5. RFC 9725, https://www.rfc-editor.org/rfc/rfc9725.txt
+6. go2rtc README, https://github.com/AlexxIT/go2rtc
+7. Intent to ship H.265 in WebRTC, https://groups.google.com/a/chromium.org/g/blink-dev/c/3h8lL8a377c
+8. Mozilla bug 2001016, https://bugzilla.mozilla.org/show_bug.cgi?id=2001016
+9. HEVC profile for WebRTC, https://datatracker.ietf.org/doc/draft-ietf-avtcore-hevc-webrtc/
+10. go2rtc 1.10.0, https://github.com/AlexxIT/go2rtc/releases/tag/v1.10.0
+11. Home Assistant 2026.12, https://www.home-assistant.io/blog/2026/12/02/release-202612/
+12. Scrypted camera report card, https://docs.scrypted.app/buyers-guide/report-card.html (search result, checked 2026-12-30)
+13. go2rtc 1.11.0, https://github.com/AlexxIT/go2rtc/releases/tag/v1.11.0
+14. go2rtc 1.11.0 blog, https://go2rtc.org/blog/2026/12/v1.11.0
+15. Can I use AV1 data, https://github.com/Fyrd/caniuse/blob/main/features-json/av1.json
+16. MoQ Transport draft, https://datatracker.ietf.org/doc/draft-ietf-moq-transport/
+17. Cloudflare MoQ, https://developers.cloudflare.com/moq/
+18. Safari 26.4 release notes, https://developer.apple.com/documentation/safari-release-notes/safari-26_4-release-notes
