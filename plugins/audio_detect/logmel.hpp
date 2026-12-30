@@ -7,14 +7,18 @@
 // PCM window into a [n_mels, n_frames] log-mel feature so audio_detect can drive
 // either model family. All parameters are configurable so the front-end can be
 // matched to whatever model is loaded (n_fft / hop / n_mels / fmin / fmax / log).
+// ced_config() and efficientat_config() are the exact settings of those two;
+// tests/reference_mel.hpp holds what the authors' own code gives.
 //
 // Pipeline: Hann-windowed frames -> radix-2 FFT -> power spectrum -> triangular
 // mel filterbank (HTK mel scale, optional Slaney area-normalization) -> log.
 // No external FFT/DSP dependency (small iterative Cooley-Tukey FFT below).
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <vector>
 
 namespace zm::audio {
@@ -29,7 +33,50 @@ struct MelConfig {
     float log_offset = 1e-6f;
     bool log10 = false;     // false: natural log; true: 10*log10 (dB-ish)
     bool slaney = false;    // Slaney area-normalize the mel filters
+
+    // What CED and EfficientAT need on top. Not in the plugin's own settings.
+    int win_length = 0;            // window shorter than n_fft, centred in it; 0 => n_fft
+    bool periodic_window = false;  // Hann over win_length, not win_length - 1
+    bool center = false;           // frame f is centred on f*hop; the ends are mirrored
+    float preemphasis = 0.f;       // y[i] = x[i+1] - preemphasis * x[i]
+    bool mel_triangles = false;    // filter slopes are straight in mel (Kaldi), not in Hz
+    float db_range = 0.f;          // raise values lower than this below the loudest; 0 => off
+    float add = 0.f, scale = 1.f;  // result = (log + add) * scale
 };
+
+// torchaudio's MelSpectrogram and AmplitudeToDB(top_db=120), as in CED's
+// feature_extraction_ced.py.
+inline MelConfig ced_config() {
+    MelConfig c;
+    c.sample_rate = 16000;
+    c.n_fft = 512;
+    c.hop_length = 160;
+    c.n_mels = 64;
+    c.log10 = true;
+    c.log_offset = 1e-10f;
+    c.periodic_window = true;
+    c.center = true;
+    c.db_range = 120.f;
+    return c;
+}
+
+// EfficientAT's models/preprocess.py (AugmentMelSTFT) as used for inference.
+inline MelConfig efficientat_config() {
+    MelConfig c;
+    c.sample_rate = 32000;
+    c.n_fft = 1024;
+    c.win_length = 800;
+    c.hop_length = 320;
+    c.n_mels = 128;
+    c.fmax = 15000.f;
+    c.log_offset = 1e-5f;
+    c.center = true;
+    c.preemphasis = 0.97f;
+    c.mel_triangles = true;
+    c.add = 4.5f;
+    c.scale = 0.2f;
+    return c;
+}
 
 inline bool is_pow2(int n) { return n > 0 && (n & (n - 1)) == 0; }
 
@@ -48,18 +95,20 @@ inline void fft_pow2(std::vector<float>& re, std::vector<float>& im) {
         if (i < j) { std::swap(re[i], re[j]); std::swap(im[i], im[j]); }
     }
     for (size_t len = 2; len <= N; len <<= 1) {
-        const float ang = -2.f * static_cast<float>(M_PI) / static_cast<float>(len);
-        const float wr = std::cos(ang), wi = std::sin(ang);
+        // In double: rounding piles up over the inner loop, and next to a loud sound
+        // it reached the quietest bands.
+        const double ang = -2.0 * M_PI / static_cast<double>(len);
+        const double wr = std::cos(ang), wi = std::sin(ang);
         for (size_t i = 0; i < N; i += len) {
-            float cwr = 1.f, cwi = 0.f;
+            double cwr = 1.0, cwi = 0.0;
             for (size_t k = 0; k < len / 2; ++k) {
                 const size_t a = i + k, b = i + k + len / 2;
                 const float ur = re[a], ui = im[a];
-                const float vr = re[b] * cwr - im[b] * cwi;
-                const float vi = re[b] * cwi + im[b] * cwr;
+                const float vr = static_cast<float>(re[b] * cwr - im[b] * cwi);
+                const float vi = static_cast<float>(re[b] * cwi + im[b] * cwr);
                 re[a] = ur + vr; im[a] = ui + vi;
                 re[b] = ur - vr; im[b] = ui - vi;
-                const float ncwr = cwr * wr - cwi * wi;
+                const double ncwr = cwr * wr - cwi * wi;
                 cwi = cwr * wi + cwi * wr;
                 cwr = ncwr;
             }
@@ -73,10 +122,12 @@ public:
         if (cfg_.fmax <= 0.f) cfg_.fmax = cfg_.sample_rate * 0.5f;
         nbins_ = cfg_.n_fft / 2 + 1;
         // Hann window.
-        window_.resize(cfg_.n_fft);
-        for (int i = 0; i < cfg_.n_fft; ++i)
-            window_[i] = 0.5f - 0.5f * std::cos(2.f * static_cast<float>(M_PI) * i /
-                                                (cfg_.n_fft - 1));
+        const int win = cfg_.win_length > 0 ? cfg_.win_length : cfg_.n_fft;
+        const int start = (cfg_.n_fft - win) / 2;
+        window_.assign(cfg_.n_fft, 0.f);
+        for (int i = 0; i < win; ++i)
+            window_[start + i] = 0.5f - 0.5f * std::cos(2.f * static_cast<float>(M_PI) * i /
+                                                        (cfg_.periodic_window ? win : win - 1));
         build_filterbank();
     }
 
@@ -85,27 +136,44 @@ public:
 
     // Compute the log-mel of `x` (n samples). Returns row-major [n_mels, n_frames]
     // (mel-major); out_frames is set to n_frames (0 if the window is shorter than
-    // one frame). Frames are non-centered: frame f spans [f*hop, f*hop + n_fft).
+    // one frame). Unless cfg.center, frame f spans [f*hop, f*hop + n_fft).
     std::vector<float> extract(const float* x, size_t n, int& out_frames) const {
         out_frames = 0;
-        if (!valid() || !x || static_cast<int>(n) < cfg_.n_fft) return {};
-        const int nf = 1 + static_cast<int>((n - cfg_.n_fft) / cfg_.hop_length);
+        if (!valid() || !x) return {};
+        std::vector<float> emphasised;
+        if (cfg_.preemphasis != 0.f && n > 0) {
+            emphasised.resize(--n);
+            for (size_t i = 0; i < n; ++i) emphasised[i] = x[i + 1] - cfg_.preemphasis * x[i];
+            x = emphasised.data();
+        }
+        const int len = static_cast<int>(n), pad = cfg_.center ? cfg_.n_fft / 2 : 0;
+        if (cfg_.center ? len <= pad : len < cfg_.n_fft) return {};
+        const int nf = 1 + (len + 2 * pad - cfg_.n_fft) / cfg_.hop_length;
         out_frames = nf;
         std::vector<float> mel(static_cast<size_t>(cfg_.n_mels) * nf, 0.f);
         std::vector<float> re(cfg_.n_fft), im(cfg_.n_fft), power(nbins_);
         for (int f = 0; f < nf; ++f) {
-            const size_t base = static_cast<size_t>(f) * cfg_.hop_length;
-            for (int i = 0; i < cfg_.n_fft; ++i) { re[i] = x[base + i] * window_[i]; im[i] = 0.f; }
+            const int base = f * cfg_.hop_length - pad;
+            for (int i = 0; i < cfg_.n_fft; ++i) {
+                int at = std::abs(base + i);              // mirrored before the start
+                if (at >= len) at = 2 * (len - 1) - at;   // and past the end
+                re[i] = x[at] * window_[i];
+                im[i] = 0.f;
+            }
             fft_pow2(re, im);
             for (int b = 0; b < nbins_; ++b) power[b] = re[b] * re[b] + im[b] * im[b];
             for (int m = 0; m < cfg_.n_mels; ++m) {
                 float acc = 0.f;
                 const auto& fb = filterbank_[m];
                 for (int b = 0; b < nbins_; ++b) acc += fb[b] * power[b];
-                const float v = cfg_.log10 ? 10.f * std::log10(acc + cfg_.log_offset)
-                                           : std::log(acc + cfg_.log_offset);
-                mel[static_cast<size_t>(m) * nf + f] = v;
+                acc += cfg_.log_offset;
+                const float v = cfg_.log10 ? 10.f * std::log10(acc) : std::log(acc);
+                mel[static_cast<size_t>(m) * nf + f] = (v + cfg_.add) * cfg_.scale;
             }
+        }
+        if (cfg_.db_range > 0.f) {
+            const float floor = *std::max_element(mel.begin(), mel.end()) - cfg_.db_range;
+            for (float& v : mel) v = std::max(v, floor);
         }
         return mel;
     }
@@ -117,9 +185,15 @@ private:
         filterbank_.assign(cfg_.n_mels, std::vector<float>(nbins_, 0.f));
         const float melMin = hz_to_mel(cfg_.fmin), melMax = hz_to_mel(cfg_.fmax);
         std::vector<float> hz(cfg_.n_mels + 2);
-        for (int i = 0; i < cfg_.n_mels + 2; ++i)
-            hz[i] = mel_to_hz(melMin + (melMax - melMin) * i / (cfg_.n_mels + 1));
-        auto bin_hz = [&](int b) { return b * static_cast<float>(cfg_.sample_rate) / cfg_.n_fft; };
+        for (int i = 0; i < cfg_.n_mels + 2; ++i) {
+            hz[i] = melMin + (melMax - melMin) * i / (cfg_.n_mels + 1);
+            if (!cfg_.mel_triangles) hz[i] = mel_to_hz(hz[i]);
+        }
+        // With mel_triangles, every "hz" here is in mel.
+        auto bin_hz = [&](int b) {
+            const float f = b * static_cast<float>(cfg_.sample_rate) / cfg_.n_fft;
+            return cfg_.mel_triangles ? hz_to_mel(f) : f;
+        };
         for (int m = 0; m < cfg_.n_mels; ++m) {
             const float lo = hz[m], ctr = hz[m + 1], hi = hz[m + 2];
             for (int b = 0; b < nbins_; ++b) {

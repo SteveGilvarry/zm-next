@@ -42,7 +42,8 @@
         "type": "string"
       },
       "default": [],
-      "description": "Names of the model's classes, in order."
+      "description": "Names of the model's classes, in order. Leave empty for a model with AudioSet's 527 classes.",
+      "$comment": "Empty: AudioSet's names (audioset_labels.hpp) if the model has 527 outputs, else class_<index>."
     },
     "top_k": {
       "type": "integer",
@@ -58,6 +59,7 @@
       "default": 1.0,
       "exclusiveMinimum": 0,
       "description": "How much sound the model hears each time.",
+      "$comment": "CED: 2 tells sounds apart better than 1; its published ONNX files fail above 10.1. EfficientAT: always at least 10, whatever the config says.",
       "x-advanced": true,
       "x-unit": "s"
     },
@@ -105,11 +107,13 @@
       "default": "waveform",
       "enum": [
         "waveform",
+        "ced",
+        "efficientat",
         "logmel"
       ],
-      "description": "What the model takes: waveform for models such as YAMNet, logmel for CED or EfficientAT.",
+      "description": "What the model takes. waveform: the sound itself, as YAMNet and the CED files its authors publish do. ced, efficientat: the spectrogram those models expect. logmel: a spectrogram with the settings below.",
       "x-advanced": true,
-      "$comment": "waveform for models such as YAMNet, logmel for CED or EfficientAT."
+      "$comment": "ced and efficientat are for an ONNX file that takes a spectrogram. They fix sample_rate, n_fft, hop_length, n_mels, fmin, fmax and the mel_* keys, whatever the config says."
     },
     "n_fft": {
       "type": "integer",

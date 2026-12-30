@@ -1,7 +1,8 @@
 // audio_detect: ONNX audio-event classifier plugin (ONNX Runtime C++ API).
 //
 // Classifies the audio stream into events (glass break, scream, dog bark,
-// alarm, gunshot, ...) using a YAMNet-style ONNX waveform classifier.
+// alarm, gunshot, ...) using an ONNX classifier that takes the waveform (YAMNet
+// and the published CED files) or its log-mel spectrogram (CED, EfficientAT).
 //
 // Receives COMPRESSED AUDIO frames (hw_type == ZM_FRAME_COMPRESSED) on the
 // configured `audio_stream_id`, decodes them with FFmpeg, resamples to mono
@@ -17,16 +18,19 @@
 // is expected and correct.
 
 #include "audio_topk.hpp"
+#include "audioset_labels.hpp"
 #include "logmel.hpp"
 
 #include <onnxruntime_cxx_api.h>
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdint>
 #include <cstring>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -63,11 +67,12 @@ struct AudioDetectCtx {
     double hopSec = 0.5;
     float confThreshold = 0.4f;
     int topK = 3;
-    std::vector<std::string> labels; // class index -> label; empty -> class_<id>
+    std::vector<std::string> labels; // class index -> label; empty -> AudioSet's or class_<id>
 
-    // Input front-end: "waveform" (YAMNet-style, raw samples) or "logmel"
-    // (CED / EfficientAT — a log-mel spectrogram). For logmel, `mel` is built in
-    // start() from the mel_* config and runWindow() feeds [.., n_mels, n_frames].
+    // Input front-end: "waveform" (YAMNet-style, raw samples) or a log-mel
+    // spectrogram, for which `mel` is built in start() and runWindow() feeds
+    // [.., n_mels, n_frames]. "ced" and "efficientat" use those models' fixed
+    // settings, "logmel" the mel_* config.
     bool useLogMel = false;
     zm::audio::MelConfig melCfg;
     std::unique_ptr<zm::audio::MelExtractor> mel;
@@ -104,9 +109,12 @@ struct AudioDetectCtx {
     bool warnedRun = false;
 };
 
-const char* labelName(const AudioDetectCtx* ctx, int id, std::string& scratch) {
+const char* labelName(const AudioDetectCtx* ctx, int id, size_t numClasses, std::string& scratch) {
     if (id >= 0 && id < static_cast<int>(ctx->labels.size())) {
         return ctx->labels[id].c_str();
+    }
+    if (ctx->labels.empty() && numClasses == std::size(zm::audio::kAudioSetLabels)) {
+        return zm::audio::kAudioSetLabels[id];
     }
     scratch = "class_" + std::to_string(id);
     return scratch.c_str();
@@ -353,7 +361,7 @@ void runWindow(AudioDetectCtx* ctx, const zm_frame_hdr_t* hdr) {
             for (const auto& [idx, score] : top) {
                 std::string scratch;
                 json e;
-                e["label"] = labelName(ctx, idx, scratch);
+                e["label"] = labelName(ctx, idx, numClasses, scratch);
                 e["confidence"] = score;
                 events.push_back(std::move(e));
             }
@@ -403,13 +411,16 @@ static int audio_detect_start(zm_plugin_t* plugin, zm_host_api_t* host,
             }
             ctx->modelPath = j.value("model_path", std::string());
             ctx->sampleRate = j.value("sample_rate", 16000);
+            if (ctx->sampleRate <= 0) ctx->sampleRate = 16000;
             ctx->windowSec = j.value("window_sec", 1.0);
             ctx->hopSec = j.value("hop_sec", 0.5);
             ctx->confThreshold = j.value("conf_threshold", 0.4f);
             ctx->topK = j.value("top_k", 3);
             if (j.contains("labels") && j["labels"].is_array())
                 ctx->labels = j["labels"].get<std::vector<std::string>>();
-            ctx->useLogMel = (j.value("input_type", std::string("waveform")) == "logmel");
+            const auto inputType = j.value("input_type", std::string("waveform"));
+            ctx->useLogMel = inputType != "waveform";
+            ctx->melCfg.sample_rate = ctx->sampleRate;
             ctx->melCfg.n_fft = j.value("n_fft", 512);
             ctx->melCfg.hop_length = j.value("hop_length", 160);
             ctx->melCfg.n_mels = j.value("n_mels", 64);
@@ -418,12 +429,27 @@ static int audio_detect_start(zm_plugin_t* plugin, zm_host_api_t* host,
             ctx->melCfg.log_offset = j.value("mel_log_offset", 1e-6f);
             ctx->melCfg.log10 = j.value("mel_log10", false);
             ctx->melCfg.slaney = j.value("mel_slaney", false);
+            // These models fix every setting above, the sample rate included.
+            if (inputType == "ced") {
+                ctx->melCfg = zm::audio::ced_config();
+            } else if (inputType == "efficientat") {
+                ctx->melCfg = zm::audio::efficientat_config();
+                // Trained on 10 s clips. On 1 to 3 s it gives wrong labels at confidence 1.0.
+                if (ctx->windowSec < 10.0) {
+                    ZM_LOG_WARN("audio_detect: EfficientAT needs 10 s of sound; using window_sec 10, not %g",
+                                ctx->windowSec);
+                    ctx->windowSec = 10.0;
+                }
+            } else if (inputType != "waveform" && inputType != "logmel") {
+                ZM_LOG_ERROR("audio_detect: unknown input_type '%s'; using waveform", inputType.c_str());
+                ctx->useLogMel = false;
+            }
+            if (ctx->useLogMel) ctx->sampleRate = ctx->melCfg.sample_rate;
         } catch (const std::exception& e) {
             ZM_LOG_ERROR("audio_detect: failed to parse config: %s", e.what());
         }
     }
 
-    if (ctx->sampleRate <= 0) ctx->sampleRate = 16000;
     if (ctx->windowSec <= 0.0) ctx->windowSec = 1.0;
     if (ctx->hopSec <= 0.0) ctx->hopSec = ctx->windowSec;
     ctx->windowSamples =
@@ -431,9 +457,8 @@ static int audio_detect_start(zm_plugin_t* plugin, zm_host_api_t* host,
     ctx->hopSamples = static_cast<size_t>(ctx->hopSec * ctx->sampleRate);
     if (ctx->windowSamples == 0) ctx->windowSamples = 1;
 
-    // Build the log-mel front-end (CED/EfficientAT). Uses the model's sample rate.
+    // Build the log-mel front-end.
     if (ctx->useLogMel) {
-        ctx->melCfg.sample_rate = ctx->sampleRate;
         ctx->mel = std::make_unique<zm::audio::MelExtractor>(ctx->melCfg);
         if (!ctx->mel->valid()) {
             ZM_LOG_ERROR("audio_detect: invalid log-mel config (n_fft must be power of 2); "
@@ -444,6 +469,8 @@ static int audio_detect_start(zm_plugin_t* plugin, zm_host_api_t* host,
             ZM_LOG_INFO("audio_detect: log-mel front-end (n_fft=%d hop=%d n_mels=%d sr=%d)",
                         ctx->melCfg.n_fft, ctx->melCfg.hop_length, ctx->melCfg.n_mels,
                         ctx->sampleRate);
+            // A shorter window gives no spectrum, and its sound would pile up.
+            ctx->windowSamples = std::max(ctx->windowSamples, static_cast<size_t>(ctx->melCfg.n_fft));
         }
     }
 

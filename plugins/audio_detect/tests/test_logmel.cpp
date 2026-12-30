@@ -1,6 +1,7 @@
 // Unit tests for the pure log-mel front-end (logmel.hpp). No ONNX/FFmpeg needed.
 
 #include "logmel.hpp"
+#include "reference_mel.hpp"
 
 #include <gtest/gtest.h>
 
@@ -16,7 +17,51 @@ std::vector<float> tone(int n, float freq, int sr) {
         x[i] = std::cos(2.f * static_cast<float>(M_PI) * freq * i / sr);
     return x;
 }
+
+// The signal tools/audio_reference.py gave the authors' code: loud noise with a
+// 1 kHz tone, then silence, then quiet noise.
+std::vector<float> reference_signal(int n, int sr) {
+    std::vector<float> x(n, 0.f);
+    uint32_t s = 1;
+    for (int i = 0; i < n; ++i) {
+        s = (s * 1103515245u + 12345u) & 0x7FFFFFFFu;
+        const double noise = (s >> 16) / 16384.0 - 1.0;
+        if (i < n * 3 / 8) x[i] = static_cast<float>(0.5 * noise + 0.4 * std::sin(2 * M_PI * 1000 * i / sr));
+        else if (i >= n * 13 / 16) x[i] = static_cast<float>(0.01 * noise);
+    }
+    return x;
+}
+
+void expect_matches(const MelConfig& c, const float* want, int mels, int frames, int n, float tolerance) {
+    MelExtractor mx(c);
+    ASSERT_TRUE(mx.valid());
+    const auto x = reference_signal(n, c.sample_rate);
+    int got_frames = 0;
+    const auto got = mx.extract(x.data(), x.size(), got_frames);
+    ASSERT_EQ(got_frames, frames);
+    ASSERT_EQ(got.size(), static_cast<size_t>(mels) * frames);
+    for (size_t i = 0; i < got.size(); ++i)
+        ASSERT_NEAR(got[i], want[i], tolerance) << "band " << i / frames << " frame " << i % frames;
+}
 }  // namespace
+
+// In decibels.
+TEST(LogMelReference, CedMatchesTheAuthorsFrontEnd) {
+    expect_matches(ced_config(), k_ced, k_ced_mels, k_ced_frames, 1600, 0.01f);
+}
+
+// In the model's normalised units, a natural log divided by 5.
+TEST(LogMelReference, EfficientAtMatchesTheAuthorsFrontEnd) {
+    expect_matches(efficientat_config(), k_efficientat, k_efficientat_mels, k_efficientat_frames, 3200, 0.001f);
+}
+
+TEST(LogMelReference, WindowTooShortToMirrorYieldsNoFrames) {
+    MelExtractor mx(ced_config());
+    std::vector<float> x(256, 0.1f);   // mirroring half a frame needs one sample more
+    int frames = -1;
+    EXPECT_TRUE(mx.extract(x.data(), x.size(), frames).empty());
+    EXPECT_EQ(frames, 0);
+}
 
 TEST(LogMel, FftPeaksAtSignalBin) {
     const size_t N = 64;
