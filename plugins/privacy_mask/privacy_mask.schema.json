@@ -100,6 +100,14 @@
       "x-advanced": true,
       "$comment": "What to do with a frame that cannot be masked. One whose size matches neither the decoder's announcement nor frame_width and frame_height is blacked out whole; one whose pixels are not in host memory (a GPU surface) is dropped. \"pass\" forwards both unmasked."
     },
+    "plan": {
+      "type": "string",
+      "title": "Plan file",
+      "description": "Only for a recording: a file that says what to hide on each picture. A picture it leaves out is hidden whole.",
+      "default": "",
+      "x-server": true,
+      "$comment": "Written by zm-redact. The format is in mask_plan.hpp."
+    },
     "regions": {
       "type": "array",
       "title": "Areas",
@@ -220,6 +228,9 @@
     }
   },
   "x-not-config": [
+    "all",
+    "boxes",
+    "frames",
     "bbox",
     "confidence",
     "event",

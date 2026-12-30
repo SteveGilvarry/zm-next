@@ -217,7 +217,9 @@ optional with the defaults shown. Common keys:
   skipped or missed detections), `person_region` ("body" | "head"; head masks
   the top `head_fraction`, 0.3, of person boxes). Logs `privacy_mask stats`
   (frames/masked/boxes) every 500 frames and on stop. A frame the detectors
-  miss for longer than `hold_ms` passes unmasked.
+  miss for longer than `hold_ms` passes unmasked. `plan` names a file with the
+  boxes to cover on each frame of a recording; a frame the file leaves out is
+  covered whole. `zm-redact` writes it, see `docs/Redacted_Export.md`.
 
   **Prefer masks drawn by the camera** (`docs/ONVIF_Integration.md`): every
   stream then arrives masked and nothing here has to decode or encode. Use this
