@@ -170,6 +170,15 @@ void forwardFrame(DetectOnnxCtx* ctx, const void* buf, size_t size) {
     }
 }
 
+// Tell the pipeline which kind of model this stage reads, or why it has none.
+void publishLoaded(DetectOnnxCtx* ctx, const std::string& format, const std::string& error) {
+    if (!ctx->host || !ctx->host->publish_evt) return;
+    json e = {{"type", "detector_loaded"}, {"plugin", "detect_onnx"}};
+    if (error.empty()) e["model_format"] = format;
+    else e["error"] = error;
+    ctx->host->publish_evt(ctx->hostCtx, e.dump(-1, ' ', false, json::error_handler_t::replace).c_str());
+}
+
 } // namespace
 
 extern "C" {
@@ -348,10 +357,12 @@ static int detect_onnx_start(zm_plugin_t* plugin, zm_host_api_t* host, void* hos
             ctx->model = zm::detect::identify(*ctx->session, ctx->net, ctx->modelFormat);
             ZM_LOG_INFO("detect_onnx: loaded model '%s' (%s net=%d ep=%s)", ctx->modelPath.c_str(),
                         zm::detect::family_name(ctx->model.family), ctx->net, ctx->ep.c_str());
+            publishLoaded(ctx, zm::detect::family_name(ctx->model.family), "");
         } catch (const std::exception& e) {
             ZM_LOG_ERROR("detect_onnx: failed to load model '%s': %s (running as pass-through)",
                          ctx->modelPath.c_str(), e.what());
             ctx->session.reset();
+            publishLoaded(ctx, "", e.what());
         }
     } else if (!ctx->engineReady && !ctx->remote) {
         ZM_LOG_WARN("detect_onnx: no model_path configured; running as pass-through");

@@ -12,7 +12,8 @@
   "x-events": {
     "in": [],
     "out": [
-      "detection"
+      "detection",
+      "detector_loaded"
     ]
   },
   "x-frames": {

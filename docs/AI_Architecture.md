@@ -145,6 +145,10 @@ while the recording and live view are the main stream, so scale by
 `class_filter` (ids), `class_names` (default COCO-80), `stream_filter`. Export a
 model with `yolo export model=yolo26n.pt format=onnx` (NMS-free `[1,300,6]`).
 
+When its model has loaded it also emits `{"type":"detector_loaded","plugin":"detect_onnx",
+"model_format":"nms_free"|"d_fine"|"rf_detr"|"yolox"}`, or `error` with the reason in place of
+`model_format`. `zm-redact` reads this. `WorkerLink` forwards it like any event it has no code for.
+
 ### describe_vlm (scene understanding)
 Pass-through PROCESS node; on a cadence it JPEG-encodes the latest frame and POSTs
 to an OpenAI-compatible VLM server, publishing
