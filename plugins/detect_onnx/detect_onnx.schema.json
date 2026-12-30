@@ -3,7 +3,7 @@
   "title": "detect_onnx",
   "description": "Runs an ONNX object detection model on decoded frames and publishes detection events, with optional ReID embeddings.",
   "x-plugin-kind": "detect_onnx",
-  "x-plugin-version": "1.0.0",
+  "x-plugin-version": "1.1.0",
   "x-ui": {
     "label": "Object detection on decoded video",
     "group": "detect",

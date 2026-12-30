@@ -3,7 +3,7 @@
   "title": "decode_detect",
   "description": "Decodes video on the GPU, or on the CPU for a small stream with zm-infer, applies an optional motion gate and runs object detection in a single stage, publishing detection events.",
   "x-plugin-kind": "decode_detect",
-  "x-plugin-version": "1.0.0",
+  "x-plugin-version": "1.1.0",
   "x-ui": {
     "label": "Object detection",
     "group": "detect",
