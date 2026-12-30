@@ -166,7 +166,7 @@ sudo apt install ./dist/ubuntu-24.04/zm-next_*.deb ./dist/ubuntu-24.04/zm-next-p
 | Package | What is in it |
 |---|---|
 | `zm-next` | `zm-core`, the plugins that need no ONNX Runtime, and a drop-in that points zm-api at `/usr/lib/zm-next/zm-core` |
-| `zm-next-plugins-ai` | The detectors and ONNX Runtime. Models are not included. |
+| `zm-next-plugins-ai` | The detectors and ONNX Runtime. Models are not included. `/usr/share/zm-next/fetch_ced.py` downloads the sound one. |
 | `zm-next-dev` (`zm-next-devel` as an rpm) | The plugin dev kit ([sdk/README.md](sdk/README.md)) |
 
 FFmpeg is not in the packages. They use the one ZoneMinder uses on that system, 6.1 or later: the

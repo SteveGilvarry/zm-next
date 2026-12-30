@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Download the CED sound model that audio_detect can run, and check it.
 
-  tools/fetch_ced.py [mini|tiny] [--dest DIR]
+  fetch_ced.py [mini|tiny] [--dest DIR]
 
 CED names 527 kinds of sound, such as a scream, breaking glass or a dog. mini is the
 better one (49.0 mAP on AudioSet), tiny the faster (48.1). The files are the authors' own,
 from https://huggingface.co/mispeech, under the Apache-2.0 licence. zm-next ships neither.
-pipelines/sound_alert.template.json shows the settings.
+pipelines/sound_alert.template.json in the source tree shows the settings.
 """
 
 import argparse

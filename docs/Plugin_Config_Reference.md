@@ -324,8 +324,8 @@ optional with the defaults shown. Common keys:
     `n_mels` (64), `fmin` (0), `fmax` (0=sr/2), `mel_log_offset` (1e-6), `mel_log10` (false) and
     `mel_slaney` (false). `ced` and `efficientat` ignore these and `sample_rate`.
 
-  To use CED, run `tools/fetch_ced.py` (Apache-2.0, 11 MB, about 8 ms per 2 s
-  window on one desktop CPU core) and set:
+  To use CED, run `tools/fetch_ced.py`, or `/usr/share/zm-next/fetch_ced.py` from the Linux
+  packages (Apache-2.0, 11 MB, about 8 ms per 2 s window on one desktop CPU core), and set:
 
   ```json
   { "model_path": "/path/to/ced-mini.onnx", "window_sec": 2.0, "hop_sec": 1.0 }
