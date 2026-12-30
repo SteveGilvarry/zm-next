@@ -201,11 +201,12 @@ optional with the defaults shown. Common keys:
 
 ## Pre-filter / motion
 - **motion_gate** — `downscale` (4), `pixel_threshold` (20),
-  `min_changed_pixels` (50), `cooldown_frames` (15), `gate` (true),
-  `frame_width`/`frame_height`, `stream_filter`. In front of a detector, also set:
-  - `background_seconds` (0 = off; 2 suits most cameras): also compare each picture with an average
-    of about the last this many seconds. Against the picture before alone, someone small or slow
-    never opens the gate.
+  `min_changed_pixels` (0 = something that moves, however small a part of the picture, looked for 5
+  times a second; a number is how many samples must change in the whole picture), `cooldown_frames` (15), `gate` (true),
+  `frame_width`/`frame_height`, `stream_filter`, and:
+  - `background_seconds` (0 = off; only with a `min_changed_pixels` of your own): also compare each
+    picture with an average of about the last this many seconds. Against the picture before alone,
+    someone small or slow never opens the gate then.
   - `probe_interval` (0 = never; seconds): let a picture through this long after the last one, though
     nothing moved. Use it with the detector's `still_after`, or a parked car is reported each time.
     With the detector's `confirm_looks` the gate also stays open for `cooldown_frames` when a

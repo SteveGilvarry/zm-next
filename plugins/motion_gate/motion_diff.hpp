@@ -3,8 +3,11 @@
 // Pure, dependency-free luma-diff helpers for the lightweight motion gate.
 // Kept separate from the plugin so they can be unit-tested without the ABI.
 
+#include "../common/movers.hpp"
+
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <vector>
 
 namespace zm::motiongate {
@@ -62,6 +65,12 @@ public:
         const double since = t - last_;
         last_ = t;
         int n = previous_.empty() ? -1 : count_changed(previous_, cur, threshold);
+        mask_.assign(cur.size(), 0);
+        if (n > 0)
+            for (size_t i = 0; i < cur.size(); ++i)
+                if (apart(cur[i], previous_[i], threshold))
+                    mask_[i] = older_.size() == cur.size() && !apart(cur[i], older_[i], threshold) ? motion::kBack : motion::kFresh;
+        older_.swap(previous_);
         previous_ = cur;
         if (seconds_ <= 0) return n;
         if (average_.size() != cur.size() || since < 0) {   // since: the camera's clock restarted
@@ -79,10 +88,15 @@ public:
         return far > n ? far : n;
     }
 
+    // For motion::Movers: which samples of the last picture differ from the one before.
+    std::vector<uint8_t>& mask() { return mask_; }
+
 private:
+    static bool apart(uint8_t a, uint8_t b, int threshold) { return std::abs(static_cast<int>(a) - static_cast<int>(b)) > threshold; }
+
     double seconds_;
     double last_ = 0;
-    std::vector<uint8_t> previous_;
+    std::vector<uint8_t> previous_, older_, mask_;
     std::vector<float> average_;
 };
 

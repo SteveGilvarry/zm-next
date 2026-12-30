@@ -3,7 +3,7 @@
   "title": "motion_gate",
   "description": "Passes decoded frames on only while something moves, and publishes motion events.",
   "x-plugin-kind": "motion_gate",
-  "x-plugin-version": "1.2.0",
+  "x-plugin-version": "1.3.0",
   "x-ui": {
     "label": "Motion gate",
     "group": "motion",
@@ -56,7 +56,7 @@
       "title": "Also compare with the last",
       "default": 0,
       "minimum": 0,
-      "description": "Compare each picture with an average of the last seconds as well as the one before. Notices small and slow things. 0 only uses the one before.",
+      "description": "For a number of changed pixels of your own: compare each picture with an average of the last seconds as well as the one before. Notices small and slow things.",
       "x-unit": "s",
       "$comment": "Time constant of a running average. A frame moves when it differs enough from the frame before or from the average. The gate stays open for a second or two times this long after something stopped or left."
     },
@@ -71,9 +71,11 @@
     "min_changed_pixels": {
       "type": "integer",
       "title": "Changed pixels needed",
-      "default": 50,
+      "default": 0,
       "minimum": 0,
-      "description": "How many points must change. Lower notices smaller things."
+      "description": "How many points must change in the whole picture. 0 lets zm-next choose: something that moves counts, however small the part of the picture.",
+      "x-auto": 0,
+      "$comment": "0: looks 5 times a second for a group of 3 touching points that differ from the look before, near where there was one in that look too, or one of 1/400 of the points at once. background_seconds has no part in it, or a branch that sways would hold the gate open."
     },
     "cooldown_frames": {
       "type": "integer",
