@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Writes picky_box.onnx, for tests/integration/redact_export.py (needs `pip install onnx`).
 
-Like mean_box.onnx, one box at the top left that it is as sure of as the picture is
-bright. But running it fails on a picture that is mostly red.
+Like mean_box.onnx, one box at the top that it is as sure of as the picture is
+bright. The brighter the picture, the further to the right the box is. Running it fails
+on a picture that is mostly red.
 """
 import os
 
@@ -27,7 +28,7 @@ graph = h.make_graph(
     [
         h.make_tensor("red", T.FLOAT, [3], [1.5, 0, -1.5]),
         h.make_tensor("zero", T.FLOAT, [1], [0]),
-        h.make_tensor("scale", T.FLOAT, [1, 1, 6], [0, 0, 0, 0, 1, 0]),
+        h.make_tensor("scale", T.FLOAT, [1, 1, 6], [500, 0, 500, 0, 1, 0]),
         h.make_tensor("offset", T.FLOAT, [1, 1, 6], [0, 0, 10, 10, 0, 0]),
     ],
 )

@@ -26,7 +26,11 @@ zm-redact job.json      # or - to read the job from stdin
    plan covers it, it must be black in brightness and in both colour planes, or be made of flat blocks
    for `pixelate`.
 5. **Look again.** The detector looks once more, now at one picture of every second of the finished
-   copy. If it is sure of a person who is mostly in the open and not a kept one, the plan was wrong.
+   copy. If it is sure of someone who is mostly in the open and not a kept one, they are covered too,
+   five seconds either way, and the copy is made and checked again. That is not always a person: a
+   detector can see one in a thing that stands there, or in the black shapes. The job fails if it finds
+   someone in many places (more than one for every ten pictures it looks at), because then the plan is
+   wrong, or if it still finds someone in the third copy.
 
 The copy gets its name only after both checks. If any step fails, the job fails and leaves no copy. The
 same goes when the program is told to stop.
@@ -187,7 +191,8 @@ the `frames` that show it).
 
 An export's result has `file`, `bytes`, `frames`, `seconds`, `frames_covered_in_part`,
 `frames_covered_whole`, `unchecked_frames` (a detector failed on them), `lost_frames` (they could not be
-decoded, so they are not in the copy), `second_look_frames` (how many pictures the second look saw), a
+decoded, so they are not in the copy), `second_look_frames` (how many pictures the second look saw), `second_look_found` (in how many
+places it found someone, who is covered in the new copy), a
 `warning` when a kept one is all there is and nothing is covered, `kept` (each kept `number` and `shown`, the share of its
 boxes left visible, 0 to 1), `plates_covered_by` (`plate`, `vehicle` or null), `occupants_covered`,
 `sound`, and `models` with the file name and SHA-256 of each model. The object model also has its

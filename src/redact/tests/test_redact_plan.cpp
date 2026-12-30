@@ -377,6 +377,20 @@ TEST(RedactPlan, AWeakBoxOnTheKeptPersonDoesNotHoldOffAGuess) {
     EXPECT_FALSE(covers(out[51], 650, 400));
 }
 
+// The second look at the copy found someone the first one had missed.
+TEST(RedactPlan, WhoIsFoundLaterIsCoveredAndTheNumbersStay) {
+    Scan s = empty_scan(200);
+    walk(s, 1, 0, 199, 100, 300, 0);
+    const auto tracks = number_tracks(s, {});
+    EXPECT_FALSE(covers(plan_cover(s, people({1}), {})[100], 740, 400));
+    add_found(s, {{100, Kind::Person, 0, {700, 300, 80, 200}, 0.6f}}, 1);
+    const auto out = plan_cover(s, people({1}), {});
+    for (const int f : {60, 90, 100, 110, 140}) EXPECT_TRUE(covers(out[f], {700, 300, 80, 200})) << f;
+    EXPECT_FALSE(covers(out[199], 740, 400));
+    EXPECT_FALSE(covers(out[100], 140, 400)) << "the kept person still shows";
+    EXPECT_EQ(scan_number_at(s, 100, 1), 1);
+}
+
 TEST(RedactPlan, SaysHowMuchOfTheKeptPersonShows) {
     Scan s = empty_scan(60);
     walk(s, 1, 0, 19, 100, 300, 0);

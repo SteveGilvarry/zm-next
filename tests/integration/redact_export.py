@@ -216,13 +216,24 @@ with tempfile.TemporaryDirectory() as tmp:
     for style in "solid", "pixelate":
         end = run(job, exe=exe, input=str(busy), style=style)
         check(end["event"] == "error" and "the copy shows something" in end["message"], f"{style}: {end}")
-    # And one that follows a wrong plan: the scan says that nobody is there for a while.
+    # And one that follows a wrong plan: the scan says that nobody is there after a while.
     end = run(job, task="preview", output_dir=str(tmp / "preview"), scan_file=str(scan), input=str(busy))
     wrong = json.loads(scan.read_text())
     wrong["looks"] = wrong["looks"][:1]
     scan.write_text(json.dumps(wrong))
+    # In one place: they are covered in a second copy.
     end = run(job, scan_file=str(scan), input=str(busy))
-    check(end["event"] == "error" and "still finds a person" in end["message"], f"a wrong plan: {end}")
+    check(end["event"] == "done" and end["result"]["second_look_found"] == 1, f"someone missed: {end}")
+    check(max(luma(out / end["result"]["file"], 8, 8)) < 30, "they are covered throughout")
+    # In a new place every second, the job fails.
+    moving = tmp / "moving.mp4"
+    ffmpeg("-f", "lavfi", "-i", f"color=c=white:s={SIZE}x{SIZE}:r={FPS}:d=6", "-vf", "fade=in:d=6", "-c:v", "libx264", "-pix_fmt", "yuv420p", moving)
+    end = run(job, task="preview", output_dir=str(tmp / "preview"), scan_file=str(scan), input=str(moving), objects=picky)
+    wrong = json.loads(scan.read_text())
+    wrong["looks"] = wrong["looks"][:1]
+    scan.write_text(json.dumps(wrong))
+    end = run(job, scan_file=str(scan), input=str(moving), objects=picky)
+    check(end["event"] == "error" and "still finds someone" in end["message"], f"a wrong plan: {end}")
     check(not list(out.iterdir()), "and nothing is left behind, not even the last job's copy")
 
     print("[9] stopping it, and nobody to tell")

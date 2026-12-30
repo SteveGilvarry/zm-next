@@ -551,6 +551,8 @@ json preview(const Job& job, Scan& scan, const std::vector<Track>& tracks, Repor
 
 // ---- the second pass ---------------------------------------------------------
 
+constexpr int kMostCopies = 3;      // made before the job fails, if the second look keeps finding someone
+constexpr double kMostFound = 0.1;  // places where it may find someone, for each picture it looks at
 constexpr double kMostOpen = 0.5;   // of a person the second look finds: the detector also sees people in black shapes
 
 bool hides(const Choice& choice, Kind kind) {
@@ -660,10 +662,15 @@ void verify(const Job& job, const std::string& file, const Masked& masked, const
     check.finish();
 }
 
+struct Second {
+    int64_t pictures = 0;      // looked at
+    std::vector<Look> found;   // in the open, and not on a kept one
+};
+
 // The plan can be wrong, and then a copy that follows it is too. So look for what must
 // be hidden once more, in the finished copy: on a picture of every second, with the
-// same detector. Returns how many pictures it looked at.
-int64_t look_again(const Job& job, const std::string& file, const fs::path& work, const Masked& masked, const Scan& scan,
+// same detector.
+Second look_again(const Job& job, const std::string& file, const fs::path& work, const Masked& masked, const Scan& scan,
                    const std::vector<Cover>& plan, const Choice& choice, const std::string& format, const Rules& rules, Report& report) {
     const std::string sample = (work / "sample.part").string();
     const std::vector<int> places = write_sample(file, sample);
@@ -678,7 +685,7 @@ int64_t look_again(const Job& job, const std::string& file, const fs::path& work
 
     std::mutex mutex;
     size_t checked = 0;
-    std::string trouble;
+    std::vector<Look> found;
     Watch watch;
     watch.checked = [&](const std::string&, const zm_frame_hdr_t&) {
         std::lock_guard<std::mutex> lock(mutex);
@@ -695,16 +702,14 @@ int64_t look_again(const Job& job, const std::string& file, const fs::path& work
             const auto kind = kLabels.find(d.value("label", std::string()));
             if (kind == kLabels.end() || !hides(choice, kind->second)) continue;
             const auto b = d.at("bbox").get<std::vector<float>>();
-            Box box{b.at(0), b.at(1), b.at(2), b.at(3)};
-            if (kind->second == Kind::Person && !choice.people) box = detail::head_of(box);
+            const Box whole{b.at(0), b.at(1), b.at(2), b.at(3)};
+            const Box box = kind->second == Kind::Person && !choice.people ? detail::head_of(whole) : whole;
             const double open = share_open(box, may_show(scan, plan[frame], kept[frame], rules));
-            std::fprintf(stderr, "zm-redact: second look: %s %.2f on frame %d, %.0f%% of it in the open\n", kind->first.c_str(),
-                         d.value("confidence", 0.f), frame, 100 * open);
+            std::fprintf(stderr, "zm-redact: second look: %s %.2f at %.0f,%.0f, %.0f by %.0f on frame %d, %.0f%% of it in the open\n",
+                         kind->first.c_str(), d.value("confidence", 0.f), box.x, box.y, box.w, box.h, frame, 100 * open);
             if (open <= kMostOpen) continue;
             std::lock_guard<std::mutex> lock(mutex);
-            if (trouble.empty())
-                trouble = "the detector still finds a " + kind->first + " in the copy, at " +
-                          std::to_string(scan.seconds(0, frame)) + " seconds";
+            found.push_back({frame, kind->second, 0, whole, d.value("confidence", 0.f)});
         }
     };
     json cfg = object_settings(job, format, scan.width, scan.height);
@@ -714,11 +719,10 @@ int64_t look_again(const Job& job, const std::string& file, const fs::path& work
                                                                           json::array({node("detect_onnx", cfg)}), 16)})), watch);
     std::fprintf(stderr, "zm-redact: the second look took %.1f seconds\n",
                  std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count());
-    if (!trouble.empty()) fail(trouble);
     // The detector can fail on a picture now and then, as in the first pass.
     if (!checked || static_cast<double>(places.size() - checked) > std::max(1.0, kMostUnchecked * static_cast<double>(places.size())))
         fail("the second look at the copy saw only " + std::to_string(checked) + " of " + std::to_string(places.size()) + " pictures");
-    return static_cast<int64_t>(checked);
+    return {static_cast<int64_t>(checked), std::move(found)};
 }
 
 // ---- what the job records ----------------------------------------------------
@@ -799,24 +803,44 @@ json run(const Job& job, Report& report) {
         if (n < 1 || n > static_cast<int>(tracks.size())) fail("there is no track " + std::to_string(n) + " to keep visible");
     Choice choice = job.choice;
     choice.plates_by_vehicle = choice.plates && !needed.count("lpr");
-    const auto plan = plan_cover(s.scan, choice, rules);
+    auto plan = plan_cover(s.scan, choice, rules);
     if (std::all_of(plan.begin(), plan.end(), [](const Cover& c) { return !c.all && c.boxes.empty(); })) {
         if (choice.keep.empty()) fail("nothing to cover was found in the recording, so there is no copy");
         result["warning"] = "nothing is covered: what is kept is all that was found";
     }
 
+    // Who the second look finds is covered too, in a new copy. A detector can see someone
+    // in a thing that stands there or in the black shapes, so this is not always a person.
+    // Many in different places mean that the plan is wrong.
     const fs::path work = fs::path(job.output_dir) / "work";
-    fs::remove_all(work);
-    fs::create_directories(work);
-    const Masked masked = mask(job, s.scan, plan, work, report);
-    report.progress("write", 0.9, 0.92, 0);
-    // It gets its name only when it has been checked.
-    const fs::path unchecked = work / "unchecked.part";
-    const std::string ending = write_copy(masked.file, job.input, job.sound, unchecked.string());
-    fs::remove(masked.file);
-    verify(job, unchecked.string(), masked, s.scan, plan, report);
-    result["second_look_frames"] = look_again(job, unchecked.string(), work, masked, s.scan, plan, choice,
-                                              s.models["objects"].value("format", std::string()), rules, report);
+    const fs::path unchecked = work / "unchecked.part";   // it gets its name only when it has been checked
+    Scan all = s.scan;
+    Masked masked;
+    std::string ending;
+    int64_t added = 0;
+    for (int copies = 1;; ++copies) {
+        fs::remove_all(work);
+        fs::create_directories(work);
+        masked = mask(job, all, plan, work, report);
+        report.progress("write", 0.9, 0.92, 0);
+        ending = write_copy(masked.file, job.input, job.sound, unchecked.string());
+        fs::remove(masked.file);
+        verify(job, unchecked.string(), masked, all, plan, report);
+        const Second second = look_again(job, unchecked.string(), work, masked, all, plan, choice,
+                                         s.models["objects"].value("format", std::string()), rules, report);
+        result["second_look_frames"] = second.pictures;
+        if (second.found.empty()) break;
+        std::vector<Box> places;
+        for (const auto& l : second.found)
+            if (std::none_of(places.begin(), places.end(), [&](const Box& p) { return iou(p, l.box) > 0.5f; })) places.push_back(l.box);
+        if (copies == kMostCopies || static_cast<double>(places.size()) > std::max(1.0, kMostFound * static_cast<double>(second.pictures)))
+            fail("the detector still finds someone or something to hide in the copy, at " +
+                 std::to_string(all.seconds(0, second.found.front().frame)) + " seconds");
+        add_found(all, second.found, 1);
+        added += static_cast<int64_t>(places.size());
+        plan = plan_cover(all, choice, rules);
+    }
+    result["second_look_found"] = added;
     const fs::path final_file = fs::path(job.output_dir) / ("redacted" + ending);
     fs::rename(unchecked, final_file);
     fs::remove_all(work);

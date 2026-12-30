@@ -730,6 +730,21 @@ inline double share_open(const Box& b, const std::vector<Box>& covers) {
     return static_cast<double>(open) / (kSide * kSide);
 }
 
+// Adds what was found after number_tracks() has run. Each one was there for `around`
+// seconds before and after, and belongs to nobody known.
+inline void add_found(Scan& scan, const std::vector<Look>& found, double around) {
+    int id = 0;
+    for (const auto& l : scan.looks) id = std::max({id, l.track, l.owner});
+    for (Look l : found) {
+        l.number = 0;
+        l.track = l.owner = ++id;
+        const int at = l.frame;
+        for (l.frame = 0; l.frame < static_cast<int>(scan.times.size()); ++l.frame)
+            if (std::abs(scan.seconds(at, l.frame)) <= around) scan.looks.push_back(l);
+    }
+    std::stable_sort(scan.looks.begin(), scan.looks.end(), [](const Look& a, const Look& b) { return a.frame < b.frame; });
+}
+
 // How much of a track's box is left visible, over the frames that have one: 0 to 1.
 inline double share_shown(const Scan& scan, const Track& track, const std::vector<Cover>& plan) {
     double shown = 0;
