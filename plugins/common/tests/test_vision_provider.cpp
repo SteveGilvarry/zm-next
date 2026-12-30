@@ -189,8 +189,9 @@ TEST_F(VisionProvider, ARefusalIsNotRetried) {
     const Script gemini{400, R"({"error":{"code":"safety"}})"};
     const Script openai{200, R"({"choices":[{"finish_reason":"stop","message":{"refusal":"I can't help."}}]})"};
     const Script openrouter{403, R"({"error":{"code":403,"metadata":{"reasons":["violence"]}}})"};
-    for (const auto& [name, script] : {std::pair<const char*, Script>{"anthropic", anthropic}, {"gemini", gemini},
-                                       {"openai", openai}, {"openrouter", openrouter}}) {
+    const std::vector<std::pair<std::string, Script>> cases = {
+        {"anthropic", anthropic}, {"gemini", gemini}, {"openai", openai}, {"openrouter", openrouter}};
+    for (const auto& [name, script] : cases) {
         FakeVisionServer server({script});
         const Answer a = ask(server, name);
         EXPECT_EQ(a.outcome, Outcome::Refused) << name;

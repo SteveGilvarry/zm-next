@@ -21,8 +21,8 @@ class FakeVisionServer {
 public:
     struct Script {
         int status = 200;
-        std::string body;
-        std::string headers;   // extra lines, each ending in \r\n
+        std::string body{};
+        std::string headers{}; // extra lines, each ending in \r\n
         bool stall = false;    // take the request and never answer
     };
     struct Seen {

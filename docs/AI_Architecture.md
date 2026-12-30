@@ -128,7 +128,7 @@ so they aren't lost — **not** to be implemented from this project):
 
 ## Running the plugins (implemented)
 
-Both AI plugins are built and unit-tested (`DetectOnnxTest`, `DescribeVlmTest`).
+Both AI plugins are built and unit-tested (`DetectOnnxTest`, `VisionPluginsTest`).
 
 ### detect_onnx (object detection)
 Sits after `decode_ffmpeg` (consumes `ZM_FRAME_RGB24`). Emits one event per frame
@@ -145,10 +145,11 @@ model with `yolo export model=yolo26n.pt format=onnx` (NMS-free `[1,300,6]`).
 
 ### describe_vlm (scene understanding)
 Pass-through PROCESS node; on a cadence it JPEG-encodes the latest frame and POSTs
-to an OpenAI-compatible VLM server, publishing
+to a VLM server, publishing
 `{"type":"description","text":…,"prompt":…,"model":…}` → `Event.DESCRIPTION`.
 Cfg keys: `server_url` (default `http://localhost:8080/v1/chat/completions`),
-`model` (default `moondream`), `prompt`, `interval_sec` (10), `frame_width`/
+`model` (default `moondream`), `provider` (default `local`; the companies it can use
+are in `docs/Plugin_Config_Reference.md`, "Vision model providers"), `prompt`, `interval_sec` (10), `frame_width`/
 `frame_height`, `stream_filter`. The plugin is a thin client — run the shared VLM
 server separately, e.g.:
 - **llama.cpp:** `llama-server -hf ggml-org/SmolVLM-Instruct-GGUF --port 8080` (or

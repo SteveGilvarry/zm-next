@@ -3,7 +3,7 @@
   "title": "describe_vlm",
   "description": "Sends frames to a vision language model, on a local server unless the provider names a company, and publishes its description of the scene.",
   "x-plugin-kind": "describe_vlm",
-  "x-plugin-version": "1.0.0",
+  "x-plugin-version": "1.1.0",
   "x-ui": {
     "label": "Scene description by an AI model",
     "group": "understand",

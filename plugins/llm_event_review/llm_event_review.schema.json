@@ -3,7 +3,7 @@
   "title": "llm_event_review",
   "description": "Sends frames or multi-frame montages of tracked objects to a vision model, on a local server unless the provider names a company, when trigger events fire. Publishes the captions and per-track summaries, each with a rating, as reasoning events.",
   "x-plugin-kind": "llm_event_review",
-  "x-plugin-version": "1.0.0",
+  "x-plugin-version": "1.1.0",
   "x-ui": {
     "label": "Alert review by an AI model",
     "group": "understand",
