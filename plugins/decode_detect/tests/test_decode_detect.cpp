@@ -110,8 +110,8 @@ struct DecodeDetect : ::testing::Test {
     void SetUp() override {
         srv = std::make_unique<zm::infer::InferServer>(
             zm::infer::InferServer::Config{sock, {}, "test", 0, nullptr},
-            [](const std::string&, int, std::string&) { return true; },
-            [this](const std::string&, int, const float*, const zm::detect::Letterbox& lb, float, const std::vector<int>&) {
+            [](const zm::detect::ModelRef&, std::string&) { return true; },
+            [this](const zm::detect::ModelRef&, const float*, const zm::detect::Letterbox& lb, float, const std::vector<int>&) {
                 ++infers;
                 zm::detect::Box b;
                 b.w = static_cast<float>(lb.src_w);

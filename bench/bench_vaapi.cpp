@@ -59,7 +59,7 @@ int main(int argc, char** argv) {
     // --- VAAPI backend ---
     auto be = zm::hw::make_vaapi_backend();
     if (!be) { fprintf(stderr, "make_vaapi_backend() returned null\n"); return 1; }
-    if (!be->load_model(model, 640)) { fprintf(stderr, "load_model failed\n"); return 1; }
+    if (!be->load_model({model, 640, ""})) { fprintf(stderr, "load_model failed\n"); return 1; }
     printf("backend: %s, model loaded\n", be->name());
 
     using clk = std::chrono::high_resolution_clock;

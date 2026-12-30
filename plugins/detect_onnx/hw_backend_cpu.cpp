@@ -14,8 +14,6 @@
 
 #include <nlohmann/json.hpp>
 
-#include <cstdio>
-
 extern "C" {
 #include <libavutil/frame.h>
 #include <libavutil/pixfmt.h>
@@ -35,16 +33,15 @@ public:
     }
     void set_event_sink(std::function<void(const std::string&)> sink) override { sink_ = std::move(sink); }
 
-    bool load_model(const std::string& path, int net) override {
+    bool load_model(const zm::detect::ModelRef& model) override {
         if (endpoint_.empty()) {
-            std::fprintf(stderr, "[detect/cpu] hw=cpu needs infer_endpoint (a zm-infer daemon)\n");
+            load_error_ = "hw=cpu needs infer_endpoint (a zm-infer daemon)";
             return false;
         }
-        net_ = net;
+        net_ = model.net;
         zm::infer::RemoteInferClient::Config rc;
         rc.endpoint = endpoint_;
-        rc.model_path = path;
-        rc.net = net;
+        rc.model = model;
         rc.on_state = [this](bool up, const std::string& why) {
             if (!sink_) return;
             sink_(nlohmann::json{{"type", "worker_degraded"}, {"component", "zm-infer"},

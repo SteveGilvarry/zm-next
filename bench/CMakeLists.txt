@@ -53,20 +53,21 @@ if(ZM_WITH_CUDA)
         ${CMAKE_SOURCE_DIR}/plugins/detect_onnx
         ${ONNXRUNTIME_ROOT}/include)
     target_link_directories(bench_gpu_roi PRIVATE ${ONNXRUNTIME_ROOT}/lib)
-    target_link_libraries(bench_gpu_roi PRIVATE PkgConfig::BFFMPEG onnxruntime CUDA::cudart dl)
+    target_link_libraries(bench_gpu_roi PRIVATE PkgConfig::BFFMPEG zm_detect_model onnxruntime CUDA::cudart dl)
     target_compile_definitions(bench_gpu_roi PRIVATE BENCH_WITH_CUDA)
     set_target_properties(bench_gpu_roi PROPERTIES CUDA_ARCHITECTURES "${CMAKE_CUDA_ARCHITECTURES}")
 
     # (4) shared batched inference engine demo (N producer threads -> 1 session)
     find_package(Threads REQUIRED)
     add_executable(bench_engine bench_engine.cpp
-        ${CMAKE_SOURCE_DIR}/plugins/detect_onnx/detect_engine.cpp)
+        ${CMAKE_SOURCE_DIR}/plugins/detect_onnx/detect_engine.cpp
+        ${CMAKE_SOURCE_DIR}/plugins/detect_onnx/detect_cuda.cu)
     target_compile_features(bench_engine PRIVATE cxx_std_17)
     target_include_directories(bench_engine PRIVATE
         ${CMAKE_SOURCE_DIR}/plugins/detect_onnx
         ${ONNXRUNTIME_ROOT}/include)
     target_link_directories(bench_engine PRIVATE ${ONNXRUNTIME_ROOT}/lib)
-    target_link_libraries(bench_engine PRIVATE onnxruntime CUDA::cudart Threads::Threads)
+    target_link_libraries(bench_engine PRIVATE zm_detect_model onnxruntime CUDA::cudart Threads::Threads)
     target_compile_definitions(bench_engine PRIVATE BENCH_WITH_CUDA)
 
     # (5) HwBackend demo: drive real NVDEC surfaces through the backend interface
@@ -76,7 +77,7 @@ if(ZM_WITH_CUDA)
     target_compile_features(bench_backend PRIVATE cxx_std_17)
     target_include_directories(bench_backend PRIVATE ${CMAKE_SOURCE_DIR}/core/include ${DET} ${ONNXRUNTIME_ROOT}/include)
     target_link_directories(bench_backend PRIVATE ${ONNXRUNTIME_ROOT}/lib)
-    target_link_libraries(bench_backend PRIVATE PkgConfig::BFFMPEG onnxruntime CUDA::cudart Threads::Threads dl zm_infer_remote)
+    target_link_libraries(bench_backend PRIVATE PkgConfig::BFFMPEG onnxruntime CUDA::cudart Threads::Threads dl zm_infer_remote zm_detect_model)
     set_target_properties(bench_backend PROPERTIES CUDA_ARCHITECTURES "${CMAKE_CUDA_ARCHITECTURES}")
 
     # (6) isolate the letterbox/resample step: GPU kernel vs CPU bilinear

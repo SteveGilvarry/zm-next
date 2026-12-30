@@ -122,7 +122,8 @@ optional with the defaults shown. Common keys:
   set it in a pipeline (a queued child reads a freed frame); `decode_detect` sets
   it for its internal decoder. For zero-copy detection use `decode_detect`.
 - **decode_detect** — fused hardware decode + on-GPU motion gate + detect in one
-  synchronous stage (see `docs/GPU_Pipeline.md`). `model_path`, `input_size` (640),
+  synchronous stage (see `docs/GPU_Pipeline.md`). `model_path`, `model_format` ("auto") and
+  `input_size` (640) as under [Detector models](#detector-models),
   `conf_threshold` (0.25), `hw` ("auto" | "cpu" | "cuda" | "metal" | "vaapi" |
   "vulkan" | "openvino"; `cpu` decodes in software and needs `infer_endpoint`;
   auto picks `cpu` when `infer_endpoint` is set and the stream is 1280x720 or
@@ -246,8 +247,32 @@ optional with the defaults shown. Common keys:
   Not covered: `review_export` cutouts and anything an output plugin sends
   (webhook or MQTT snapshots) come from wherever those nodes sit.
 
+## Detector models
+`detect_onnx`, `decode_detect` and `zm-infer` read these ONNX models. They tell them apart by their inputs, outputs and metadata, and
+the log says which kind was found.
+
+| `model_format` | Models | Outputs | Picture it wants |
+|---|---|---|---|
+| `nms_free` | YOLO26 with its end-to-end head | one, `[1,N,6]` | RGB, 0 to 1 |
+| `d_fine` | D-FINE, and RT-DETR or DEIM exported the same way | labels, boxes and scores; the picture size is a second input | RGB, 0 to 1 |
+| `rf_detr` | RF-DETR detection (`model.export()`) | `dets` and `labels` | RGB, ImageNet mean and deviation, or those in the file's metadata |
+| `yolox` | YOLOX 0.1.1 and newer, with or without `--decode_in_inference` | one, `[1,cells,5+classes]` | BGR, 0 to 255 |
+| `yolox_imagenet` | YOLOX 0.1.0 and older; never chosen by `auto` | the same | RGB, ImageNet mean and deviation |
+
+- `model_format`: "auto" unless the log says `cannot tell how to read this model`, or for
+  `yolox_imagenet`, which looks the same as `yolox` from outside.
+- `input_size` must be the size the model was exported for. A mismatch stops the model from loading
+  and the log gives the right number. `tools/fetch_detectors.sh` lists it for each model it makes.
+- Class ids are 0 to 79 in COCO order for every COCO model. RF-DETR's own ids run from 1 to 90; they
+  are renumbered before `class_filter` and `class_names` apply.
+- YOLOX needs its duplicates removed (IoU 0.65); the others don't make any.
+- The YOLOX files its project publishes take one picture at a time. That works with `zm-infer`'s
+  default `--max-batch 1` but not with a larger one.
+- The `vulkan` backend runs its own YOLO model through ncnn and ignores `model_format`.
+
 ## Detect / recognize
-- **detect_onnx** — `model_path`, `input_size` (640), `conf_threshold` (0.25),
+- **detect_onnx** — `model_path`, `model_format` ("auto") and `input_size` (640) as under
+  [Detector models](#detector-models), `conf_threshold` (0.25),
   `class_filter`, `class_names` (COCO-80), `frame_width`/`frame_height`, `ep`,
   `stream_filter`. ReID (appearance embedding for the tracker): `reid` (false);
   `reid_model_path` (optional OSNet-style ONNX — when set, emits a learned

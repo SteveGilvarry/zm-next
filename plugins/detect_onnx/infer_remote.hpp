@@ -13,12 +13,14 @@
 // as everywhere else on that wire; both ends run on the same machine.
 //
 //   daemon -> client  InferHello   JSON {protocol, version, gpu, control_peer}
-//   client -> daemon  Register     JSON {model_path, net}
+//   client -> daemon  Register     JSON {model_path, net, format?}
 //   daemon -> client  RegisterAck  JSON {ok, model_id | error}
 //   client -> daemon  Submit       SubmitHead + i32 allow[n_allow] + f32 chw[3*net*net]
 //   daemon -> client  Result       ResultHead + WireBox[n]  (or an error string)
 //   client -> daemon  Ping         (empty)
 //   daemon -> client  Pong         JSON {clients, models, requests, errors}
+//
+// The tensor is always RGB in 0..1; the daemon turns it into what the model wants.
 //
 // header.sequence carries the request number; a Result echoes its Submit's.
 //
@@ -32,7 +34,7 @@
 // It never falls back to a local session: N workers allocating GPU sessions at
 // once is the failure this design exists to avoid.
 
-#include "detect_postprocess.hpp"  // Box, Letterbox
+#include "detect_postprocess.hpp"  // Box, Letterbox, ModelRef
 
 #include <atomic>
 #include <cstdint>
@@ -47,6 +49,7 @@ namespace zm::infer {
 
 using zm::detect::Box;
 using zm::detect::Letterbox;
+using zm::detect::ModelRef;
 
 constexpr uint32_t kProtocol = 1;
 constexpr int kMaxNet = 1664;  // 3*net*net floats must fit the 32 MB frame cap
@@ -81,13 +84,12 @@ struct WireBox {
 class InferServer {
 public:
     // Load (or find) a model; return false and set `error` on failure.
-    using LoadFn = std::function<bool(const std::string& model_path, int net, std::string& error)>;
-    // Run one tensor (host memory, 3*net*net floats, valid for the call: it points
+    using LoadFn = std::function<bool(const ModelRef& model, std::string& error)>;
+    // Run one tensor (host memory, 3*model.net*model.net floats, valid for the call: it points
     // into the session's receive buffer). May throw; the request then gets an
     // error Result and `on_infer_error` is called with the message.
-    using InferFn = std::function<std::vector<Box>(const std::string& model_path, int net,
-                                                   const float* chw, const Letterbox& lb, float conf,
-                                                   const std::vector<int>& allow)>;
+    using InferFn = std::function<std::vector<Box>(const ModelRef& model, const float* chw, const Letterbox& lb,
+                                                   float conf, const std::vector<int>& allow)>;
     struct Config {
         std::string socket_path;
         std::vector<uint32_t> allowed_uids;  // empty = this process's euid only
@@ -98,7 +100,7 @@ public:
         // its GPU, so nothing a peer does may pin it:
         uint32_t max_clients = 64;      // allowed peers at once; more get a refusing hello
         int register_timeout_ms = 5000; // a peer that hasn't registered by then is dropped
-        size_t max_models = 8;          // distinct (model, net) pairs, each a session on the GPU
+        size_t max_models = 8;          // distinct ModelRefs, each a session on the GPU
         // Optional allocator for each session's receive buffer, which submits are
         // read straight into and handed to InferFn from. zm-infer gives pinned
         // memory, so the engine's copy to the GPU is DMA. Unset, or returning
@@ -144,7 +146,7 @@ private:
     std::atomic<uint32_t> inflight_{0};
     std::atomic<uint64_t> completed_{0};
     std::mutex models_mu_;
-    std::vector<std::pair<std::string, int>> models_;  // index = model_id
+    std::vector<ModelRef> models_;  // index = model_id
 };
 
 // ---------------------------------------------------------------------------
@@ -154,8 +156,7 @@ class RemoteInferClient {
 public:
     struct Config {
         std::string endpoint;
-        std::string model_path;
-        int net = 640;
+        ModelRef model;
         int timeout_ms = 1000;       // per request and for the hello
         int register_timeout_ms = 30000;  // the daemon may be loading the model (seconds, once)
         int backoff_min_ms = 1000;

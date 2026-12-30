@@ -37,13 +37,13 @@ public:
 
     const char* name() const override { return "cuda"; }
 
-    bool load_model(const std::string& path, int net) override {
-        model_ = path; net_ = net;
+    bool load_model(const zm::detect::ModelRef& model) override {
+        model_ = model; net_ = model.net;
         if (!endpoint_.empty()) {
             // Remote inference: no ONNX Runtime session in this process. The daemon
             // loads the model when the client registers, on the first inference.
             zm::infer::RemoteInferClient::Config rc;
-            rc.endpoint = endpoint_; rc.model_path = model_; rc.net = net_;
+            rc.endpoint = endpoint_; rc.model = model_;
             rc.on_state = [this](bool up, const std::string& why) {
                 if (!sink_) return;
                 sink_(nlohmann::json{{"type", "worker_degraded"}, {"component", "zm-infer"},
@@ -53,8 +53,8 @@ public:
             remote_ = std::make_unique<zm::infer::RemoteInferClient>(std::move(rc));
             return cudaMallocHost(&hostChw_, static_cast<size_t>(3) * net_ * net_ * sizeof(float)) == cudaSuccess;
         }
-        try { zm::detect::InferenceEngine::get(model_, net_); return true; }   // loads the shared session
-        catch (...) { return false; }
+        try { zm::detect::InferenceEngine::get(model_); return true; }   // loads the shared session
+        catch (const std::exception& e) { load_error_ = e.what(); return false; }
     }
 
     // av_frame_clone() refs the same GPU surface, so it outlives the decoder's
@@ -161,12 +161,12 @@ public:
             auto boxes = remote_->infer(static_cast<const float*>(hostChw_), t.lb, conf, allow);
             return boxes ? std::move(*boxes) : std::vector<Detection>{};
         }
-        return zm::detect::InferenceEngine::get(model_, net_)
+        return zm::detect::InferenceEngine::get(model_)
             .infer(static_cast<const float*>(t.ptr), t.lb, conf, allow);
     }
 
 private:
-    std::string model_;
+    zm::detect::ModelRef model_;
     int net_ = 640;
     std::string endpoint_;                                 // zm-infer socket; empty = local session
     std::unique_ptr<zm::infer::RemoteInferClient> remote_;

@@ -10,6 +10,7 @@
 // Reuses the plugin's own detect_cuda kernels (compiled into this target).
 
 #include "zm_plugin.h"
+#include "detect_session.hpp"
 #include "detect_cuda.hpp"            // cuda_infer_nv12, cuda_motion_bbox_cpudiff, MotionRoi, Box
 #include <onnxruntime_cxx_api.h>
 #ifdef BENCH_WITH_CUDA
@@ -71,7 +72,7 @@ static bool demux(const std::string& url, int maxf, Src& s) {
 // ---- shared state for the decode host callback ----
 struct Ctx {
     Ort::Session* sess = nullptr;
-    std::string in, out;
+    zm::detect::DetectModel model;
     int net = 640; float conf = 0.25f;
     int ds = 8, thr = 25, minchg = 0, maxRegions = 8;
     int only = 0;   // 0=all (compare), 1=full, 2=gated, 3=roi  (single-method for profiling)
@@ -102,7 +103,7 @@ static void on_frame(void* vc, const void* buf, size_t size) {
     if (c->only == 1) {  // full-frame inference every frame
         ++c->frames;
         auto tf = clk::now();
-        auto bf = zm::detect::cuda_infer_nv12(*c->sess, c->in, c->out, yp, ypitch, uvp, uvpitch, w, h, c->net, c->conf, {});
+        auto bf = zm::detect::cuda_infer_nv12(*c->sess, c->model, yp, ypitch, uvp, uvpitch, w, h, c->conf, {});
         c->t_full += ms(tf); ++c->inf_full; c->det_full += (long)bf.size();
         return;
     }
@@ -114,7 +115,7 @@ static void on_frame(void* vc, const void* buf, size_t size) {
         if (regions.empty()) return;
         ++c->motion; ++c->inf_gate; c->total_regions += (long)regions.size();
         auto tf = clk::now();
-        auto bf = zm::detect::cuda_infer_nv12(*c->sess, c->in, c->out, yp, ypitch, uvp, uvpitch, w, h, c->net, c->conf, {});
+        auto bf = zm::detect::cuda_infer_nv12(*c->sess, c->model, yp, ypitch, uvp, uvpitch, w, h, c->conf, {});
         c->t_full += ms(tf); c->det_gate += (long)bf.size();
         return;
     }
@@ -122,14 +123,14 @@ static void on_frame(void* vc, const void* buf, size_t size) {
         if (regions.empty()) return;
         ++c->motion; ++c->inf_roi; c->total_regions += (long)regions.size();
         auto tr = clk::now();
-        auto br = zm::detect::cuda_infer_nv12_batch(*c->sess, c->in, c->out, yp, ypitch, uvp, uvpitch, w, h, regions, c->net, c->conf, {});
+        auto br = zm::detect::cuda_infer_nv12_batch(*c->sess, c->model, yp, ypitch, uvp, uvpitch, w, h, regions, c->conf, {});
         c->t_roi += ms(tr); c->det_roi += (long)br.size();
         return;
     }
 
     // --- only == 0: run full + ROI and cross-compare (the analysis mode) ---
     auto tf = clk::now();
-    auto bf = zm::detect::cuda_infer_nv12(*c->sess, c->in, c->out, yp, ypitch, uvp, uvpitch, w, h, c->net, c->conf, {});
+    auto bf = zm::detect::cuda_infer_nv12(*c->sess, c->model, yp, ypitch, uvp, uvpitch, w, h, c->conf, {});
     c->t_full += ms(tf);
     ++c->inf_full; c->det_full += (long)bf.size();
 
@@ -138,7 +139,7 @@ static void on_frame(void* vc, const void* buf, size_t size) {
     c->total_regions += (long)regions.size();
 
     auto tr = clk::now();  // all regions detected in ONE batched inference
-    auto br = zm::detect::cuda_infer_nv12_batch(*c->sess, c->in, c->out, yp, ypitch, uvp, uvpitch, w, h, regions, c->net, c->conf, {});
+    auto br = zm::detect::cuda_infer_nv12_batch(*c->sess, c->model, yp, ypitch, uvp, uvpitch, w, h, regions, c->conf, {});
     c->t_roi += ms(tr);
     ++c->inf_roi; c->det_roi += (long)br.size();
 
@@ -187,7 +188,7 @@ int main(int argc, char** argv) {
     OrtCUDAProviderOptions cu{}; so.AppendExecutionProvider_CUDA(cu);
     Ort::Session sess(env, model.c_str(), so);
     Ort::AllocatorWithDefaultOptions al;
-    ctx.sess = &sess; ctx.in = sess.GetInputNameAllocated(0, al).get(); ctx.out = sess.GetOutputNameAllocated(0, al).get();
+    ctx.sess = &sess; ctx.model = zm::detect::identify(sess, ctx.net, "");
 
     Plugin dec; if (!dec.open(plugdir + "/decode_ffmpeg/decode_ffmpeg.so")) return 1;
     zm_plugin_t p{}; dec.init(&p);

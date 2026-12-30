@@ -1,5 +1,5 @@
 // Host side of the CUDA zero-copy inference path: preprocess on-device, run the
-// ORT session via IoBinding bound to CUDA memory (no host image readback), decode.
+// ORT session on CUDA memory (no host image readback), decode.
 // Compiled only when ZM_WITH_CUDA is enabled. NOT validated on macOS — validate
 // on a CUDA box. See docs/GPU_Pipeline.md.
 
@@ -8,6 +8,7 @@
 
 #ifdef ZMP_WITH_CUDA
 
+#include "detect_session.hpp"
 #include <cuda_runtime.h>
 #include <algorithm>
 #include <array>
@@ -44,21 +45,10 @@ thread_local Scratch g_input;   // CHW input tensor (single + batched)
 thread_local Scratch g_grid;    // downsampled luma motion grid
 }  // namespace
 
-// ONNX Runtime runs the model on its own stream, which nothing orders after the
-// default stream the preprocessing kernels run on. Without this wait the model can
-// read the input buffer while it still holds the previous frame.
-static void wait_for_input() {
-    const cudaError_t e = cudaStreamSynchronize(nullptr);
-    if (e != cudaSuccess)
-        throw std::runtime_error(std::string("preprocessing failed: ") + cudaGetErrorString(e));
-}
-
-std::vector<Box> cuda_infer_nv12(Ort::Session& session,
-                                 const std::string& input_name,
-                                 const std::string& output_name,
+std::vector<Box> cuda_infer_nv12(Ort::Session& session, const DetectModel& model,
                                  uint64_t y_ptr, int y_pitch,
                                  uint64_t uv_ptr, int uv_pitch,
-                                 int width, int height, int net,
+                                 int width, int height,
                                  float conf_thr, const std::vector<int>& allow,
                                  int crop_x, int crop_y, int crop_w, int crop_h) {
     // Default (0s) => whole frame. NV12 chroma is 2x2 subsampled, so keep the
@@ -69,6 +59,7 @@ std::vector<Box> cuda_infer_nv12(Ort::Session& session,
     if (crop_y + crop_h > height) crop_h = (height - crop_y) & ~1;
     if (crop_w <= 0 || crop_h <= 0) return {};
 
+    const int net = model.net;
     const Letterbox lb = compute_letterbox(crop_w, crop_h, net);
 
     // Device input tensor (NCHW float), filled on-device by the fused kernel.
@@ -83,33 +74,8 @@ std::vector<Box> cuda_infer_nv12(Ort::Session& session,
                                   d_input);
     if (kerr != 0) throw std::runtime_error("nv12_to_chw kernel launch failed");
 
-    // Bind the device buffer directly as the model input — no host copy.
-    Ort::MemoryInfo cudaMem("Cuda", OrtArenaAllocator, 0, OrtMemTypeDefault);
-    const std::array<int64_t, 4> inShape{1, 3, net, net};
-    Ort::Value inTensor = Ort::Value::CreateTensor<float>(
-        cudaMem, d_input, n_floats, inShape.data(), inShape.size());
-
-    Ort::IoBinding binding(session);
-    binding.BindInput(input_name.c_str(), inTensor);
-    // Let ORT place the (small) output in CPU memory so we can read it directly.
-    Ort::MemoryInfo cpuMem = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
-    binding.BindOutput(output_name.c_str(), cpuMem);
-
-    wait_for_input();
-    session.Run(Ort::RunOptions{nullptr}, binding);
-    cudaDeviceSynchronize();
-
-    auto outputs = binding.GetOutputValues();
-    if (outputs.empty()) return {};
-    const float* out = outputs[0].GetTensorData<float>();
-    const auto shape = outputs[0].GetTensorTypeAndShapeInfo().GetShape();
-    const int64_t lastDim = shape.empty() ? 0 : shape.back();
-    if (lastDim != 6) return {};  // only NMS-free [1,N,6] supported
-    int num = 0;
-    if (shape.size() == 3)      num = static_cast<int>(shape[1]);
-    else if (shape.size() == 2) num = static_cast<int>(shape[0]);
-
-    std::vector<Box> boxes = decode_nms_free(out, num, lb, conf_thr, allow);
+    ready_on_device(model, d_input, 1);
+    std::vector<Box> boxes = decode_run(model, run_on_device(session, model, d_input, 1), 0, lb, conf_thr, allow);
     if (crop_x || crop_y)  // map crop-space boxes back to full-surface coordinates
         for (Box& b : boxes) { b.x += crop_x; b.y += crop_y; }
     return boxes;
@@ -319,19 +285,17 @@ std::vector<MotionRoi> cuda_motion_regions_cpudiff(uint64_t y_ptr, int y_pitch, 
     return regions;
 }
 
-std::vector<Box> cuda_infer_nv12_batch(Ort::Session& session,
-                                       const std::string& input_name,
-                                       const std::string& output_name,
+std::vector<Box> cuda_infer_nv12_batch(Ort::Session& session, const DetectModel& model,
                                        uint64_t y_ptr, int y_pitch,
                                        uint64_t uv_ptr, int uv_pitch,
                                        int full_w, int full_h,
-                                       const std::vector<MotionRoi>& regions,
-                                       int net, float conf_thr,
+                                       const std::vector<MotionRoi>& regions, float conf_thr,
                                        const std::vector<int>& allow) {
     std::vector<Box> result;
     const int N = static_cast<int>(regions.size());
     if (N == 0) return result;
 
+    const int net = model.net;
     const size_t per = static_cast<size_t>(3) * net * net;
     float* d_input = static_cast<float*>(g_input.get(per * N * sizeof(float)));
     if (!d_input) throw std::runtime_error("cudaMalloc(batch) failed");
@@ -353,26 +317,17 @@ std::vector<Box> cuda_infer_nv12_batch(Ort::Session& session,
             throw std::runtime_error("batch nv12_to_chw kernel launch failed");
     }
 
-    Ort::MemoryInfo cudaMem("Cuda", OrtArenaAllocator, 0, OrtMemTypeDefault);
-    const std::array<int64_t, 4> inShape{N, 3, net, net};
-    Ort::Value inTensor = Ort::Value::CreateTensor<float>(
-        cudaMem, d_input, per * N, inShape.data(), inShape.size());
-    Ort::IoBinding binding(session);
-    binding.BindInput(input_name.c_str(), inTensor);
-    binding.BindOutput(output_name.c_str(), Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault));
-    wait_for_input();
-    session.Run(Ort::RunOptions{nullptr}, binding);
-    cudaDeviceSynchronize();
-
-    auto outputs = binding.GetOutputValues();
-    if (outputs.empty()) return result;
-    const float* out = outputs[0].GetTensorData<float>();
-    const auto shape = outputs[0].GetTensorTypeAndShapeInfo().GetShape();
-    if (shape.size() != 3 || shape.back() != 6) return result;
-    const int rows = static_cast<int>(shape[1]);
-    for (int i = 0; i < N && i < static_cast<int>(shape[0]); ++i) {
-        auto boxes = decode_nms_free(out + static_cast<size_t>(i) * rows * 6, rows, lbs[i], conf_thr, allow);
-        for (Box& b : boxes) { b.x += origin[i][0]; b.y += origin[i][1]; result.push_back(b); }
+    ready_on_device(model, d_input, N);
+    const int step = model.batch == 1 ? 1 : N;
+    for (int at = 0; at < N; at += step) {
+        const auto outputs = run_on_device(session, model, d_input + static_cast<size_t>(at) * per, step);
+        for (int i = 0; i < step; ++i) {
+            for (Box& b : decode_run(model, outputs, i, lbs[at + i], conf_thr, allow)) {
+                b.x += origin[at + i][0];
+                b.y += origin[at + i][1];
+                result.push_back(b);
+            }
+        }
     }
     return result;
 }

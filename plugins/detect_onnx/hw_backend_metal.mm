@@ -45,6 +45,7 @@
 #import <CoreMedia/CoreMedia.h>
 #import <Foundation/Foundation.h>
 
+#include "detect_session.hpp"
 #include <onnxruntime_cxx_api.h>
 
 #include <algorithm>
@@ -310,9 +311,9 @@ public:
 
     const char* name() const override { return "metal"; }
 
-    bool load_model(const std::string& path, int net) override {
-        model_ = path; net_ = net;
-        if (!ctx_.ok && !initMetalCtx(ctx_)) return false;
+    bool load_model(const zm::detect::ModelRef& model) override {
+        net_ = model.net;
+        if (!ctx_.ok && !initMetalCtx(ctx_)) { load_error_ = "Metal is not available"; return false; }
 
         try {
             // --- ORT session with the CoreML execution provider ---
@@ -337,15 +338,11 @@ public:
             };
             so.AppendExecutionProvider("CoreML", coreml_opts);
 
-            sess_ = std::make_unique<Ort::Session>(env_, model_.c_str(), so);
-
-            // Cache IO names (mirrors what InferenceEngine does on the CUDA side).
-            Ort::AllocatorWithDefaultOptions alloc;
-            in_  = sess_->GetInputNameAllocated(0, alloc).get();
-            out_ = sess_->GetOutputNameAllocated(0, alloc).get();
+            sess_ = std::make_unique<Ort::Session>(env_, model.path.c_str(), so);
+            model_ = zm::detect::identify(*sess_, net_, model.format);
             return true;
         } catch (const std::exception& e) {
-            NSLog(@"[hw_backend_metal] load_model failed: %s", e.what());
+            load_error_ = e.what();
             sess_.reset();
             return false;
         }
@@ -548,28 +545,9 @@ public:
                                  const std::vector<int>& allow) override {
         if (!t.ptr || !sess_) return {};
         id<MTLBuffer> buf = (__bridge id<MTLBuffer>)t.ptr;
-        float* data = static_cast<float*>([buf contents]);
-        const int net = t.net;
-
+        const float* data = static_cast<const float*>([buf contents]);
         try {
-            Ort::MemoryInfo mem = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator,
-                                                             OrtMemTypeDefault);
-            std::array<int64_t, 4> shape{1, 3, net, net};
-            Ort::Value input = Ort::Value::CreateTensor<float>(
-                mem, data, (size_t)3 * net * net, shape.data(), shape.size());
-
-            const char* inNames[]  = { in_.c_str()  };
-            const char* outNames[] = { out_.c_str() };
-            auto outs = sess_->Run(Ort::RunOptions{nullptr}, inNames, &input, 1,
-                                   outNames, 1);
-
-            // YOLO26-style NMS-free output [num x 6] (x1,y1,x2,y2,conf,cls).
-            const float* od = outs[0].GetTensorData<float>();
-            auto info = outs[0].GetTensorTypeAndShapeInfo();
-            auto dims = info.GetShape();
-            // Expect [..., num, 6]; pick the second-to-last dim as `num`.
-            int num = (dims.size() >= 2) ? (int)dims[dims.size() - 2] : 0;
-            return zm::detect::decode_nms_free(od, num, t.lb, conf, allow);
+            return zm::detect::run_on_host(*sess_, model_, data, t.lb, conf, allow, normalised_);
         } catch (const std::exception& e) {
             NSLog(@"[hw_backend_metal] infer failed: %s", e.what());
             return {};
@@ -620,7 +598,8 @@ private:
     MetalCtx ctx_;
     Ort::Env env_{ORT_LOGGING_LEVEL_WARNING, "zm_metal"};
     std::unique_ptr<Ort::Session> sess_;
-    std::string model_, in_, out_;
+    zm::detect::DetectModel model_;
+    std::vector<float> normalised_;   // the tensor as the model wants it, when that differs
     int net_ = 640;
 
     // motion state (device-resident grids, ping-pong)
@@ -708,8 +687,7 @@ std::unique_ptr<HwBackend> make_metal_backend() {
 //     manual CFRelease for CV*/CF* objects. If built without ARC, add retain/release
 //     for the id<> members. The (__bridge ...) cast in infer() assumes ARC.
 //
-// 11. Output tensor shape: decode_nms_free expects [num,6]; the `num` extraction
-//     guesses dims[size-2]. Verify against the actual model output rank/layout.
+// 11. Models other than YOLO26 (detect_model.hpp) have not run on this backend yet.
 //
 // 12. No InferenceEngine batching here (unlike CUDA's shared engine). This runs a
 //     per-call Ort::Session::Run. If many streams share a Mac, consider a batched

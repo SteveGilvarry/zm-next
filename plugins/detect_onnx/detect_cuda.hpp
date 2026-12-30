@@ -7,7 +7,7 @@
 
 #ifdef ZMP_WITH_CUDA
 
-#include "detect_postprocess.hpp"
+#include "detect_model.hpp"
 #include <onnxruntime_cxx_api.h>
 #include <cstdint>
 #include <string>
@@ -26,6 +26,10 @@ int launch_nv12_to_chw(const uint8_t* y_ptr, int y_pitch,
                        float scale, int pad_x, int pad_y,
                        int net, float* d_out);
 
+// Turn `count` RGB 0..1 tensors into what a model wants (InputNorm), in place on the
+// device. Defined in detect_cuda.cu. 0 == success.
+int launch_normalise(float* d_chw, int net, int count, const InputNorm& norm);
+
 // Downsample the luma plane to a small sw x sh grid on-device (for cheap on-GPU
 // motion diffing). Only the tiny grid is read back, never the full frame.
 int launch_luma_grid(const uint8_t* y_ptr, int y_pitch, int w, int h,
@@ -33,16 +37,14 @@ int launch_luma_grid(const uint8_t* y_ptr, int y_pitch, int w, int h,
 
 // Full zero-copy GPU inference: preprocess the NV12 surface (optionally just a
 // crop region) on-device, run the session via IoBinding bound to CUDA memory (no
-// host readback of the image), and decode the NMS-free output into source-pixel
+// host readback of the image), and decode the output into source-pixel
 // boxes. A non-empty crop (crop_w>0 && crop_h>0) runs detection on just that
 // region and maps boxes back to full-surface coordinates; the default (0s) runs
 // the whole frame, so existing callers are unaffected.
-std::vector<Box> cuda_infer_nv12(Ort::Session& session,
-                                 const std::string& input_name,
-                                 const std::string& output_name,
+std::vector<Box> cuda_infer_nv12(Ort::Session& session, const DetectModel& model,
                                  uint64_t y_ptr, int y_pitch,
                                  uint64_t uv_ptr, int uv_pitch,
-                                 int width, int height, int net,
+                                 int width, int height,
                                  float conf_thr, const std::vector<int>& allow,
                                  int crop_x = 0, int crop_y = 0,
                                  int crop_w = 0, int crop_h = 0);
@@ -126,16 +128,14 @@ std::vector<MotionRoi> cuda_motion_regions_cpudiff(uint64_t y_ptr, int y_pitch, 
 
 // Batched zero-copy ROI inference: preprocess every region's crop of the NV12
 // surface into one [N,3,net,net] device tensor, run a single batched session
-// pass, and decode each region's boxes back to full-surface coordinates. The
-// model must accept a dynamic batch dimension. Returns all boxes (flattened).
-std::vector<Box> cuda_infer_nv12_batch(Ort::Session& session,
-                                       const std::string& input_name,
-                                       const std::string& output_name,
+// pass, and decode each region's boxes back to full-surface coordinates. A model
+// exported for one picture at a time runs once per region instead. Returns all
+// boxes (flattened).
+std::vector<Box> cuda_infer_nv12_batch(Ort::Session& session, const DetectModel& model,
                                        uint64_t y_ptr, int y_pitch,
                                        uint64_t uv_ptr, int uv_pitch,
                                        int full_w, int full_h,
-                                       const std::vector<MotionRoi>& regions,
-                                       int net, float conf_thr,
+                                       const std::vector<MotionRoi>& regions, float conf_thr,
                                        const std::vector<int>& allow);
 
 }  // namespace zm::detect

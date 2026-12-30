@@ -80,6 +80,16 @@ __global__ void nv12_to_chw_kernel(const uint8_t* __restrict__ y, int y_pitch,
     out[2 * plane + yy * net + x] = b;
 }
 
+// One thread per pixel of one tensor. `norm.bgr` swaps the outer planes.
+__global__ void normalise_kernel(float* __restrict__ chw, int plane, InputNorm norm) {
+    const int k = blockIdx.x * blockDim.x + threadIdx.x;
+    if (k >= plane) return;
+    const float r = chw[k], g = chw[plane + k], b = chw[2 * plane + k];
+    chw[k] = ((norm.bgr ? b : r) - norm.mean[0]) * norm.gain[0];
+    chw[plane + k] = (g - norm.mean[1]) * norm.gain[1];
+    chw[2 * plane + k] = ((norm.bgr ? r : b) - norm.mean[2]) * norm.gain[2];
+}
+
 // Downsample the luma plane onto a small sw x sh grid (one byte per cell) for a
 // cheap on-GPU motion diff; only the tiny grid is read back, never the frame.
 __global__ void luma_grid_kernel(const uint8_t* __restrict__ y, int y_pitch,
@@ -178,6 +188,13 @@ int launch_nv12_to_chw(const uint8_t* y_ptr, int y_pitch,
     nv12_to_chw_kernel<<<grid, block>>>(y_ptr, y_pitch, uv_ptr, uv_pitch,
                                         crop_x, crop_y, crop_w, crop_h,
                                         scale, pad_x, pad_y, net, d_out);
+    return (int)cudaGetLastError();
+}
+
+int launch_normalise(float* d_chw, int net, int count, const InputNorm& norm) {
+    const int plane = net * net, blk = 256;
+    for (int i = 0; i < count; ++i)
+        normalise_kernel<<<(plane + blk - 1) / blk, blk>>>(d_chw + static_cast<size_t>(i) * 3 * plane, plane, norm);
     return (int)cudaGetLastError();
 }
 

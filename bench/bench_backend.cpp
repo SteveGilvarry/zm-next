@@ -100,7 +100,7 @@ int main(int argc, char** argv) {
 
     auto backend = zm::hw::make_backend("cuda");
     if (!backend) { fprintf(stderr, "cuda backend unavailable\n"); return 1; }
-    if (!backend->load_model(model, 640)) { fprintf(stderr, "load_model failed\n"); return 1; }
+    if (!backend->load_model({model, 640, ""})) { fprintf(stderr, "load_model failed\n"); return 1; }
 
     Src s;
     if (!demux(input, maxf, s)) { fprintf(stderr, "demux failed\n"); return 1; }

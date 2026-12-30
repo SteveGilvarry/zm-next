@@ -191,9 +191,10 @@ if(ZM_WITH_CUDA)
     find_path(ZMI_ORT_INCLUDE onnxruntime_cxx_api.h
         PATHS ${ONNXRUNTIME_ROOT}/include/onnxruntime ${ONNXRUNTIME_ROOT}/include REQUIRED)
     find_library(ZMI_ORT_LIB NAMES onnxruntime PATHS ${ONNXRUNTIME_ROOT}/lib REQUIRED)
-    add_executable(zm-infer src/zm-infer.cpp plugins/detect_onnx/detect_engine.cpp)
+    add_executable(zm-infer src/zm-infer.cpp
+        plugins/detect_onnx/detect_engine.cpp plugins/detect_onnx/detect_cuda.cu)
     target_include_directories(zm-infer PRIVATE plugins/detect_onnx ${ZMI_ORT_INCLUDE})
-    target_link_libraries(zm-infer PRIVATE zm_infer_remote ${ZMI_ORT_LIB} CUDA::cudart)
+    target_link_libraries(zm-infer PRIVATE zm_infer_remote zm_detect_model ${ZMI_ORT_LIB} CUDA::cudart)
     target_compile_features(zm-infer PRIVATE cxx_std_17)
     target_compile_definitions(zm-infer PRIVATE ZM_NEXT_VERSION="${PROJECT_VERSION}")
 endif()

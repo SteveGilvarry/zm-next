@@ -1,8 +1,8 @@
 // zm_infer_probe: drive a running zm-infer daemon the way workers do, to check
 // it end to end (load, batching, timeouts) without cameras.
 //
-//   zm_infer_probe --socket <path> --model <abs path.onnx> [--net 640]
-//                  [--clients 4] [--requests 50] [--timeout-ms 2000]
+//   zm_infer_probe --socket <path> --model <abs path.onnx> [--format auto]
+//                  [--net 640] [--clients 4] [--requests 50] [--timeout-ms 2000]
 //
 // Each client registers the model and submits a mid-grey tensor (letterbox of a
 // 1920x1080 frame) `requests` times. Prints, per run, how many requests got an
@@ -22,13 +22,14 @@
 #include <vector>
 
 int main(int argc, char** argv) {
-    std::string socket, model;
+    std::string socket, model, format;
     int net = 640, clients = 4, requests = 50, timeoutMs = 2000;
     for (int i = 1; i + 1 < argc; i += 2) {
         const std::string a = argv[i];
         const char* v = argv[i + 1];
         if (a == "--socket") socket = v;
         else if (a == "--model") model = v;
+        else if (a == "--format") format = v;
         else if (a == "--net") net = std::atoi(v);
         else if (a == "--clients") clients = std::max(1, std::atoi(v));
         else if (a == "--requests") requests = std::max(1, std::atoi(v));
@@ -36,8 +37,8 @@ int main(int argc, char** argv) {
         else { std::fprintf(stderr, "unknown argument %s\n", a.c_str()); return 64; }
     }
     if (socket.empty() || model.empty()) {
-        std::fprintf(stderr, "usage: %s --socket <path> --model <abs path.onnx> [--net 640] [--clients 4] "
-                             "[--requests 50] [--timeout-ms 2000]\n", argv[0]);
+        std::fprintf(stderr, "usage: %s --socket <path> --model <abs path.onnx> [--format auto] [--net 640] "
+                             "[--clients 4] [--requests 50] [--timeout-ms 2000]\n", argv[0]);
         return 64;
     }
 
@@ -49,7 +50,7 @@ int main(int argc, char** argv) {
     for (int c = 0; c < clients; ++c)
         threads.emplace_back([&] {
             zm::infer::RemoteInferClient::Config cfg;
-            cfg.endpoint = socket; cfg.model_path = model; cfg.net = net; cfg.timeout_ms = timeoutMs;
+            cfg.endpoint = socket; cfg.model = {model, net, format}; cfg.timeout_ms = timeoutMs;
             cfg.on_state = [&](bool up, const std::string& why) {
                 if (!up) { std::lock_guard<std::mutex> lk(mu); lastReason = why; }
             };
