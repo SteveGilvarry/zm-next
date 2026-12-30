@@ -61,7 +61,7 @@ struct Answer {
     std::string text;    // the answer as written
     json data;           // with a schema: the members that match it; null when it wasn't JSON
     std::string error;   // safe to log and publish
-    bool logged = false; // a warning has already said this, so the caller needn't
+    bool logged = false; // said already, or nothing to say: the caller has no need to log it
     bool ok() const { return outcome == Outcome::Ok; }
 };
 
@@ -180,7 +180,7 @@ public:
 
     Answer ask(const Request& request, std::chrono::seconds max_wait) override {
         if (!problem_.empty()) return failed(problem_);
-        if (cancelled_.load()) return failed("stopped");
+        if (cancelled_.load()) return failed("stopped", /*logged=*/true);
         if (Clock::now() < paused_until_)
             return failed(pause_reason_ + ", not asking again for " +
                           std::to_string(seconds_left(paused_until_)) + " s", /*logged=*/true);
@@ -192,7 +192,7 @@ public:
         if ((h.status == 400 || h.status == 422) && h.reply.kind == Reply::Kind::Error) h = without_options(r, h);
 
         for (int attempt = 1;; ++attempt) {
-            if (cancelled_.load()) return failed("stopped");
+            if (cancelled_.load()) return failed("stopped", /*logged=*/true);
             if (!h.error.empty()) return failed(h.error);
             const bool resend = h.reply.code == "schema_enforcement_failed";
             if (!resend && !worth_retrying(h)) break;
@@ -204,7 +204,7 @@ public:
             }
             ZM_LOG_INFO("%s: %s, trying again in %lld s", s_.plugin.c_str(), describe(h).c_str(),
                         static_cast<long long>(wait.count()));
-            if (!sleep(wait)) return failed("stopped");
+            if (!sleep(wait)) return failed("stopped", /*logged=*/true);
             h = post(r, compat_);
         }
         return finish(r, h);
