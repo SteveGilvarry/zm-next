@@ -67,6 +67,21 @@ TEST(AlarmCause, StillObjectsAreNotATrigger) {
     EXPECT_FALSE(zm::nothing_moved(ev(R"({"type":"detection","detections":[{"label":"car","still":"yes"},3]})")));
 }
 
+TEST(AlarmCause, TentativeObjectsAreNotATrigger) {
+    const auto ev = [](const char* s) { return json::parse(s); };
+    EXPECT_TRUE(zm::nothing_moved(ev(R"({"type":"detection","detections":[{"label":"person","tentative":true}]})")));
+    EXPECT_TRUE(zm::nothing_moved(ev(R"({"type":"tracked_detection","detections":[{"label":"person","tentative":true},{"label":"car","still":true}]})")));
+    EXPECT_TRUE(zm::nothing_moved(ev(R"({"type":"segmentation","objects":[{"label":"person","tentative":true}]})")));
+    EXPECT_FALSE(zm::nothing_moved(ev(R"({"type":"segmentation","objects":[{"label":"person"}]})")));
+    // One that isn't sure yet doesn't hide the one beside it.
+    const json both = ev(R"({"type":"detection","detections":[{"label":"dog","confidence":0.9,"tentative":true},{"label":"person","confidence":0.6}]})");
+    EXPECT_FALSE(zm::nothing_moved(both));
+    CauseSummary s;
+    s.add(both);
+    EXPECT_EQ(s.cause(), "Object:person");
+    EXPECT_EQ(s.max_score(), 60);
+}
+
 TEST(AlarmCause, StillObjectsAreLeftOutOfTheCause) {
     CauseSummary s;
     s.add(json::parse(R"({"type":"detection","detections":[{"label":"car","confidence":0.9,"still":true,"zones":["road"]},

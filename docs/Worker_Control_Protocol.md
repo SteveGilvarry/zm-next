@@ -450,9 +450,11 @@ How the state moves:
 
 - A trigger event from a plugin raises ALARM. Triggers are the recorder's: the `store` node's
   `trigger_types`, or motion, detection, audio_event and tracked_detection when it sets none.
-- A detection event in which every object has `"still": true` is not a trigger, for the alarm or the
-  recorder. `decode_detect` marks an object once it has been seen in one place for `still_after`
-  seconds: a parked car is detected again whenever something moves near it.
+- A detection event in which every object has `"still": true` or `"tentative": true` is not a
+  trigger, for the alarm or the recorder. The detector marks an object still once it has been seen in
+  one place for `still_after` seconds: a parked car is detected again whenever something moves near
+  it. With `confirm_looks` above 1 it marks an object tentative until it has been found in that many
+  pictures and has moved, or is a person who has been there for 3 s. The boxes go out at once either way.
 - 2 s after the last trigger the state drops to ALERT, and after the recorder's `post_roll_sec`
   (10 s without a `store` node) to IDLE. A trigger during ALERT returns to ALARM.
 
