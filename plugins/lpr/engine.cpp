@@ -119,10 +119,11 @@ void Engine::wait_for_boxes(Stream& s, uint64_t pts) {
     s.newest_frame = pts;
 }
 
-void Engine::on_frame(int id, uint64_t pts, const FrameView& frame) {
+bool Engine::on_frame(int id, uint64_t pts, const FrameView& frame) {
     Stream& s = stream(id);
     s.unseen = 0;
     if (!cfg_.whole_frame) wait_for_boxes(s, pts);
+    bool looked = true;
     Pending out;
     {
         std::lock_guard<std::mutex> lock(work_mutex_);
@@ -131,10 +132,12 @@ void Engine::on_frame(int id, uint64_t pts, const FrameView& frame) {
             look(s, id, pts, frame, out);
         } catch (const std::exception& e) {
             warn("model", std::string("can't look for plates: ") + e.what(), out);
+            looked = false;
         }
         for (const auto& v : s.book.take_ended(pts)) finish(s, id, v, out);
     }
     send(out);
+    return looked;
 }
 
 void Engine::stop() {
