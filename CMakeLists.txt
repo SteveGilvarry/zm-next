@@ -38,7 +38,7 @@ endif()
 # One macOS SDK for compiler, linker and find modules; follows xcode-select /
 # DEVELOPER_DIR and re-configures when the SDK changes. Must precede project().
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/AppleSdk.cmake)
-project(zm-next-core VERSION 0.1.0 LANGUAGES CXX)
+project(zm-next-core VERSION 0.2.0 LANGUAGES CXX)
 
 # vcpkg copies a target's DLLs next to it inside the link step. Targets share
 # output folders (core\ holds several test exes; a plugin folder holds its
@@ -54,6 +54,7 @@ endif()
 # ========================================
 # Option to always enable SIMD
 option(ZMP_USE_SIMD "Enable SIMD optimizations (xsimd)" ON)
+option(ZM_PORTABLE "Release build without -march=native, for packages (packaging/linux)" OFF)
 if(ZMP_USE_SIMD)
   add_definitions(-DZMP_USE_SIMD)
   # Find xsimd headers (Homebrew default and fallback)
@@ -69,12 +70,14 @@ endif()
 # ========================================
 # FFMPEG CONFIGURATION
 # ========================================
-# ---------- Require FFmpeg ≥ 7.0 ------------------------------------
+# ---------- Require FFmpeg ≥ 6.1 ------------------------------------
+# 6.1 is what Ubuntu 24.04 ships and the oldest release the tests run against
+# (CI job "FFmpeg"). These are its library versions.
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(FFMPEG REQUIRED
-    libavformat>=61
-    libavcodec>=61
-    libavutil>=59
+    libavformat>=60.16
+    libavcodec>=60.31
+    libavutil>=58.29
 )
 
 # Export for sub-directories
@@ -229,6 +232,39 @@ if(NOT WIN32)
     # RUN_SERIAL: the script waits fixed times for each worker to produce output, and
     # failed about one run in five when it shared the CPUs with the other suites.
     set_tests_properties(IntegrationSmoke PROPERTIES TIMEOUT 120 RUN_SERIAL TRUE)
+
+    # The plugin catalog on the built binary: bundled and third-party folders,
+    # rejected ones, and a pipeline that names a plugin which isn't installed.
+    # It copies zm-core into a tree of its own, which on Windows would also need
+    # every DLL beside it.
+    find_package(Python3 COMPONENTS Interpreter QUIET)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME CatalogCliTest
+                 COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/integration/catalog_cli.py ${CMAKE_BINARY_DIR})
+        set_tests_properties(CatalogCliTest PROPERTIES TIMEOUT 120)
+    endif()
+endif()
+
+# The plugin dev kit: `cmake --install <build> --component devkit`.
+include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/ZmDevKit.cmake)
+
+# The dev kit used as an author would: installed to a prefix of its own, the
+# template built against that alone, then (not on Windows) loaded by zm-core.
+# The plugin builds get this build's generator, compiler and package locations,
+# and nothing that points into this tree.
+find_package(Python3 COMPONENTS Interpreter QUIET)
+if(Python3_Interpreter_FOUND)
+    set(_devkit_args "-G${CMAKE_GENERATOR}" "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}")
+    foreach(_var CMAKE_TOOLCHAIN_FILE VCPKG_TARGET_TRIPLET CMAKE_OSX_SYSROOT CMAKE_MAKE_PROGRAM nlohmann_json_DIR)
+        if(${_var})
+            list(APPEND _devkit_args "-D${_var}=${${_var}}")
+        endif()
+    endforeach()
+    add_test(NAME DevKitTemplateTest
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/integration/devkit_template.py
+                     ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR} ${CMAKE_COMMAND} $<IF:$<BOOL:$<CONFIG>>,$<CONFIG>,Release>
+                     ${_devkit_args})
+    set_tests_properties(DevKitTemplateTest PROPERTIES TIMEOUT 600)
 endif()
 
 # ========================================

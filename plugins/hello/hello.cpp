@@ -31,6 +31,7 @@ extern "C" ZM_PLUGIN_EXPORT void zm_plugin_init(zm_plugin_t* plugin) {
     int* counter = (int*)std::malloc(sizeof(int));
     *counter = 0;
 
+    plugin->version = ZM_PLUGIN_ABI_VERSION;
     plugin->type = ZM_PLUGIN_OUTPUT;
     plugin->instance = counter;
     plugin->start = hello_start;

@@ -23,7 +23,12 @@ void StageRunner::start() {
 }
 
 void StageRunner::stop() {
-    if (!running_.exchange(false)) return;
+    {
+        // Under the lock: the thread checks running_ and goes to sleep while holding
+        // it, so a stop between those two steps would otherwise wake nobody.
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!running_.exchange(false)) return;
+    }
     cv_.notify_all();
     if (thread_.joinable()) thread_.join();
 }

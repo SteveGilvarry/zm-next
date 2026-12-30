@@ -1,6 +1,7 @@
 // PipelineLoader.hpp
 #pragma once
 #include "zm/PluginManager.hpp" // for PluginConfig
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -21,6 +22,13 @@ public:
     // pipeline). `path` is unused.
     bool loadText(const std::string& json_text);
 
+    // How a node's `kind` becomes the library to open. Unset, it is
+    // zm::plugin_library_path. zm-core sets it to its catalog's answer, so the
+    // library opened is the one the catalog listed. Set before load().
+    void setKindResolver(std::function<std::string(const std::string& kind)> resolver) {
+        kind_resolver_ = std::move(resolver);
+    }
+
     // Get parsed pipeline (vector of PluginConfig)
     const std::vector<PluginConfig>& getPipeline() const;
 
@@ -34,6 +42,7 @@ private:
     std::string path_;
     std::vector<PluginConfig> pipeline_;
     std::string raw_json_;
+    std::function<std::string(const std::string&)> kind_resolver_;
     // For progress/debug
     std::vector<std::string> progress_msgs_;
 };

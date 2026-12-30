@@ -7,7 +7,7 @@
 *Capture → Decode → Detect → Record, as a graph of hot-swappable plugins, each on its own thread, wired together by JSON.*
 
 ![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C?logo=cplusplus&logoColor=white)
-![FFmpeg 7](https://img.shields.io/badge/FFmpeg-%E2%89%A57.0-007808?logo=ffmpeg&logoColor=white)
+![FFmpeg 6.1 or later](https://img.shields.io/badge/FFmpeg-%E2%89%A56.1-007808?logo=ffmpeg&logoColor=white)
 ![ONNX Runtime](https://img.shields.io/badge/ONNX_Runtime-detect_tier-005CED?logo=onnx&logoColor=white)
 ![CUDA](https://img.shields.io/badge/CUDA-zero--copy-76B900?logo=nvidia&logoColor=white)
 ![CMake](https://img.shields.io/badge/build-CMake-064F8C?logo=cmake&logoColor=white)
@@ -83,7 +83,9 @@ flowchart TB
 
 - **🧩 Plugin ABI** — every stage is a shared library exporting one C symbol (`zm_plugin_init`).
   Input, process, detect, output, and store plugins are independent `.dylib`/`.so`s with hidden
-  symbols and a stable contract (`core/include/zm_plugin.h`).
+  symbols and a stable contract (`core/include/zm_plugin.h`). Each plugin is a folder with its own
+  version (`plugin.json`), so one can be added, upgraded or removed without rebuilding the rest.
+  A plugin built for another ABI is refused, and `zm-core --catalog` prints what is installed.
 - **🧵 Per-stage threading** — a slow AI detector can't stall recording or streaming. Each non-input
   plugin runs on its own thread with a **bounded, drop-oldest** queue (`queue_depth` per node), so
   load is shed at the stage that's overloaded, never propagated backwards.
@@ -121,7 +123,7 @@ Every plugin's config keys are documented in **[docs/Plugin_Config_Reference.md]
 
 ## 🚀 Quickstart
 
-**Prerequisites** — CMake, a C++20 toolchain, and Homebrew packages: FFmpeg ≥ 7.0, `onnxruntime`,
+**Prerequisites** — CMake, a C++20 toolchain, and Homebrew packages: FFmpeg ≥ 6.1, `onnxruntime`,
 `xsimd`, `nlohmann-json`, `boost`, `mosquitto`. [vcpkg](https://github.com/microsoft/vcpkg) is
 optional (picked up from `VCPKG_ROOT` or `~/vcpkg`); on Linux it supplies an FFmpeg built with VAAPI.
 
@@ -151,6 +153,48 @@ carries its own DLLs), creates `C:\ProgramData\zm-next` for worker sockets with 
 and finishes with a smoke test that loads every plugin. `-ServiceAccount` grants zm-api's account
 access to the socket folder; `-Model` copies an ONNX model in and checks DirectML runs it. Run
 `Get-Help .\packaging\windows\install-zmnext.ps1 -Full` for the rest.
+
+**Linux packages** are built by `packaging/linux/build-packages.sh`, run in a
+clean container of the system they are for. It builds against that system's own FFmpeg and writes
+`.deb`, `.rpm` or Arch packages to `dist/<system>`:
+
+```bash
+docker run --rm -v "$PWD":/src:ro -v "$PWD/dist":/out ubuntu:24.04 /src/packaging/linux/build-packages.sh
+sudo apt install ./dist/ubuntu-24.04/zm-next_*.deb ./dist/ubuntu-24.04/zm-next-plugins-ai_*.deb
+```
+
+| Package | What is in it |
+|---|---|
+| `zm-next` | `zm-core`, the plugins that need no ONNX Runtime, and a drop-in that points zm-api at `/usr/lib/zm-next/zm-core` |
+| `zm-next-plugins-ai` | The detectors and ONNX Runtime. Models are not included. |
+| `zm-next-dev` (`zm-next-devel` as an rpm) | The plugin dev kit ([sdk/README.md](sdk/README.md)) |
+
+FFmpeg is not in the packages. They use the one ZoneMinder uses on that system, 6.1 or later: the
+distribution's on Debian, Ubuntu and Arch, RPM Fusion's on Rocky and Fedora (with EPEL and CRB on
+Rocky), Packman's on openSUSE. The last three matter because those distributions' own FFmpeg
+cannot decode H.264 or H.265 in software. Ubuntu 22.04 has FFmpeg 4.4 and gets no packages.
+
+For an NVIDIA GPU there is a second build, for Ubuntu 24.04 so far. `CUDA=1` makes it:
+
+```bash
+docker run --rm -e CUDA=1 -v "$PWD":/src:ro -v "$PWD/dist":/out ubuntu:24.04 /src/packaging/linux/build-packages.sh
+sudo apt install ./dist/ubuntu-24.04-cuda/zm-next-cuda_*.deb ./dist/ubuntu-24.04-cuda/zm-next-plugins-ai-cuda_*.deb
+```
+
+`zm-next-cuda` and `zm-next-plugins-ai-cuda` take the place of `zm-next` and `zm-next-plugins-ai`:
+installing them removes those. They add decode on NVDEC and detection on the GPU in
+`decode_detect`, `zm-infer`, and ONNX Runtime's GPU release. The CUDA 12 and cuDNN 9 libraries are
+dependencies, so [NVIDIA's apt repository](https://developer.nvidia.com/cuda-downloads) has to be
+set up first; apt says which library it cannot find when it is not. The NVIDIA driver is not a
+dependency. The same `zm-next-dev` serves both builds.
+
+Everything lives under `/usr/lib/zm-next`; a plugin from another author installs its folder into
+`/usr/lib/zm-next/plugins-third-party`. `zm-next` provides `zm-next-plugin-abi-1`, which every
+plugin package depends on, so the package manager refuses a plugin built for another plugin ABI.
+Installing or upgrading a package restarts nothing: a worker uses what is installed when it next
+starts. `packaging/linux/test-packages.sh` installs the packages on a clean system and uses them;
+CI builds and tests them on Debian 13, Ubuntu 24.04 and 26.04, Rocky 9 and 10, Fedora 45, openSUSE
+Tumbleweed and Arch.
 
 ## 🧱 A pipeline is just JSON
 
@@ -224,6 +268,7 @@ gracefully when FFmpeg isn't on the host. See **[docs/End_To_End_Proof.md](docs/
 | [Two_Way_Audio.md](docs/Two_Way_Audio.md) | Talkback to camera speakers |
 | [ONVIF_Integration.md](docs/ONVIF_Integration.md) | Discovery / camera management (a control-plane concern) |
 | [Plugin_Logging_Standards.md](docs/Plugin_Logging_Standards.md) | Logging + event helpers for plugins |
+| [sdk/README.md](sdk/README.md) | Writing a plugin outside this tree: the dev kit, the template plugin, `zm_plugin()` |
 
 ## 🛠️ Repository layout
 
