@@ -190,7 +190,7 @@ optional with the defaults shown. Common keys:
   packets and their `StreamMetadata`. Give it an id the capture does not use
   and name that id in a `store`'s `stream_filter` and in `worker_stream`.
   Required below a `privacy_mask`. -1 keeps the input's id, which the camera's
-  own stream also has. While the encoder doesn't start, a `worker_degraded` event says so and
+  own stream also has. While the encoder doesn't work, a `worker_degraded` event says so and
   pictures are dropped; with -1 they go on as they came), `output_audio` (false; with `output_stream_id`, sends the
   encoded stream's sound out under that id too, so recordings and live view have
   sound. Stages below this one then get the sound under the new id only), `codec` (output: "h264" | "hevc"/"h265", default "h264"),

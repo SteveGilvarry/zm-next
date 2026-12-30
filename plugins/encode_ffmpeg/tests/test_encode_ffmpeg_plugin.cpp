@@ -169,9 +169,29 @@ TEST(EncodeFfmpeg, SaysOnceThatTheEncoderDoesNotStart) {
     EXPECT_EQ(e.forwarded, 0u);
     e.picture(0, 200);   // it tries again with each picture
     ASSERT_EQ(e.published.size(), 3u);
-    EXPECT_EQ(e.published[1].value("degraded", true), false);
-    EXPECT_EQ(e.published[2].value("event", ""), "StreamMetadata");
+    EXPECT_EQ(e.published[1].value("event", ""), "StreamMetadata");
+    EXPECT_EQ(e.published[2].value("degraded", true), false);
     EXPECT_EQ(e.forwarded, 1u);
+}
+
+// A hardware encoder can lose its session at any time.
+TEST(EncodeFfmpeg, StartsTheEncoderAgainWhenItStopsWorking) {
+    Encoder e;
+    ASSERT_TRUE(e.start({{"output_stream_id", kOut}, {"gop", 1000}}));
+    for (int i = 0; i < 10; ++i) e.picture(0, i * 40);
+    ASSERT_EQ(e.forwarded, 10u);
+    av_max_alloc(64);
+    for (int i = 10; i < 30; ++i) e.picture(0, i * 40);
+    av_max_alloc(INT_MAX);
+    ASSERT_EQ(e.published.size(), 2u) << e.log;   // the first is the StreamMetadata
+    EXPECT_EQ(e.published[1].value("degraded", false), true);
+    e.sent.clear();
+    for (int i = 30; i < 40; ++i) e.picture(0, i * 40);
+    ASSERT_EQ(e.sent.size(), 10u) << e.log;
+    EXPECT_EQ(e.sent[0].flags & 1u, 1u) << "a new encoder starts with a keyframe";
+    EXPECT_EQ(e.sent[0].pts_usec, 1200000u);
+    ASSERT_EQ(e.published.size(), 3u) << e.log;   // no second StreamMetadata: a recording goes on
+    EXPECT_EQ(e.published[2].value("degraded", true), false);
 }
 
 // Without an id of its own, the pictures go on as they came.
