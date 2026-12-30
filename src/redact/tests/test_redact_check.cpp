@@ -109,6 +109,24 @@ TEST(CheckCopy, LooksAtSmallBoxesToo) {
     EXPECT_EQ(verdict(picture, {{100, 100, 10, 10}}), "");
 }
 
+// The kept person's box cuts a thin strip off the cover, right beside them.
+TEST(CheckCopy, AThinStripIsJudgedByItsOwnPixels) {
+    for (const int thin : {1, 2, 3, 5}) {
+        for (const int x : {100, 101}) {
+            Image picture(200, 40);
+            const std::vector<Box> strips{{static_cast<float>(x), 50, static_cast<float>(thin), 60}, {150, static_cast<float>(x), 60, static_cast<float>(thin)}};
+            EXPECT_EQ(verdict(picture, strips), kShows) << thin;
+            // The colour of a pixel at the edge is shared with the one outside.
+            for (const auto& b : strips) {
+                const int x0 = static_cast<int>(b.x), y0 = static_cast<int>(b.y), x1 = static_cast<int>(b.right()), y1 = static_cast<int>(b.bottom());
+                picture.black(x0, y0, x1, y1, true, false);
+                picture.black((x0 + 1) & ~1, (y0 + 1) & ~1, x1 & ~1, y1 & ~1);
+            }
+            EXPECT_EQ(verdict(picture, strips), "") << thin;
+        }
+    }
+}
+
 TEST(CheckCopy, PixelatedCoverMustBeFlatBlocks) {
     for (const int texture : {40, 12}) {
         Image picture(60, texture);
