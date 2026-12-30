@@ -86,7 +86,8 @@ optional with the defaults shown. Common keys:
   to get both `dml` and `openvino` in one build. Measured on an Arc 140T / Core
   Ultra 7 255H running yolo26n on a 640x360 camera at 18 fps, zm-core's CPU use
   was: `dml` 19%, `openvino` GPU 38%, `openvino` NPU 24%, `cpu` 84% (and it
-  couldn't keep up). `openvino` CPU keeps up but uses about 3.7 cores. Prefer `dml`
+  couldn't keep up). `openvino` CPU keeps up but uses about 3.7 cores
+  unless `threads` is set. Prefer `dml`
   on the GPU, and the NPU when the GPU is busy with other work.
 
 ## Inputs
@@ -296,7 +297,8 @@ the log says which kind was found.
   OpenVINO on the processor only when it is set, as without it OpenVINO takes every core it finds.
   `low_priority` (false) lets recording, encoding and live view go first when the processor is busy:
   the detector then looks at fewer pictures. It covers the stage's thread and those of ONNX Runtime
-  and OpenVINO.
+  and OpenVINO. It can't help under a CPU quota such as `docker run --cpus`; use
+  `--cpuset-cpus` there.
   `max_fps` (0 = every picture; the most pictures looked at each second, per stream; the others are
   passed on and cost no inference), `still_after` (0 = off; as in `decode_detect`, whose default is
   30) and `zones`, which take the same list and mean the same as in `decode_detect`, except that:
