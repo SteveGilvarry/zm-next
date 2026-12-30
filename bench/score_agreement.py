@@ -12,6 +12,7 @@ one model calls a truck is still a match.
 
 Prints one Markdown row per file: for people and for vehicles the average precision at
 IoU 0.5, and the confidence that gives the best balance (F1) with its precision and recall.
+With --at, the precision and recall at that confidence instead of the best one.
 """
 import argparse
 import collections
@@ -61,7 +62,7 @@ def agreed(references, name, classes, need):
     return real, unsure
 
 
-def score(found, truth, classes):
+def score(found, truth, classes, at=None):
     hits, total = [], 0
     for name, (real, unsure) in truth.items():
         total += len(real)
@@ -84,6 +85,8 @@ def score(found, truth, classes):
         ap += (last - recall) * top
         top, last = max(top, precision), recall
     ap += last * top
+    if at is not None:
+        curve = [c for c in curve if c[2] >= at][-1:]
     best = max(curve, key=lambda c: 2 * c[0] * c[1] / (c[0] + c[1]) if c[0] + c[1] else 0, default=(0, 0, 0))
     return total, ap, best
 
@@ -93,18 +96,19 @@ def main():
     ap.add_argument("--reference", required=True)
     ap.add_argument("--need", type=int, default=3)
     ap.add_argument("--only", default="", help="score only pictures whose name contains this")
+    ap.add_argument("--at", type=float, help="the conf_threshold to give precision and recall for")
     ap.add_argument("found", nargs="+")
     args = ap.parse_args()
     references = [read(p) for p in args.reference.split(",")]
     found = {p: read(p) for p in args.found}
     names = sorted({n for r in [*references, *found.values()] for n in r if args.only in os.path.basename(n)})
     truths = {g: {n: agreed(references, n, classes, args.need) for n in names} for g, classes in GROUPS.items()}
-    print("| Detections | " + " | ".join(f"{g} ({sum(len(t[0]) for t in truths[g].values())}) AP50 | best confidence | precision | recall" for g in GROUPS) + " |")
+    print("| Detections | " + " | ".join(f"{g} ({sum(len(t[0]) for t in truths[g].values())}) AP50 | confidence | precision | recall" for g in GROUPS) + " |")
     print("|---|" + "---|" * 4 * len(GROUPS))
     for path, f in found.items():
         cells = []
         for g, classes in GROUPS.items():
-            _, average, (precision, recall, conf) = score(f, truths[g], classes)
+            _, average, (precision, recall, conf) = score(f, truths[g], classes, args.at)
             cells += [f"{100 * average:.1f}", f"{conf:.2f}", f"{100 * precision:.0f}%", f"{100 * recall:.0f}%"]
         print(f"| {os.path.splitext(os.path.basename(path))[0]} | " + " | ".join(cells) + " |", flush=True)
 
