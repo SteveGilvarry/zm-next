@@ -96,7 +96,7 @@ struct AudioDetectCtx {
     std::unique_ptr<Ort::Session> session;
     std::string inputName;
     std::string outputName;
-    int64_t inputRank = 0;      // 1 -> [N], 2 -> [1, N]
+    int64_t inputRank = 0;      // waveform: 1 -> [N], 2 -> [1, N]; log-mel: see runWindow()
 
     // Rolling mono float PCM buffer at sampleRate.
     std::vector<float> samples;
@@ -136,6 +136,8 @@ const AVCodec* findAudioDecoder(const std::string& name) {
 // in-flight callback is always safe.
 struct AudioMeta {
     std::atomic<int> codec_id{(int)AV_CODEC_ID_NONE};
+    std::atomic<int> sample_rate{0};   // 0 = not given
+    std::atomic<int> channels{0};
     std::atomic<bool> running{true};
     std::mutex extradataMu;            // guards extradata (cb thread vs on_frame)
     std::vector<uint8_t> extradata;    // decoder config, e.g. AAC AudioSpecificConfig
@@ -150,6 +152,8 @@ static void audio_meta_cb(void* user, const char* json_event) {
         auto j = json::parse(json_event);
         if (j.value("event", std::string()) != "StreamMetadata") return;
         if (j.value("media", std::string()) != "audio") return;
+        m->sample_rate.store(j.value("sample_rate", 0));
+        m->channels.store(j.value("channels", 0));
         m->codec_id.store(j.value("codec_id", (int)AV_CODEC_ID_NONE));
         // Capture base64-encodes the codec extradata (AAC AudioSpecificConfig,
         // etc.) in the metadata event. Without it, AAC-over-RTSP packets carry no
@@ -183,7 +187,12 @@ static bool ensureAudioDecoder(AudioDetectCtx* ctx) {
     ctx->avCodec = dec;
     ctx->codecCtx = avcodec_alloc_context3(dec);
     if (!ctx->codecCtx) return false;
-    ctx->codecCtx->sample_rate = ctx->sampleRate;
+    // G.711 and PCM packets don't say their own rate or channel count, and those
+    // decoders won't open without the channels.
+    const int rate = ctx->meta ? ctx->meta->sample_rate.load() : 0;
+    const int channels = ctx->meta ? ctx->meta->channels.load() : 0;
+    ctx->codecCtx->sample_rate = rate > 0 ? rate : ctx->sampleRate;
+    av_channel_layout_default(&ctx->codecCtx->ch_layout, channels > 0 ? channels : 1);
     // Apply the codec config (extradata) the capture plugin forwarded — required
     // for AAC/RTSP where the AudioSpecificConfig is out-of-band (in the SDP).
     if (ctx->meta) {
@@ -470,11 +479,11 @@ static int audio_detect_start(zm_plugin_t* plugin, zm_host_api_t* host,
             ctx->inputName = inName.get();
             ctx->outputName = outName.get();
 
-            // Determine input rank ([N] vs [1, N]) from the model.
+            // Determine input rank from the model.
             auto typeInfo = ctx->session->GetInputTypeInfo(0);
             auto tensorInfo = typeInfo.GetTensorTypeAndShapeInfo();
             ctx->inputRank = static_cast<int64_t>(tensorInfo.GetShape().size());
-            if (ctx->inputRank != 2) ctx->inputRank = 1;
+            if (!ctx->useLogMel && ctx->inputRank != 2) ctx->inputRank = 1;
 
             ZM_LOG_INFO("audio_detect: loaded model '%s' (input='%s' output='%s' "
                         "rank=%lld sr=%d win=%zu hop=%zu)",

@@ -180,6 +180,7 @@
     "model_path"
   ],
   "x-not-config": [
+    "channels",
     "codec_id",
     "confidence",
     "event",

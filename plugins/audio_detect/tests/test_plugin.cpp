@@ -1,0 +1,116 @@
+// Drives the built plugin through its C ABI with a stub host. The models in
+// tests/data score each class by how loud that band of the spectrogram is.
+#include "zm/dl_compat.hpp"
+#include "zm_plugin.h"
+
+#include <gtest/gtest.h>
+#include <nlohmann/json.hpp>
+
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <string>
+#include <tuple>
+#include <vector>
+
+extern "C" {
+#include <libavcodec/codec_id.h>
+}
+
+namespace fs = std::filesystem;
+using json = nlohmann::json;
+
+namespace {
+
+struct Host {
+    void* handle = nullptr;
+    zm_plugin_t plugin{};
+    zm_host_api_t api{};
+    void (*cb)(void*, const char*) = nullptr;
+    void* user = nullptr;
+    std::vector<json> published;
+    std::string logs;
+    std::size_t forwarded = 0;
+
+    static Host* self(void* h) { return static_cast<Host*>(h); }
+
+    bool start(const json& cfg) {
+        const fs::path p = fs::path(TEST_CMAKE_BINARY_DIR) / "plugins" / "audio_detect" / (std::string("audio_detect") + ZM_PLUGIN_EXT);
+        handle = zm_dlopen(p.string().c_str());
+        if (!handle) return false;
+        auto init = (void (*)(zm_plugin_t*))zm_dlsym(handle, "zm_plugin_init");
+        if (!init) return false;
+        init(&plugin);
+        api.log = [](void* h, zm_log_level_t, const char* m) { self(h)->logs += std::string(m) + "\n"; };
+        api.publish_evt = [](void* h, const char* e) { self(h)->published.push_back(json::parse(e)); };
+        api.on_frame = [](void* h, const void*, size_t) { ++self(h)->forwarded; };
+        api.subscribe_evt = [](void* h, void (*cb)(void*, const char*), void* user) -> void* {
+            self(h)->cb = cb; self(h)->user = user; return h;
+        };
+        api.unsubscribe_evt = [](void* h, void*) { self(h)->cb = nullptr; };
+        return plugin.start(&plugin, &api, this, cfg.dump().c_str()) == 0;
+    }
+    ~Host() {
+        if (!handle) return;
+        if (plugin.instance) plugin.stop(&plugin);
+        zm_dlclose(handle);
+    }
+
+    // `seconds` of a tone in 20 ms packets of 16-bit PCM.
+    void tone(double hz, int rate, int channels, double seconds) {
+        cb(user, json{{"event", "StreamMetadata"}, {"media", "audio"}, {"stream_id", 0},
+                      {"codec_id", static_cast<int>(AV_CODEC_ID_PCM_S16LE)},
+                      {"sample_rate", rate}, {"channels", channels}, {"extradata", ""}}.dump().c_str());
+        const int per_packet = rate / 50;
+        for (int p = 0; p < seconds * 50; ++p) {
+            std::vector<uint8_t> buf(sizeof(zm_frame_hdr_t) + per_packet * channels * 2);
+            zm_frame_hdr_t h{};
+            h.hw_type = ZM_FRAME_COMPRESSED_AUDIO;
+            h.bytes = static_cast<uint32_t>(buf.size() - sizeof h);
+            h.pts_usec = static_cast<uint64_t>(p) * 20000;
+            std::memcpy(buf.data(), &h, sizeof h);
+            for (int i = 0; i < per_packet; ++i) {
+                const auto v = static_cast<int16_t>(8000 * std::sin(2 * M_PI * hz * (p * per_packet + i) / rate));
+                for (int c = 0; c < channels; ++c)
+                    std::memcpy(buf.data() + sizeof h + (i * channels + c) * 2, &v, 2);
+            }
+            plugin.on_frame(&plugin, buf.data(), buf.size());
+        }
+    }
+};
+
+json config(const std::string& input_type, const std::string& model) {
+    return {{"model_path", std::string(TEST_DATA_DIR) + "/" + model}, {"input_type", input_type},
+            {"window_sec", 1.0}, {"hop_sec", 1.0}, {"top_k", 1}};
+}
+
+}  // namespace
+
+// 1 kHz is 1000 mel. 64 bands divide the 2840 mel up to 8 kHz, so band 22 is centred
+// nearest to it; 128 bands put it in band 44.
+TEST(AudioDetectPlugin, FeedsLogMelModelsOfEitherShape) {
+    for (auto [model, bands, want] : {std::tuple{"loudest_band_3d.onnx", 64, "class_22"},
+                                      std::tuple{"loudest_band_4d.onnx", 128, "class_44"}}) {
+        Host h;
+        auto cfg = config("logmel", model);
+        cfg["n_mels"] = bands;
+        ASSERT_TRUE(h.start(cfg));
+        h.tone(1000, 16000, 1, 2);
+        ASSERT_EQ(h.published.size(), 2u) << h.logs;
+        EXPECT_EQ(h.published[0]["type"], "audio_event");
+        EXPECT_EQ(h.published[0]["events"][0]["label"], want);
+        EXPECT_EQ(h.forwarded, 100u);
+    }
+}
+
+// G.711 cameras send 8 kHz, and nothing in the packets says so.
+TEST(AudioDetectPlugin, UsesTheSampleRateAndChannelsTheCaptureGives) {
+    for (int channels : {1, 2}) {
+        Host h;
+        ASSERT_TRUE(h.start(config("logmel", "loudest_band_3d.onnx")));
+        h.tone(1000, 8000, channels, 2.1);   // the resampler holds back a few samples
+        ASSERT_EQ(h.published.size(), 2u) << channels << " channel(s)\n" << h.logs;
+        EXPECT_EQ(h.published[0]["events"][0]["label"], "class_22");
+    }
+}
