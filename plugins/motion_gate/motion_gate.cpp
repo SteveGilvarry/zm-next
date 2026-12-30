@@ -2,7 +2,8 @@
 //
 // Diffs downsampled luma between frames and, when "gate" is enabled, only forwards
 // frames downstream while motion is active (plus a cooldown), and one now and then
-// while it is not ("probe_interval"). Placed before an
+// while it is not ("probe_interval"). It also stays open when a detector below has seen
+// something it isn't sure of and asks for another look (`look_again`). Placed before an
 // expensive stage (e.g. detect_onnx) it means YOLO only runs when something moves.
 // It is a pass-through PROCESS plugin: GPU-surface frames and unknown formats are
 // forwarded untouched (gating needs CPU luma).
@@ -15,7 +16,9 @@
 #include <string>
 #include <vector>
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
+#include <cstring>
 
 using json = nlohmann::json;
 
@@ -42,6 +45,9 @@ struct MotionGateCtx {
     double lastPassed = -1;       // when a frame last went downstream, in seconds; -1 = none yet
     uint64_t frameCount = 0;
     uint64_t gateOpenUntil = 0;   // forward while frameCount <= this
+    // Set on the detector's thread. Leaked on stop, as an event may still be on its way in.
+    std::atomic<bool>* lookAgain = new std::atomic<bool>(false);
+    void* sub = nullptr;
 };
 
 void forwardFrame(MotionGateCtx* ctx, const void* buf, size_t size) {
@@ -56,6 +62,14 @@ bool fmt_from_hw_type(uint32_t hw_type, zm::motiongate::PixFmt& out) {
         case ZM_FRAME_YUV420P:   out = zm::motiongate::PixFmt::YUV420P; return true;
         default: return false;  // compressed or GPU surface — can't gate on CPU luma
     }
+}
+
+// A detector below has found something in too few pictures to be sure of it. That was
+// often the last picture before the gate shut, or one let through while nothing moves.
+void on_event(void* user, const char* text) {
+    if (!text || !std::strstr(text, "\"look_again\"")) return;   // cheap: this hears every event
+    const auto ev = json::parse(text, nullptr, false);
+    if (ev.is_object() && ev.value("look_again", json()) == true) *static_cast<std::atomic<bool>*>(user) = true;
 }
 
 int motion_gate_start(zm_plugin_t* plugin, zm_host_api_t* host, void* host_ctx,
@@ -84,13 +98,16 @@ int motion_gate_start(zm_plugin_t* plugin, zm_host_api_t* host, void* host_ctx,
     ZM_LOG_INFO("motion_gate: gate=%d downscale=%d pixel_thr=%d min_changed=%d cooldown=%d",
                 ctx->gate ? 1 : 0, ctx->step, ctx->pixelThreshold, ctx->minChanged,
                 ctx->cooldownFrames);
+    if (ctx->gate && host && host->subscribe_evt) ctx->sub = host->subscribe_evt(host_ctx, on_event, ctx->lookAgain);
     plugin->instance = ctx;
     return 0;
 }
 
 void motion_gate_stop(zm_plugin_t* plugin) {
     if (!plugin || !plugin->instance) return;
-    delete static_cast<MotionGateCtx*>(plugin->instance);
+    auto* ctx = static_cast<MotionGateCtx*>(plugin->instance);
+    if (ctx->sub && ctx->host->unsubscribe_evt) ctx->host->unsubscribe_evt(ctx->hostCtx, ctx->sub);
+    delete ctx;
     plugin->instance = nullptr;
 }
 
@@ -137,6 +154,9 @@ void motion_gate_on_frame(zm_plugin_t* plugin, const void* buf, size_t size) {
             ctx->host->publish_evt(ctx->hostCtx, evt.dump().c_str());
         }
     }
+
+    if (ctx->lookAgain->exchange(false))
+        ctx->gateOpenUntil = std::max(ctx->gateOpenUntil, ctx->frameCount + static_cast<uint64_t>(ctx->cooldownFrames));
 
     bool open = !ctx->gate || (ctx->frameCount <= ctx->gateOpenUntil);
     ++ctx->frameCount;

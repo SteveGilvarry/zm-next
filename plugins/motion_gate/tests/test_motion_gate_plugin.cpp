@@ -72,3 +72,18 @@ TEST(MotionGatePlugin, CanKeepItsMovementToItself) {
     EXPECT_FALSE(g.picture(1.1, 200));
     EXPECT_TRUE(g.published.empty());
 }
+
+// What the detector found in the last picture it got may be the start of something.
+TEST(MotionGatePlugin, OpensAgainWhenTheDetectorAsks) {
+    Gate g;
+    ASSERT_TRUE(g.start({{"cooldown_frames", 3}, {"probe_interval", 5}}));
+    g.still(0, 1);
+    ASSERT_EQ(g.still(0.1, 40), 0);
+    ASSERT_TRUE(g.picture(5.5, 90));  // a probe
+    json found = {{"type", "detection"}, {"detections", json::array({{{"label", "person"}, {"tentative", true}}})}};
+    g.send(found);
+    EXPECT_EQ(g.still(5.6, 40), 0);
+    found["look_again"] = true;
+    g.send(found);
+    EXPECT_EQ(g.still(9.7, 40), 4);   // the next one and the cooldown
+}

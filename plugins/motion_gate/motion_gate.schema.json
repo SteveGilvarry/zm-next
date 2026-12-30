@@ -3,14 +3,16 @@
   "title": "motion_gate",
   "description": "Passes decoded frames on only while something moves, and publishes motion events.",
   "x-plugin-kind": "motion_gate",
-  "x-plugin-version": "1.1.0",
+  "x-plugin-version": "1.2.0",
   "x-ui": {
     "label": "Motion gate",
     "group": "motion",
     "summary": "Stops still pictures from reaching the stages below it, to save work."
   },
   "x-events": {
-    "in": [],
+    "in": [
+      "detection"
+    ],
     "out": [
       "motion"
     ]
@@ -121,6 +123,7 @@
   },
   "x-not-config": [
     "changed",
+    "look_again",
     "pts_usec",
     "stream_id",
     "type"
