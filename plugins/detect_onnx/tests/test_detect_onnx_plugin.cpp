@@ -6,6 +6,7 @@
 
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <map>
@@ -181,13 +182,15 @@ TEST(DetectOnnxPlugin, LowPriorityCoversTheModelsOwnThreads) {
     for (const bool low : {false, true}) {
         Detector d;
         ASSERT_TRUE(d.start({{"threads", 3}, {"low_priority", low}}));   // two threads besides the caller's
+        const std::map<int, int> want = low ? std::map<int, int>{{normal, 1}, {19, 3}} : std::map<int, int>{{normal, 4}};
         std::map<int, int> seen;
         std::thread([&] {   // stands in for the stage's own thread
             d.picture(0);
-            seen = niceness();
+            // The kernel lists a thread that has ended for a moment longer.
+            for (int i = 0; i < 200 && (seen = niceness()) != want; ++i)
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }).join();
-        EXPECT_EQ(seen[19], low ? 3 : 0);
-        EXPECT_EQ(seen[normal], low ? 1 : 4);
+        EXPECT_EQ(seen, want);
         EXPECT_EQ(d.detections().size(), 1u);
         EXPECT_EQ(getpriority(PRIO_PROCESS, 0), normal);
     }
