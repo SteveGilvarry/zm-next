@@ -17,6 +17,7 @@
 //   cooldown_sec     0.0       min seconds between a track's alerts (0 = transitions only)
 
 #include "zm_plugin.h"
+#include <zm/alarm_cause.hpp>
 #include <nlohmann/json.hpp>
 
 #include <cmath>
@@ -90,6 +91,7 @@ void handleEvent(State* s, const std::string& msg) {
     for (const auto& d : j["detections"]) {
         const int tid = d.value("track_id", 0);
         if (tid <= 0) continue;                                  // unconfirmed track
+        if (zm::is_tentative(d)) continue;                       // "new" once it is sure to be there
         const std::string label = d.value("label", std::string());
         if (!allowedClass(s, label)) continue;
         if (!d.contains("bbox") || !d["bbox"].is_array() || d["bbox"].size() < 4) continue;

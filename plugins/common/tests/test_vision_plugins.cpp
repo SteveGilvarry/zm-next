@@ -224,3 +224,27 @@ TEST(VisionPlugins, ACompanyWithoutAKeyIsReportedAndCaptureGoesOn) {
         EXPECT_EQ(p.forwarded, 1);
     }
 }
+
+// Every review and every triggered description is a request that may cost money.
+TEST(VisionPlugins, WhatDoesntCountAsksNobody) {
+    const auto seen = [](const char* type, json objects) {
+        for (auto& o : objects) o.update({{"track_id", 5}, {"confidence", 0.6}, {"bbox", {10, 10, 10, 20}}});
+        return json{{"type", type}, {"stream_id", 1}, {"pts_usec", 1}, {"detections", std::move(objects)}};
+    };
+    const json maybe = {{"label", "dog"}, {"tentative", true}}, parked = {{"label", "car"}, {"still", true}}, person = {{"label", "person"}};
+    for (const std::string kind : {"llm_event_review"}) {
+        const char* type = kind == "describe_vlm" ? "detection" : "tracked_detection";
+        FakeVisionServer server({{200, FakeVisionServer::openai(answer("normal"))}});
+        Loaded p;
+        ASSERT_TRUE(p.load(kind, {{"server_url", server.url()}, {"narrate", false}, {"interval_sec", 0}, {"debounce_sec", 0},
+                                  {"trigger_types", {type}}, {"trigger_events", {type}}}));
+        p.frame(1);
+        p.send(seen(type, json::array({maybe})));
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        EXPECT_TRUE(server.seen().empty()) << kind;
+        p.send(seen(type, json::array({maybe, parked, person})));
+        const json e = p.wait_for(kind == "describe_vlm" ? "description" : "reasoning");
+        ASSERT_FALSE(e.is_null()) << kind << p.log;
+        if (kind == "describe_vlm") EXPECT_EQ(e["label"], "person");
+    }
+}

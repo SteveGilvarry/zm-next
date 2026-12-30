@@ -46,6 +46,7 @@
 #include "geometry.hpp"
 #include "sound_match.hpp"
 
+#include <zm/alarm_cause.hpp>
 #include <zm_plugin.h>
 #include <nlohmann/json.hpp>
 
@@ -467,6 +468,13 @@ void handleEvent(AnalyticsState* state, const std::string& msg) {
         const std::string label = det.value("label", std::string());
 
         TrackState& ts = state->tracks[{streamId, trackId}];
+        if (zm::is_tentative(det)) {
+            // No alarm yet, but a line it crosses meanwhile counts once it is sure.
+            if (!ts.has_prev) ts.prev = cur;
+            ts.has_prev = true;
+            ts.last_seen = pts;
+            continue;
+        }
         const bool hadPrev = ts.has_prev;
         const Pt prev = ts.prev;
 

@@ -47,6 +47,7 @@
 
 #include "base64.hpp"
 #include "vision_provider.hpp"
+#include "zm/alarm_cause.hpp"
 #include "zm_plugin.h"
 
 extern "C" {
@@ -847,7 +848,7 @@ void handleEvent(State* s, const std::string& msg) {
         if (j.contains("detections") && j["detections"].is_array()) {
             for (const auto& d : j["detections"]) {
                 const int tid = d.value("track_id", 0);
-                if (tid <= 0) continue;
+                if (tid <= 0 || zm::is_tentative(d)) continue;   // a review costs money
                 const std::string label = d.value("label", std::string());
                 if (!allowedClass(s, label)) continue;
                 Hit h{tid, label, std::string()};
