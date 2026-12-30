@@ -257,9 +257,11 @@ configure() {   # <pipeline json> [limit, default 10]
 }
 CLIP="$SRC/packaging/windows/smoke.mp4"   # 128x96, 2 s
 
-step "the sound model's download script"
+step "the models' download scripts"
 check 'owns "$AI" | grep -qx /usr/share/zm-next/fetch_ced.py' "$AI has it"
 check '/usr/share/zm-next/fetch_ced.py --help > /dev/null' "and it starts"
+check 'owns "$AI" | grep -qx /usr/share/zm-next/fetch_detectors.sh' "$AI has the detectors' script"
+check '{ /usr/share/zm-next/fetch_detectors.sh || true; } | grep yolox_s > /dev/null' "and it lists the models"
 
 step "a worker runs a pipeline"
 out="$(configure "{\"name\":\"t\",\"root\":true,\"plugins\":[{\"id\":\"in\",\"kind\":\"capture_file\",\"cfg\":{\"path\":\"$CLIP\"},

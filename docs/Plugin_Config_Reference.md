@@ -264,6 +264,7 @@ the log says which kind was found.
   `yolox_imagenet`, which looks the same as `yolox` from outside.
 - `input_size` must be the size the model was exported for. A mismatch stops the model from loading
   and the log gives the right number. `tools/fetch_detectors.sh` lists it for each model it makes.
+  The Linux packages have the script in `/usr/share/zm-next`.
 - `conf_threshold` depends on the kind of model. The default of 0.25 suits YOLO26 and YOLOX S. Use about
   0.5 for D-FINE and YOLOX Tiny and 0.4 for RF-DETR, which otherwise report many things that aren't
   there. The measurements are under [Detector models](Performance.md#detector-models).
