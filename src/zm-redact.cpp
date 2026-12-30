@@ -131,8 +131,10 @@ Job read_job(std::istream& in) {
         fail("nothing to cover: name people, faces, plates or vehicles");
     if (!job.objects.is_object() || job.objects.value("model_path", std::string()).empty())
         fail("no object detection model is set");
-    // A filter could leave out what must be covered.
+    // A filter could leave out what must be covered. zm-infer doesn't say what kind of
+    // model it runs, which decides the scores that count, so this loads its own.
     job.objects.erase("class_filter");
+    job.objects.erase("infer_endpoint");
     if (const auto names = job.objects.value("class_names", std::vector<std::string>()); !names.empty()) {
         const auto knows = [&](const std::string& name) { return std::find(names.begin(), names.end(), name) != names.end(); };
         if ((job.choice.people || job.choice.faces) && !knows("person")) fail("the object detection model doesn't find people");
@@ -249,6 +251,23 @@ std::set<std::string> detectors(const Job& job) {
     return kinds;
 }
 
+// Loads the object model once by itself: a model that can't be used must say why
+// before the long pass, and which kind it is decides the scores that count.
+std::string object_model_format(const Job& job) {
+    std::string format, error = "the object detection model did not load";
+    std::mutex mutex;
+    Watch watch;
+    watch.event = [&](const json& e) {
+        if (e.value("type", std::string()) != "detector_loaded") return;
+        std::lock_guard<std::mutex> lock(mutex);
+        format = e.value("model_format", std::string());
+        if (e.contains("error")) error = "the object detection model can't be used: " + e.value("error", std::string());
+    };
+    run_pipeline(node("capture_file", capture(job.input), json::array({node("detect_onnx", job.objects)})), watch);
+    if (format.empty()) fail(error);
+    return format;
+}
+
 void scan_with(const Job& job, const Recording& rec, const std::set<std::string>& kinds, Scanned& into, Report& report) {
     const int w = even(rec.width), h = even(rec.height);
     const auto sized = [&](json cfg) {
@@ -260,11 +279,15 @@ void scan_with(const Job& job, const Recording& rec, const std::set<std::string>
     json stages = json::array();
     if (kinds.count("detect_onnx")) {
         json cfg = sized(job.objects);
-        if (!cfg.contains("conf_threshold")) cfg["conf_threshold"] = 0.1;
+        const std::string format = object_model_format(job);
+        const Scores scores = scores_of(format);
+        if (!cfg.contains("conf_threshold")) cfg["conf_threshold"] = scores.floor;
+        into.models["objects"]["format"] = format;
+        into.models["objects"]["lowest_score"] = std::round(cfg["conf_threshold"].get<double>() * 1000) / 1000;
         if (!cfg.contains("threads")) cfg["threads"] = job.threads;
         // A picture much larger than the model's input hides distant people.
         if (!cfg.contains("tiles")) cfg["tiles"] = std::max(w, h) > 2 * cfg.value("input_size", 640) ? 2 : 1;
-        stages.push_back(node("detect_onnx", cfg, json::array({node("tracker", {{"det_high_thresh", 0.35}})})));
+        stages.push_back(node("detect_onnx", cfg, json::array({node("tracker", {{"det_high_thresh", scores.track}})})));
     }
     if (kinds.count("recognize_face")) stages.push_back(node("recognize_face", sized(job.face)));
     if (kinds.count("lpr")) {
@@ -360,7 +383,7 @@ void save_scan(const Scanned& s, const std::string& file) {
     json looks = json::array();
     for (const auto& l : s.scan.looks)
         looks.push_back({l.frame, static_cast<int>(l.kind), l.track, l.box.x, l.box.y, l.box.w, l.box.h, l.score});
-    const json j = {{"version", 1}, {"source_bytes", s.source_bytes}, {"width", s.scan.width}, {"height", s.scan.height},
+    const json j = {{"version", 2}, {"source_bytes", s.source_bytes}, {"width", s.scan.width}, {"height", s.scan.height},
                     {"times", s.scan.times}, {"checked", s.checked}, {"models", s.models}, {"looks", std::move(looks)}};
     std::ofstream out(file);
     out << j.dump();
@@ -372,7 +395,7 @@ Scanned load_scan(const std::string& file) {
     std::ifstream in(file);
     if (!in) fail("the preview's scan is gone; make a new preview");
     const json j = json::parse(in);
-    if (j.at("version") != 1) fail("the preview is from another version; make a new preview");
+    if (j.at("version") != 2) fail("the preview is from another version; make a new preview");
     Scanned s;
     s.source_bytes = j.at("source_bytes");
     s.scan.width = j.at("width");
@@ -619,9 +642,11 @@ json run(const Job& job, Report& report) {
     s.source_bytes = bytes;
     const auto needed = detectors(job);
     const json used = models(job, needed);
-    for (const auto& [what, model] : used.items())
-        if (s.models.contains(what) && s.models[what] != model) fail("the detection model changed since the preview; make a new preview");
-    s.models.update(used);
+    for (const auto& [what, model] : used.items()) {
+        if (s.models.contains(what) && (s.models[what]["file"] != model["file"] || s.models[what]["sha256"] != model["sha256"]))
+            fail("the detection model changed since the preview; make a new preview");
+        s.models[what].update(model);
+    }
     std::set<std::string> missing;
     for (const auto& k : needed)
         if (!s.checked.count(k)) missing.insert(k);
@@ -631,9 +656,14 @@ json run(const Job& job, Report& report) {
         for (size_t f = 0; f < s.scan.times.size(); ++f)
             if (!s.checked[k][f]) s.scan.checked[f] = false;
 
-    const Rules rules;
+    Rules rules;
+    const Scores scores = scores_of(s.models["objects"].value("format", std::string()));
+    rules.number_score = scores.named;
+    rules.kept_score = scores.sure;
     const auto tracks = number_tracks(s.scan, rules);
-    json result = {{"models", used}, {"frames", s.scan.times.size()},
+    json models_used = json::object();
+    for (const auto& [what, model] : used.items()) models_used[what] = s.models[what];
+    json result = {{"models", models_used}, {"frames", s.scan.times.size()},
                    {"seconds", s.scan.seconds(0, static_cast<int>(s.scan.times.size()) - 1)},
                    {"unchecked_frames", std::count(s.scan.checked.begin(), s.scan.checked.end(), false)}};
     if (job.task == "preview") {

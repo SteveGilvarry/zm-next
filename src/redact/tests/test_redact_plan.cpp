@@ -110,6 +110,18 @@ TEST(RedactPlan, AFrameNobodyCheckedIsCoveredWhole) {
     EXPECT_FALSE(out[5].all);
 }
 
+// One number for all kinds would miss people with one and cover the whole picture with another.
+TEST(RedactPlan, EachKindOfModelHasItsOwnScores) {
+    EXPECT_GT(scores_of("d_fine").floor, scores_of("yolox").floor);
+    for (const char* format : {"nms_free", "d_fine", "rf_detr", "yolox", "not known yet"}) {
+        const Scores s = scores_of(format);
+        EXPECT_LT(0, s.floor) << format;
+        EXPECT_LT(s.floor, s.named) << format;
+        EXPECT_LT(s.named, s.sure) << format;
+        EXPECT_LE(s.floor, s.track) << format;
+    }
+}
+
 TEST(RedactPlan, NumbersGoByFirstAppearanceAndLeaveOutGlimpses) {
     Scan s = empty_scan(60);
     walk(s, 7, 10, 40, 100, 100, 0);

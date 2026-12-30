@@ -90,7 +90,8 @@ with tempfile.TemporaryDirectory() as tmp:
     check(b"Front door" not in copy.read_bytes(), "nowhere in the file")
     check([p.name for p in out.iterdir()] == [copy.name], "nothing else is left behind")
     check(clip.read_bytes() == before, "the original is as it was")
-    check(len(end["result"]["models"]["objects"]["sha256"]) == 64, "the result names the model")
+    model = end["result"]["models"]["objects"]
+    check(len(model["sha256"]) == 64 and model["format"] == "nms_free", f"the result names the model and its kind: {model}")
 
     print("[2] sound when asked for")
     end = run(job, sound=True)
@@ -142,6 +143,8 @@ with tempfile.TemporaryDirectory() as tmp:
     }.items():
         end = run(job, **more)
         check(end["event"] == "error" and end["message"], f"{name}: {end.get('message')}")
+        if name == "a model that does not load":
+            check("can't be used" in end["message"] and len(end["message"]) > 50, "the message has the model's own reason")
         check(not out.exists() or not list(out.iterdir()), "and nothing is left behind")
 
 sys.exit(1 if failures else 0)

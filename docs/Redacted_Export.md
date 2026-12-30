@@ -31,7 +31,7 @@ If any step fails, the job fails and leaves no copy.
 
 | Rule | Value |
 |---|---|
-| Lowest detection score that counts | 0.1 |
+| Lowest detection score that counts | depends on the model, see below |
 | Padding | 15% of the box on each side |
 | A box also covers where the track was just before and after | 0.4 s |
 | Gap in a track, or between two tracks that fit together | filled, up to 4 s, or 60 s if it did not move |
@@ -41,6 +41,24 @@ If any step fails, the job fails and leaves no copy.
 | A picture nobody could check | covered whole |
 | More than 10% unchecked pictures | the job fails |
 | Nothing found to cover, and nobody kept visible | the job fails |
+
+### Which model
+
+Use D-FINE S (`d_fine_s.onnx`), on a graphics card and on a processor. YOLOX S takes about half the
+time on a processor and misses more. Both are Apache 2.0. `zm-redact` loads the model once before it
+looks, and takes the scores for that kind of model:
+
+| Kind of model | Lowest score that counts | A track needs this once to get a number | Sure of a kept person |
+|---|---|---|---|
+| `d_fine` | 0.25 | 0.45 | 0.5 |
+| `yolox` | 0.05 | 0.3 | 0.5 |
+| `nms_free` (YOLO26) | 0.1 | 0.3 | 0.5 |
+| `rf_detr` (not measured) | 0.25 | 0.4 | 0.55 |
+
+The same number means different things to each. D-FINE at 0.1 gives so many guesses that two thirds of
+a busy picture is covered.
+
+### What it covers
 
 - **people** also covers the windows of vehicles that move, and the space above a cycle, because
   detectors rarely report a driver or a rider. Turn that off with `"occupants": false`. People in a
@@ -61,12 +79,16 @@ overlap both are covered. So one person can have several numbers, and the person
 picks all of them. Someone who stands in front of the kept person stays covered.
 
 The cover before and after a track, and in its gaps, is a guess that someone may still be there. It
-does not hide the kept person on a picture where the detector is sure of them (a score of 0.5), unless
-the other was last seen touching them. So close to the camera the kept person shows. Someone small
-and far away among others mostly stays hidden. The result's `kept` says how much of each one shows.
+does not hide the kept person on a picture where the detector is sure of them, unless the other was
+last seen touching them. So someone alone and close to the camera mostly shows, and someone small and
+far away among others mostly stays hidden. A false find on something beside them, such as a folded
+parasol, covers part of them too. A pram or trolley can be taken for a cycle, and the cover for its
+rider then hides whoever pushes it. `"occupants": false` leaves that out. The result's `kept` says how
+much of each one shows.
 
 Look closely at the kept person in the copy. Two people who walk side by side can be one box to the
-detector, and then both show.
+detector, and then both show. Nothing in the job catches that: the shape of the box and who was near it
+before did not tell these cases apart when we tried. D-FINE S makes the mistake less often than YOLO26.
 
 ## The job file
 
@@ -103,7 +125,8 @@ detector, and then both show.
 
 `objects`, `face` and `plate` take the plugin's own keys from
 [Plugin_Config_Reference.md](Plugin_Config_Reference.md), so `ep` picks the hardware. For `objects`,
-`conf_threshold` starts at 0.1. `tiles` starts at 2 for a picture more than twice as wide as the
+`conf_threshold` starts at the lowest score for the kind of model. `infer_endpoint` is left out: the job
+always loads the model itself. `tiles` starts at 2 for a picture more than twice as wide as the
 model's input, which finds small people and takes five times as long. Set it to 1 for speed.
 
 ## Output
@@ -126,7 +149,8 @@ the `frames` that show it).
 An export's result has `file`, `bytes`, `frames`, `seconds`, `frames_covered_in_part`,
 `frames_covered_whole`, `unchecked_frames`, `kept` (each kept `number` and `shown`, the share of its
 boxes left visible, 0 to 1), `plates_covered_by` (`plate`, `vehicle` or null), `occupants_covered`,
-`sound`, and `models` with the file name and SHA-256 of each model.
+`sound`, and `models` with the file name and SHA-256 of each model. The object model also has its
+`format` and the `lowest_score` that counted.
 
 ## The copy
 
@@ -137,6 +161,10 @@ zone covers it.
 
 ## Limits
 
+- A busy scene close to the camera comes out mostly black. Cover for five seconds around every
+  track, for people who may still be there, adds up. In three public clips of a street, a shop
+  entrance and a festival gate it hid 85%, 79% and 99% of the picture. Nobody showed on the 36
+  frames of each that we looked at.
 - A recording that a player turns or flips before it shows it is refused.
 - A recording whose picture changes size is refused.
 - `zm-redact` is not built on Windows yet.

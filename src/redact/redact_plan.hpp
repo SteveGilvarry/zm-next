@@ -84,6 +84,22 @@ struct Scan {
     double seconds(int a, int b) const { return static_cast<double>(times[b] - times[a]) / 1e6; }
 };
 
+// How each kind of detector's scores are read. The same number means different
+// things: D-FINE gives hundreds of guesses at 0.1, where YOLO26 gives a few people it
+// can hardly see. docs/Redacted_Export.md says how these were measured.
+struct Scores {
+    float floor;    // the lowest that counts
+    float named;    // a track that never reached this gets no number
+    float sure;     // see Rules::kept_score
+    float track;    // the tracker starts a new track from this up
+};
+inline Scores scores_of(const std::string& model_format) {
+    if (model_format == "d_fine") return {0.25f, 0.45f, 0.50f, 0.45f};
+    if (model_format == "rf_detr") return {0.25f, 0.40f, 0.55f, 0.40f};
+    if (model_format == "yolox") return {0.05f, 0.30f, 0.50f, 0.35f};
+    return {0.10f, 0.30f, 0.50f, 0.35f};
+}
+
 struct Rules {
     // Seconds covered before a track's first box and after its last. Someone who
     // is lost at the picture's edge has left. Anywhere else they are probably
