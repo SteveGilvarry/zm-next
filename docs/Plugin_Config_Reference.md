@@ -137,8 +137,8 @@ optional with the defaults shown. Common keys:
   frames/regions that moved), `motion_events` (false; with `roi_motion`, publish
   a `motion` event with `regions` and `zones` for each frame the gate fires on,
   so motion alone raises the alarm and triggers recording, as Modect does),
-  `max_fps` (0 = every frame; most frames per second to check, ZoneMinder's
-  AnalysisFPSLimit; every frame is still decoded), `still_after` (30; seconds an object must be seen in one place, such as a parked
+  `max_fps` (5; most frames per second to check, ZoneMinder's
+  AnalysisFPSLimit; 0 = every frame; every frame is still decoded), `still_after` (30; seconds an object must be seen in one place, such as a parked
   car, before its detections carry `"still": true`; a detection event in which
   everything is still raises no alarm and starts no recording; 0 = off),
   `confirm_looks` (1 = everything counts at once; in how many pictures an object must be found, each

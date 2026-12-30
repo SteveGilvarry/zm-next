@@ -78,11 +78,11 @@
     "max_fps": {
       "type": "number",
       "title": "Pictures checked per second",
-      "default": 0,
+      "default": 5,
       "minimum": 0,
       "description": "The most pictures checked each second. Lower means less work. 0 checks every picture.",
       "x-unit": "fps",
-      "$comment": "Most frames per second to check for motion and objects; 0 checks every frame. Every frame is still decoded, so this saves the motion gate and the inference. ZoneMinder's AnalysisFPSLimit."
+      "$comment": "Most frames per second to check for motion and objects; 0 checks every frame, and somebody far away then moves little from one to the next. Every frame is still decoded, so this saves the motion gate and the inference. ZoneMinder's AnalysisFPSLimit."
     },
     "still_after": {
       "type": "number",

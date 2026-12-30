@@ -495,7 +495,7 @@ int start(zm_plugin_t* plugin, zm_host_api_t* host, void* host_ctx, const char* 
         c->conf = j.value("conf_threshold", 0.25f);
         c->roiMotion = j.value("roi_motion", false);
         c->motionEvents = j.value("motion_events", false);
-        c->pace = zm::gate::Pace(j.value("max_fps", 0.0));
+        c->pace = zm::gate::Pace(j.value("max_fps", 5.0));
         c->still = zm::gate::StillObjects(j.value("still_after", kStillAfter), c->pace.period());
         c->confirm = zm::gate::ConfirmObjects(j.value("confirm_looks", 1), c->pace.period());
         if (j.contains("motion") && j["motion"].is_object()) {

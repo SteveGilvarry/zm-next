@@ -137,6 +137,8 @@ struct DecodeDetect : ::testing::Test {
         cfg["model_path"] = "/models/yolo.onnx";
         cfg["input_size"] = 64;
         cfg["decode_path"] = DECODE_FILE;
+        if (!cfg.contains("max_fps")) cfg["max_fps"] = 0;   // look at every picture
+        if (cfg["max_fps"].is_null()) cfg.erase("max_fps");
         ASSERT_EQ(plugin.start(&plugin, &api, &host, cfg.dump().c_str()), 0);
     }
     void metadata(int stream, int w, int h, int streams) {
@@ -220,6 +222,16 @@ TEST_F(DecodeDetect, LooksNoFasterThanTheLimit) {
     EXPECT_NEAR(host.analysed, 8, 1);
     EXPECT_EQ(infers, host.analysed);
     EXPECT_EQ(host.log.find("rror"), std::string::npos) << host.log;
+}
+
+// Nothing set, as on a new monitor. A camera that sends 25 a second has somebody far away
+// move too little from one picture to the next.
+TEST_F(DecodeDetect, LooksFiveTimesASecondUnlessYouSaySo) {
+    start({{"hw", "cpu"}, {"infer_endpoint", sock}, {"max_fps", nullptr}});
+    metadata(0, 640, 360, 1);
+    const auto video = clip(640, 360, 50, 1);
+    for (size_t i = 0; i < video.size(); ++i) feed(0, video[i], 40000 * i);
+    EXPECT_NEAR(host.analysed, 10, 1);
 }
 
 // The stand-in finds the same "car" all over every picture.
