@@ -77,6 +77,24 @@ inline void measure_outputs(Ort::Session& s, ModelDesc& d, int net) {
 
 }  // namespace session_detail
 
+// Tell ONNX Runtime that this session gets one picture at a time, for a model whose
+// file leaves the batch size open. CoreML only takes the parts of a model whose sizes
+// are known, so without this D-FINE runs on the processor. Call before making the session.
+inline void one_picture_at_a_time(Ort::Env& env, const ORTCHAR_T* path, Ort::SessionOptions& so) {
+    Ort::SessionOptions plain;
+    plain.SetGraphOptimizationLevel(ORT_DISABLE_ALL);
+    Ort::Session look(env, path, plain);
+    for (size_t k = 0; k < look.GetInputCount(); ++k) {
+        const auto type = look.GetInputTypeInfo(k);
+        if (type.GetONNXType() != ONNX_TYPE_TENSOR) continue;
+        const auto info = type.GetTensorTypeAndShapeInfo();
+        const auto shape = info.GetShape();
+        if (shape.empty() || shape[0] > 0) continue;
+        const char* name = info.GetSymbolicDimensions()[0];
+        if (name && *name) Ort::ThrowOnError(Ort::GetApi().AddFreeDimensionOverrideByName(so, name, 1));
+    }
+}
+
 // What the loaded model is and how to use it. Throws std::runtime_error saying why
 // when it is not a detector we can read.
 inline DetectModel identify(Ort::Session& s, int net, const std::string& format) {

@@ -338,6 +338,7 @@ public:
             };
             so.AppendExecutionProvider("CoreML", coreml_opts);
 
+            zm::detect::one_picture_at_a_time(env_, model.path.c_str(), so);
             sess_ = std::make_unique<Ort::Session>(env_, model.path.c_str(), so);
             model_ = zm::detect::identify(*sess_, net_, model.format);
             return true;

@@ -68,3 +68,21 @@ TEST(DetectSession, SaysWhatTheModelHasWhenItIsNotTheFormatAskedFor) {
     EXPECT_NE(e.find("model_format is d_fine but"), std::string::npos) << e;
     EXPECT_NE(e.find("output0 float[?,1,6]"), std::string::npos) << e;
 }
+
+// CoreML leaves a model with an open batch size to the processor.
+TEST(DetectSession, OnePictureClosesTheBatchSize) {
+    const auto chw = flat(0.8f, 0.4f, 0.2f);
+    for (const auto& toy : kToyDetectors) {
+        const std::string path = std::string(TEST_DATA_DIR "/") + toy.file;
+        Ort::Env env{ORT_LOGGING_LEVEL_ERROR, "test"};
+        Ort::SessionOptions so;
+        one_picture_at_a_time(env, path.c_str(), so);
+        Ort::Session s(env, path.c_str(), so);
+        for (size_t k = 0; k < s.GetInputCount(); ++k)
+            EXPECT_EQ(s.GetInputTypeInfo(k).GetTensorTypeAndShapeInfo().GetShape()[0], 1) << toy.file;
+        const DetectModel model = identify(s, kNet, "");
+        std::vector<float> scratch;
+        expect_boxes(run_on_host(s, model, chw.data(), compute_letterbox(kNet, kNet, kNet), 0.1f, {}, scratch),
+                     toy.expect(0.8f, 0.4f, 0.2f), toy.file);
+    }
+}
