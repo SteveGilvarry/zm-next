@@ -232,7 +232,7 @@ TEST(VisionPlugins, WhatDoesntCountAsksNobody) {
         return json{{"type", type}, {"stream_id", 1}, {"pts_usec", 1}, {"detections", std::move(objects)}};
     };
     const json maybe = {{"label", "dog"}, {"tentative", true}}, parked = {{"label", "car"}, {"still", true}}, person = {{"label", "person"}};
-    for (const std::string kind : {"llm_event_review"}) {
+    for (const std::string kind : {"describe_vlm", "llm_event_review"}) {
         const char* type = kind == "describe_vlm" ? "detection" : "tracked_detection";
         FakeVisionServer server({{200, FakeVisionServer::openai(answer("normal"))}});
         Loaded p;

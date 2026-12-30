@@ -33,6 +33,7 @@
 #include <curl/curl.h>
 #include <nlohmann/json.hpp>
 
+#include "zm/alarm_cause.hpp"
 #include "zm_plugin.h"
 #include "base64.hpp"
 #include "vision_provider.hpp"
@@ -252,9 +253,12 @@ static bool run_inference_cycle(DescribeVlmCtx* ctx, const zm::ondemand::Request
             if (tj.contains("detections") && tj["detections"].is_array()) {
                 evt["detections"] = tj["detections"];
                 const auto& dets = tj["detections"];
-                if (!dets.empty() && dets[0].is_object()) {   // top hit for convenience
-                    evt["label"] = dets[0].value("label", std::string());
-                    evt["confidence"] = dets[0].value("confidence", 0.0);
+                // Top hit for convenience: the first that isn't a parked car or a guess.
+                const auto top = std::find_if(dets.begin(), dets.end(),
+                                              [](const json& d) { return d.is_object() && zm::counts(d); });
+                if (top != dets.end()) {
+                    evt["label"] = top->value("label", std::string());
+                    evt["confidence"] = top->value("confidence", 0.0);
                 }
             }
         } catch (const std::exception&) { /* leave the description as-is */ }
@@ -283,7 +287,7 @@ static void describe_trigger_cb(void* user, const char* json_event) {
             return;
         }
         const std::string type = j.value("type", std::string());
-        if (std::find(ts->types.begin(), ts->types.end(), type) == ts->types.end()) return;
+        if (std::find(ts->types.begin(), ts->types.end(), type) == ts->types.end() || zm::nothing_moved(j)) return;
         if (!ts->streamFilter.empty()) {
             uint32_t sid = j.value("stream_id", 0u);
             if (std::find(ts->streamFilter.begin(), ts->streamFilter.end(), sid) == ts->streamFilter.end())

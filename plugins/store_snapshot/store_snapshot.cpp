@@ -35,6 +35,7 @@
 #include "on_demand.hpp"
 #include "snapshot_util.hpp"
 
+#include <zm/alarm_cause.hpp>
 #include <zm_plugin.h>
 #include <nlohmann/json.hpp>
 
@@ -360,7 +361,7 @@ void event_cb(void* user, const char* json_event) {
     std::string type;
     if (j.contains("type") && j["type"].is_string())
         type = j["type"].get<std::string>();
-    if (type.empty()) return;
+    if (type.empty() || zm::nothing_moved(j)) return;
 
     uint32_t sid = j.value("stream_id", 0u);
     if (!stream_allowed(st, sid)) return;

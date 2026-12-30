@@ -4,6 +4,8 @@
 
 #include <gtest/gtest.h>
 
+#include <chrono>
+
 using nlohmann::json;
 
 namespace {
@@ -51,4 +53,26 @@ TEST(Tentative, ALineCrossedMeanwhileStillCounts) {
     EXPECT_EQ(rules.published[0]["rule"], "gate");
     rules.send(look("tracked_detection", 3, 350, false));
     EXPECT_EQ(rules.published.size(), 1u);
+}
+
+// Nor for a parked car.
+TEST(Tentative, NoSnapshotOfWhatDoesntCount) {
+    const auto root = std::filesystem::temp_directory_path() / ("zm_snap_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    LoadedPlugin snap;
+    ASSERT_TRUE(snap.load("store_snapshot", {{"root", root.string()}, {"allow_unmasked", true}, {"frame_width", 32}, {"frame_height", 32}}));
+    std::vector<uint8_t> buf(sizeof(zm_frame_hdr_t) + 32 * 32 * 3, 90);
+    zm_frame_hdr_t h{};
+    h.hw_type = ZM_FRAME_RGB24;
+    h.bytes = 32 * 32 * 3;
+    std::memcpy(buf.data(), &h, sizeof(h));
+    snap.plugin.on_frame(&snap.plugin, buf.data(), buf.size());
+    snap.send(look("detection", 0, 100, true));
+    json parked = look("detection", 1, 100, false);
+    parked["detections"][0]["still"] = true;
+    snap.send(parked);
+    EXPECT_TRUE(snap.published.empty()) << snap.published[0];
+    snap.send(look("detection", 2, 100, false));
+    EXPECT_EQ(snap.published.size(), 1u) << snap.log;
+    snap.stop();
+    std::filesystem::remove_all(root);
 }
