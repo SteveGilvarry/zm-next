@@ -7,7 +7,7 @@
 *Capture → Decode → Detect → Record, as a graph of hot-swappable plugins, each on its own thread, wired together by JSON.*
 
 ![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C?logo=cplusplus&logoColor=white)
-![FFmpeg 7](https://img.shields.io/badge/FFmpeg-%E2%89%A57.0-007808?logo=ffmpeg&logoColor=white)
+![FFmpeg 6.1 or later](https://img.shields.io/badge/FFmpeg-%E2%89%A56.1-007808?logo=ffmpeg&logoColor=white)
 ![ONNX Runtime](https://img.shields.io/badge/ONNX_Runtime-detect_tier-005CED?logo=onnx&logoColor=white)
 ![CUDA](https://img.shields.io/badge/CUDA-zero--copy-76B900?logo=nvidia&logoColor=white)
 ![CMake](https://img.shields.io/badge/build-CMake-064F8C?logo=cmake&logoColor=white)
@@ -123,7 +123,7 @@ Every plugin's config keys are documented in **[docs/Plugin_Config_Reference.md]
 
 ## 🚀 Quickstart
 
-**Prerequisites** — CMake, a C++20 toolchain, and Homebrew packages: FFmpeg ≥ 7.0, `onnxruntime`,
+**Prerequisites** — CMake, a C++20 toolchain, and Homebrew packages: FFmpeg ≥ 6.1, `onnxruntime`,
 `xsimd`, `nlohmann-json`, `boost`, `mosquitto`. [vcpkg](https://github.com/microsoft/vcpkg) is
 optional (picked up from `VCPKG_ROOT` or `~/vcpkg`); on Linux it supplies an FFmpeg built with VAAPI.
 

@@ -11,8 +11,9 @@ shared libraries communicating through a stable C ABI.
 
 ## Build & Test
 
-The project uses CMake and depends on Homebrew packages (FFmpeg ≥ 7.0, onnxruntime, xsimd,
-nlohmann-json, Boost, mosquitto). vcpkg is optional: the build uses it when `VCPKG_ROOT` is set or
+The project uses CMake and depends on Homebrew packages (FFmpeg ≥ 6.1, onnxruntime, xsimd,
+nlohmann-json, Boost, mosquitto). CI builds and tests against FFmpeg 6.1 (Ubuntu 24.04), 7.1
+(Debian 13), 8 (Ubuntu 26.04) and 9 (Fedora 45 with RPM Fusion). vcpkg is optional: the build uses it when `VCPKG_ROOT` is set or
 `~/vcpkg` exists (on Linux it supplies an FFmpeg built with VAAPI for the VAAPI backend).
 On macOS, `cmake/AppleSdk.cmake` pins one SDK (from `xcrun --show-sdk-path`) for compiler, linker
 and find modules, re-runs CMake when that SDK is updated or `xcode-select -s` switches it, and clears

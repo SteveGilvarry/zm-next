@@ -69,12 +69,14 @@ endif()
 # ========================================
 # FFMPEG CONFIGURATION
 # ========================================
-# ---------- Require FFmpeg ≥ 7.0 ------------------------------------
+# ---------- Require FFmpeg ≥ 6.1 ------------------------------------
+# 6.1 is what Ubuntu 24.04 ships and the oldest release the tests run against
+# (CI job "FFmpeg"). These are its library versions.
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(FFMPEG REQUIRED
-    libavformat>=61
-    libavcodec>=61
-    libavutil>=59
+    libavformat>=60.16
+    libavcodec>=60.31
+    libavutil>=58.29
 )
 
 # Export for sub-directories
