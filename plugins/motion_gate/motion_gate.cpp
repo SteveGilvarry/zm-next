@@ -1,7 +1,8 @@
 // motion_gate: a lightweight motion pre-filter for the AI cascade.
 //
 // Diffs downsampled luma between frames and, when "gate" is enabled, only forwards
-// frames downstream while motion is active (plus a cooldown). Placed before an
+// frames downstream while motion is active (plus a cooldown), and one now and then
+// while it is not ("probe_interval"). Placed before an
 // expensive stage (e.g. detect_onnx) it means YOLO only runs when something moves.
 // It is a pass-through PROCESS plugin: GPU-surface frames and unknown formats are
 // forwarded untouched (gating needs CPU luma).
@@ -32,11 +33,13 @@ struct MotionGateCtx {
     int minChanged = 50;          // changed samples needed to declare motion
     int cooldownFrames = 15;      // keep the gate open this long after last motion
     bool gate = true;             // hard-gate downstream (drop static frames)
+    bool motionEvents = true;     // publish a "motion" event for each frame that moved
+    double probeInterval = 0;     // pass a frame on after this many seconds without one; 0 = never
     std::vector<int> streamFilter;
 
     // State.
-    std::vector<uint8_t> prev;
-    int prevW = 0, prevH = 0;
+    zm::motiongate::Reference reference;
+    double lastPassed = -1;       // when a frame last went downstream, in seconds; -1 = none yet
     uint64_t frameCount = 0;
     uint64_t gateOpenUntil = 0;   // forward while frameCount <= this
 };
@@ -70,6 +73,9 @@ int motion_gate_start(zm_plugin_t* plugin, zm_host_api_t* host, void* host_ctx,
         ctx->minChanged = j.value("min_changed_pixels", 50);
         ctx->cooldownFrames = j.value("cooldown_frames", 15);
         ctx->gate = j.value("gate", true);
+        ctx->motionEvents = j.value("motion_events", true);
+        ctx->probeInterval = j.value("probe_interval", 0.0);
+        ctx->reference = zm::motiongate::Reference(j.value("background_seconds", 0.0));
         if (j.contains("stream_filter") && j["stream_filter"].is_array())
             for (const auto& s : j["stream_filter"]) ctx->streamFilter.push_back(s.get<int>());
     } catch (const std::exception& e) {
@@ -118,29 +124,28 @@ void motion_gate_on_frame(zm_plugin_t* plugin, const void* buf, size_t size) {
     int dw = 0, dh = 0;
     zm::motiongate::downsample_luma(payload, fmt, w, h, ctx->step, cur, dw, dh);
 
-    bool motion = false;
-    if (ctx->prevW == dw && ctx->prevH == dh && !ctx->prev.empty()) {
-        const int changed = zm::motiongate::count_changed(ctx->prev, cur, ctx->pixelThreshold);
-        motion = (changed >= ctx->minChanged);
-        if (motion) {
-            ctx->gateOpenUntil = ctx->frameCount + static_cast<uint64_t>(ctx->cooldownFrames);
-            if (ctx->host && ctx->host->publish_evt) {
-                json evt;
-                evt["type"] = "motion";
-                evt["stream_id"] = hdr->stream_id;
-                evt["changed"] = changed;
-                evt["pts_usec"] = hdr->pts_usec;
-                ctx->host->publish_evt(ctx->hostCtx, evt.dump().c_str());
-            }
+    const double now = static_cast<double>(hdr->pts_usec) / 1e6;
+    const int changed = ctx->reference.changed(cur, ctx->pixelThreshold, now);
+    if (changed >= 0 && changed >= ctx->minChanged) {
+        ctx->gateOpenUntil = ctx->frameCount + static_cast<uint64_t>(ctx->cooldownFrames);
+        if (ctx->motionEvents && ctx->host && ctx->host->publish_evt) {
+            json evt;
+            evt["type"] = "motion";
+            evt["stream_id"] = hdr->stream_id;
+            evt["changed"] = changed;
+            evt["pts_usec"] = hdr->pts_usec;
+            ctx->host->publish_evt(ctx->hostCtx, evt.dump().c_str());
         }
     }
-    ctx->prev = std::move(cur);
-    ctx->prevW = dw;
-    ctx->prevH = dh;
 
-    const bool open = !ctx->gate || (ctx->frameCount <= ctx->gateOpenUntil);
+    bool open = !ctx->gate || (ctx->frameCount <= ctx->gateOpenUntil);
     ++ctx->frameCount;
-    if (open) forwardFrame(ctx, buf, size);
+    // The clock going back (a looping file, a camera that restarted) counts as time passed.
+    if (!open && ctx->probeInterval > 0)
+        open = ctx->lastPassed < 0 || now < ctx->lastPassed || now - ctx->lastPassed >= ctx->probeInterval;
+    if (!open) return;
+    ctx->lastPassed = now;
+    forwardFrame(ctx, buf, size);
 }
 
 }  // namespace

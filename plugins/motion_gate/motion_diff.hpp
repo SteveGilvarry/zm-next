@@ -3,6 +3,7 @@
 // Pure, dependency-free luma-diff helpers for the lightweight motion gate.
 // Kept separate from the plugin so they can be unit-tested without the ABI.
 
+#include <cmath>
 #include <cstdint>
 #include <vector>
 
@@ -47,5 +48,42 @@ inline int count_changed(const std::vector<uint8_t>& a, const std::vector<uint8_
     }
     return changed;
 }
+
+// What a picture is compared with: the one before it and, with `seconds`, also an average
+// of about that long. Something small or slow hardly differs from the picture before, but
+// it does from the average, which has not caught up with it yet.
+class Reference {
+public:
+    explicit Reference(double seconds = 0) : seconds_(seconds) {}
+
+    // How many samples of `cur`, taken at `t` seconds, differ by more than `threshold` from
+    // the picture before or from the average, whichever is more. -1 for the first picture.
+    int changed(const std::vector<uint8_t>& cur, int threshold, double t) {
+        const double since = t - last_;
+        last_ = t;
+        int n = previous_.empty() ? -1 : count_changed(previous_, cur, threshold);
+        previous_ = cur;
+        if (seconds_ <= 0) return n;
+        if (average_.size() != cur.size() || since < 0) {   // since: the camera's clock restarted
+            average_.assign(cur.begin(), cur.end());
+            return n;
+        }
+        const float share = static_cast<float>(1 - std::exp(-since / seconds_));
+        const float limit = static_cast<float>(threshold);
+        int far = 0;
+        for (size_t i = 0; i < cur.size(); ++i) {
+            const float d = static_cast<float>(cur[i]) - average_[i];
+            far += std::fabs(d) > limit;
+            average_[i] += d * share;
+        }
+        return far > n ? far : n;
+    }
+
+private:
+    double seconds_;
+    double last_ = 0;
+    std::vector<uint8_t> previous_;
+    std::vector<float> average_;
+};
 
 }  // namespace zm::motiongate

@@ -86,7 +86,8 @@ optional with the defaults shown. Common keys:
   to get both `dml` and `openvino` in one build. Measured on an Arc 140T / Core
   Ultra 7 255H running yolo26n on a 640x360 camera at 18 fps, zm-core's CPU use
   was: `dml` 19%, `openvino` GPU 38%, `openvino` NPU 24%, `cpu` 84% (and it
-  couldn't keep up). `openvino` CPU keeps up but uses about 3.7 cores. Prefer `dml`
+  couldn't keep up). `openvino` CPU keeps up but uses about 3.7 cores
+  unless `threads` is set. Prefer `dml`
   on the GPU, and the NPU when the GPU is busy with other work.
 
 ## Inputs
@@ -178,7 +179,9 @@ optional with the defaults shown. Common keys:
   packets and their `StreamMetadata`. Give it an id the capture does not use
   and name that id in a `store`'s `stream_filter` and in `worker_stream`.
   Required below a `privacy_mask`. -1 keeps the input's id, which the camera's
-  own stream also has), `codec` (output: "h264" | "hevc"/"h265", default "h264"),
+  own stream also has), `output_audio` (false; with `output_stream_id`, sends the
+  encoded stream's sound out under that id too, so recordings and live view have
+  sound. Stages below this one then get the sound under the new id only), `codec` (output: "h264" | "hevc"/"h265", default "h264"),
   `hwaccel` ("none" | "nvenc" | "videotoolbox" | "vaapi" | "qsv" | "amf") which
   resolves to the encoder (e.g. h265+nvenc → `hevc_nvenc`); `encoder` (explicit
   FFmpeg encoder name, overrides codec/hwaccel); `bitrate` (4000000), `gop` (50),
@@ -189,7 +192,14 @@ optional with the defaults shown. Common keys:
 ## Pre-filter / motion
 - **motion_gate** — `downscale` (4), `pixel_threshold` (20),
   `min_changed_pixels` (50), `cooldown_frames` (15), `gate` (true),
-  `frame_width`/`frame_height`, `stream_filter`.
+  `frame_width`/`frame_height`, `stream_filter`. In front of a detector, also set:
+  - `background_seconds` (0 = off; 2 suits most cameras): also compare each picture with an average
+    of about the last this many seconds. Against the picture before alone, someone small or slow
+    never opens the gate.
+  - `probe_interval` (0 = never; seconds): let a picture through this long after the last one, though
+    nothing moved. Use it with the detector's `still_after`, or a parked car is reported each time.
+  - `motion_events` (true): false publishes no `motion` events, so movement alone raises no alarm and
+    starts no recording.
 - **zones** — zone definitions (ZoneMinder-format: `coords`, `type`,
   thresholds, ...).
 - **motion_pixel_diff** — `frame_width`/`frame_height`, `out_width`/`out_height`,
@@ -237,8 +247,8 @@ optional with the defaults shown. Common keys:
   ```
 
   This costs a decode and an encode per camera, running all the time, and the
-  picture is at the encoder's quality, not the camera's. Live view of such a
-  monitor has no audio yet.
+  picture is at the encoder's quality, not the camera's. Recordings and
+  live view of such a monitor have sound only with `output_audio`.
 
   Once a pipeline has a `privacy_mask`, `configure` refuses to let unmasked
   video out by accident:
@@ -285,7 +295,23 @@ the log says which kind was found.
   [Detector models](#detector-models), `conf_threshold` (0.25),
   `class_filter`, `class_names` (COCO-80), `frame_width`/`frame_height`, `ep`,
   `stream_filter`. `tiles` (1): 2 also looks at four overlapping parts of the picture, which finds
-  smaller objects and takes five times as long (host memory frames only). `threads` (1) per look. ReID (appearance embedding for the tracker): `reid` (false);
+  smaller objects and takes five times as long (host memory frames only). `threads` (1) per look; for
+  OpenVINO on the processor only when it is set, as without it OpenVINO takes every core it finds.
+  `low_priority` (false) lets recording, encoding and live view go first when the processor is busy:
+  the detector then looks at fewer pictures. It covers the stage's thread and those of ONNX Runtime
+  and OpenVINO. It can't help under a CPU quota such as `docker run --cpus`; use
+  `--cpuset-cpus` there.
+  `max_fps` (0 = every picture; the most pictures looked at each second, per stream; the others are
+  passed on and cost no inference), `still_after` (0 = off; as in `decode_detect`, whose default is
+  30) and `zones`, which take the same list and mean the same as in `decode_detect`, except that:
+  - pixels are those of the picture this stage gets (`frame_width` by `frame_height`), so `percent`
+    is the safer unit;
+  - a Preclusive zone and `min_pixel_threshold` need `roi_motion`, which only works on pictures kept
+    on an NVIDIA GPU. Behind a `motion_gate` they do nothing: the gate says that something moved,
+    not where. For the same reason movement outside the zones still starts a look, but what the look
+    finds outside them is dropped.
+
+  ReID (appearance embedding for the tracker): `reid` (false);
   `reid_model_path` (optional OSNet-style ONNX — when set, emits a learned
   embedding per box, else falls back to an HSV colour histogram),
   `reid_input_w` (128) / `reid_input_h` (256).
@@ -296,7 +322,8 @@ the log says which kind was found.
   `iou_threshold` (0.45), `keypoint_names` (COCO-17), dims, `ep`, `stream_filter`.
 - **detect_seg** — `model_path`, `input_size`, `conf_threshold`,
   `iou_threshold` (0.45), `mask_dim` (32), `num_classes`, `class_names`,
-  `mask_format` ("polygon" | "none"), dims, `ep`, `stream_filter`.
+  `mask_format` ("polygon" | "none"), dims, `ep`, `stream_filter`. `zones` as in `detect_onnx`, by
+  the object's box and not its outline; Preclusive zones do nothing.
 - **recognize_face** — `detector_model_path`, `embedder_model_path`,
   `gallery` (`[{name, embedding[]}]`), `match_threshold` (0.5), `conf_threshold`,
   `embed_size` (112), `embed_mean` (127.5), `embed_scale` (128), dims, `ep`.

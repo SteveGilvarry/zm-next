@@ -45,7 +45,7 @@ public:
 
     void setChildren(std::vector<StageRunner*> children) { children_ = std::move(children); }
 
-    // Send this stage's compressed video on `stream` to the worker socket as
+    // Send this stage's compressed video and sound on `stream` to the worker socket as
     // well as to its children. For an encoder whose output is the stream the
     // socket carries (a privacy-masked live view). Call before start().
     void setLink(WorkerLink* link, uint32_t stream) { link_ = link; link_stream_ = stream; }

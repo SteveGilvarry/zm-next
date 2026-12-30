@@ -3,7 +3,7 @@
   "title": "detect_onnx",
   "description": "Runs an ONNX object detection model on decoded frames and publishes detection events, with optional ReID embeddings.",
   "x-plugin-kind": "detect_onnx",
-  "x-plugin-version": "1.1.0",
+  "x-plugin-version": "1.2.0",
   "x-ui": {
     "label": "Object detection on decoded video",
     "group": "detect",
@@ -64,6 +64,90 @@
       "default": 0.25,
       "description": "How sure the model must be before an object counts. Raise it if you get false alarms, lower it if things are missed."
     },
+    "max_fps": {
+      "type": "number",
+      "title": "Pictures checked per second",
+      "default": 0,
+      "minimum": 0,
+      "description": "The most pictures checked each second. Lower means less work. 0 checks every picture.",
+      "x-unit": "fps",
+      "$comment": "Most frames per second and stream to run the model on; 0 runs it on every frame that arrives. Skipped frames are still passed on. The same setting as decode_detect's: ZoneMinder's AnalysisFPSLimit."
+    },
+    "still_after": {
+      "type": "number",
+      "title": "Ignore parked objects after",
+      "default": 0,
+      "minimum": 0,
+      "description": "Something seen in one place for this long, such as a parked car, no longer raises an alarm or starts a recording. 0 never ignores anything.",
+      "x-unit": "s",
+      "$comment": "As decode_detect's still_after, but off unless set. Seconds an object, such as a parked car, must be seen in one place before its detections are marked still. A detection event in which everything is still raises no alarm and starts no recording. 0 marks nothing."
+    },
+    "zones": {
+      "type": "array",
+      "title": "Zones",
+      "default": [],
+      "description": "ZoneMinder zones, as in decode_detect. Detections count only where they overlap an Active, Inclusive or Exclusive zone (the whole frame when there is none); Inactive zones drop what is centred inside them; Privacy zones are ignored here. Preclusive zones need roi_motion, the only motion check this stage has.",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "description": "Zone name, reported in each detection's zones list."
+          },
+          "type": {
+            "type": "string",
+            "title": "Type",
+            "enum": [
+              "Active",
+              "Inclusive",
+              "Exclusive",
+              "Preclusive",
+              "Inactive",
+              "Privacy"
+            ],
+            "default": "Active",
+            "description": "ZoneMinder zone type; case is ignored."
+          },
+          "points": {
+            "type": "array",
+            "title": "Corners",
+            "minItems": 3,
+            "description": "Polygon as [x, y] pairs.",
+            "items": {
+              "type": "array",
+              "minItems": 2,
+              "maxItems": 2,
+              "items": {
+                "type": "number"
+              }
+            }
+          },
+          "units": {
+            "type": "string",
+            "title": "Units",
+            "enum": [
+              "pixels",
+              "percent"
+            ],
+            "default": "pixels",
+            "description": "Whether points are pixels of the frame this stage gets or 0-100 percent of it."
+          },
+          "min_pixel_threshold": {
+            "type": "integer",
+            "title": "Minimum pixel threshold",
+            "minimum": 0,
+            "description": "ZoneMinder MinPixelThreshold. With roi_motion, the lowest value among the counting zones becomes motion_threshold when that is not set."
+          }
+        },
+        "required": [
+          "points"
+        ],
+        "description": "Other ZoneMinder zone keys (max_pixel_threshold and so on) are accepted and ignored."
+      },
+      "x-server": true
+    },
     "tiles": {
       "type": "integer",
       "title": "Look closer",
@@ -79,7 +163,16 @@
       "minimum": 0,
       "default": 1,
       "description": "Processor threads for each look. 0 lets the model runtime choose.",
-      "x-advanced": true
+      "x-advanced": true,
+      "$comment": "Also limits OpenVINO on the processor (ep openvino, openvino_device CPU), but only when set: without it OpenVINO takes every core it finds."
+    },
+    "low_priority": {
+      "type": "boolean",
+      "title": "Let recording go first",
+      "default": false,
+      "description": "When the processor is too busy for everything, look at fewer pictures and keep the recording whole.",
+      "x-advanced": true,
+      "$comment": "Runs this stage's thread and the threads of ONNX Runtime and OpenVINO at the lowest normal priority (nice 19 on Linux, QOS_CLASS_UTILITY on macOS)."
     },
     "frame_width": {
       "type": "integer",
@@ -298,7 +391,6 @@
     "label",
     "pts_usec",
     "stream_id",
-    "type",
     "ok",
     "protocol",
     "control_peer",
@@ -316,6 +408,8 @@
     "version",
     "gpu",
     "frame_w",
-    "frame_h"
+    "frame_h",
+    "still",
+    "load_config"
   ]
 }

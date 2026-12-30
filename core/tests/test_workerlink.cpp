@@ -1,6 +1,7 @@
 // net_compat.hpp pulls in <winsock2.h> first on Windows (before any <windows.h>).
 #include "zm/net_compat.hpp"
 
+#include "zm/StageRunner.hpp"
 #include "zm/WorkerLink.hpp"
 #include "zm/stream_socket_protocol.hpp"
 #include "zm/EventBus.hpp"
@@ -343,6 +344,44 @@ TEST(WorkerLinkTest, CarriesOneCaptureStream) {
     link.setCaptureStream(-1);
     EXPECT_TRUE(link.carriesCaptureStream(5));
     EXPECT_FALSE(link.carriesCaptureStream(0));
+}
+
+// An encoder's output_stream_id: live view gets its picture and, with output_audio, its sound.
+TEST(WorkerLinkTest, StageSendsPictureAndSound) {
+    const std::string path = temp_socket_path(23);
+    zm::WorkerLink link(/*monitor_id=*/23, path);
+    link.setCaptureStream(100);
+    ASSERT_TRUE(link.start());
+    const int client = connect_client(path);
+    ASSERT_GE(client, 0);
+    ASSERT_TRUE(wait_registered(client));
+
+    zm_plugin_t plugin{};
+    zm::StageRunner stage(&plugin, 4);
+    stage.setLink(&link, 100);
+    const auto send = [&](uint32_t kind, uint32_t stream, uint64_t pts) {
+        std::vector<uint8_t> buf(sizeof(zm_frame_hdr_t) + 3, 7);
+        zm_frame_hdr_t h{};
+        h.stream_id = stream;
+        h.hw_type = kind;
+        h.bytes = 3;
+        h.pts_usec = pts;
+        std::memcpy(buf.data(), &h, sizeof(h));
+        stage.forwardToChildren(buf.data(), buf.size());
+    };
+    send(ZM_FRAME_COMPRESSED_AUDIO, 0, 1);   // the camera's own, not on this socket
+    send(ZM_FRAME_COMPRESSED, 100, 2);
+    send(ZM_FRAME_COMPRESSED_AUDIO, 100, 3);
+
+    ss::Header h;
+    ASSERT_TRUE(read_msg(client, h, nullptr));
+    EXPECT_EQ(h.stream, static_cast<uint8_t>(ss::StreamId::Video));
+    EXPECT_EQ(h.pts_us, 2u);
+    ASSERT_TRUE(read_msg(client, h, nullptr));
+    EXPECT_EQ(h.stream, static_cast<uint8_t>(ss::StreamId::Audio));
+    EXPECT_EQ(h.pts_us, 3u);
+    zm_closefd(client);
+    link.stop();
 }
 
 // Another capture stream's StreamMetadata must not replace the socket's HELLO

@@ -3,7 +3,7 @@
   "title": "encode_ffmpeg",
   "description": "Encodes raw RGB24, grayscale or YUV420P frames to H.264 or H.265 with FFmpeg and forwards the compressed packets downstream.",
   "x-plugin-kind": "encode_ffmpeg",
-  "x-plugin-version": "1.0.0",
+  "x-plugin-version": "1.1.0",
   "x-ui": {
     "label": "Encode video",
     "group": "video",
@@ -136,12 +136,23 @@
       "minimum": -1,
       "x-advanced": true,
       "$comment": "Stream id given to the encoded packets and their StreamMetadata. Pick one the capture does not use, then name it in a store's stream_filter below this node and in worker_stream on the input node to record and view the encoded picture. -1 keeps the input stream's id, which the camera's own stream also has."
+    },
+    "output_audio": {
+      "type": "boolean",
+      "title": "Sound with the new stream",
+      "description": "Send the camera's sound out with the new stream, so that its recordings and live view have sound.",
+      "default": false,
+      "x-advanced": true,
+      "$comment": "Needs output_stream_id. The sound of the stream that is encoded, and no other, leaves this node under output_stream_id and no longer under its own id. Stages beside this node still get the original."
     }
   },
   "x-not-config": [
     "amf",
+    "event",
+    "media",
     "nvenc",
     "qsv",
+    "stream_id",
     "vaapi",
     "videotoolbox"
   ]

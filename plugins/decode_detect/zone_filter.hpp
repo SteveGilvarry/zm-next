@@ -1,4 +1,5 @@
-// ZoneMinder zones applied to decode_detect's motion regions and detections.
+// ZoneMinder zones applied to motion regions and detections. decode_detect, detect_onnx
+// and detect_seg share this file.
 //
 // Mapping from ZoneMinder zone types (docs/Plugin_Config_Reference.md has the
 // user-facing version):

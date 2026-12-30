@@ -89,3 +89,22 @@ TEST(StillObjects, ZeroMarksNothing) {
     StillObjects still(0);
     EXPECT_FALSE(watch(still, 0, 100, parked));
 }
+
+// Behind a motion gate that lets one picture through now and then.
+TEST(StillObjects, LooksFarApartAreOneSightingWhenAskedTo) {
+    for (const double gap : {0.0, 60.0}) {
+        StillObjects s(30, 0, gap);
+        bool still = false;
+        for (int i = 0; i <= 8; ++i) still = s.seen(i * 5.0, {at(100, 100)}, {"car"})[0];
+        EXPECT_EQ(still, gap > 0) << gap;
+    }
+}
+
+TEST(StillObjects, WhatALookMissedWasNotThereAllTheWhile) {
+    StillObjects s(30, 0, 60);
+    for (int i = 0; i < 40; ++i) {   // another car in the same spot, every other look
+        const std::vector<Box> boxes = i % 2 ? std::vector<Box>{} : std::vector<Box>{at(100, 100)};
+        const auto still = s.seen(i * 5.0, boxes, std::vector<std::string>(boxes.size(), "car"));
+        for (const bool b : still) EXPECT_FALSE(b) << i;
+    }
+}
