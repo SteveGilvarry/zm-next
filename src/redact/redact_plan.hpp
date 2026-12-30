@@ -126,6 +126,7 @@ struct Rules {
     double lost_for = 1.0;       // someone lost this short a time ago can be who the next box is on
     float beside = 0.5f;         // of a person's height: lost this close to the kept one, they can be in front of them
     float away = 1.0f;           // and this far off they can't
+    float small = 0.33f;         // someone smaller than this share of the kept one's height is far behind them
 };
 
 struct Track {
@@ -540,8 +541,10 @@ inline std::vector<Cover> plan_cover(const Scan& scan, const Choice& choice, con
                 }
             return numbers;
         };
-        // Those of them that `c` is beside where it ends, or will be in a moment.
-        const auto beside = [&](const Chain& c, bool at_end) {
+        // Those of them that `c` is beside where it ends, or will be in a moment. Boxes
+        // that no track started from don't count: the detector gives many of them.
+        const auto beside = [&](const Chain& c, bool at_end) -> std::set<int> {
+            if (c.id <= 0) return {};
             const auto& ref = at_end ? c.at.back() : c.at.front();
             const auto [vx, vy] = detail::speed(scan, c, at_end);
             Box soon = ref.box;
@@ -561,9 +564,11 @@ inline std::vector<Cover> plan_cover(const Scan& scan, const Choice& choice, con
                     const double after = (at_end ? 1 : -1) * scan.seconds(ref.frame, first->frame);
                     if (after > 0 && after <= rules.lost_for) numbers.insert(theirs.begin(), theirs.end());
                 }
+            float tall = 0;
+            for (const auto& a : c.at) tall = std::max(tall, a.box.h);
             for (const int number : numbers) {
                 const Look* k = nearest(id_of[number], ref.frame);
-                if (k && (gap(ref.box, k->box) <= rules.beside * std::max(ref.box.h, k->box.h) || overlap(soon, k->box) > 0))
+                if (k && tall >= rules.small * k->box.h && (gap(ref.box, k->box) <= rules.beside * std::max(ref.box.h, k->box.h) || overlap(soon, k->box) > 0))
                     near.insert(number);
             }
             return near;
@@ -728,6 +733,23 @@ inline double share_open(const Box& b, const std::vector<Box>& covers) {
         });
     }
     return static_cast<double>(open) / (kSide * kSide);
+}
+
+// In how many places something was found, so that a thing that stands still counts once.
+inline size_t places_of(const std::vector<Look>& found) {
+    std::vector<Box> places;
+    for (const auto& l : found)
+        if (std::none_of(places.begin(), places.end(), [&](const Box& p) { return iou(p, l.box) > 0.5f; })) places.push_back(l.box);
+    return places.size();
+}
+
+// Whether a detector that looked at `pictures` of a finished copy found too much for a
+// plan that is right: on many of them, and in many places. It takes a thing that stands
+// there for a person on every picture, and sees several people in one odd picture.
+inline bool too_many(const std::vector<Look>& found, int64_t pictures) {
+    std::set<int> on;
+    for (const auto& l : found) on.insert(l.frame);
+    return static_cast<double>(std::min(on.size(), places_of(found))) > std::max(1.0, 0.1 * static_cast<double>(pictures));
 }
 
 // Adds what was found after number_tracks() has run. Each one was there for `around`

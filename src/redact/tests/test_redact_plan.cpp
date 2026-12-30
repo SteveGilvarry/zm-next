@@ -314,6 +314,28 @@ TEST(RedactPlan, SomeoneWhoLeftThePictureIsNotBesideTheKeptPerson) {
     EXPECT_FALSE(covers(out[60], 130, 495));
 }
 
+// Someone that much smaller is far behind the kept person. A child is not.
+TEST(RedactPlan, SomeoneFarAwayDoesNotHideAKeptPersonWhoIsNear) {
+    for (const float tall : {60.f, 100.f}) {
+        Scan s = empty_scan(200);
+        walk(s, 1, 0, 199, 500, 300, 0);
+        for (int f = 0; f < 20; ++f) s.looks.push_back({f, Kind::Person, 2, {600, 320, 0.4f * tall, tall}, 0.8f, 0});
+        in_order(s);
+        EXPECT_EQ(covers(plan(s, people(numbers_of(s, 1)))[150], {500, 300, 80, 200}), tall > 80) << tall;
+    }
+}
+
+// The detector was never sure enough of it for a track. It is covered where it was.
+TEST(RedactPlan, AWeakBoxBesideTheKeptPersonDoesNotHideThemForGood) {
+    Scan s = empty_scan(200);
+    walk(s, 1, 0, 199, 500, 300, 0);
+    for (int f = 0; f < 20; ++f) s.looks.push_back({f, Kind::Person, 0, {600, 300, 80, 200}, 0.3f, 0});
+    in_order(s);
+    const auto out = plan(s, people(numbers_of(s, 1)));
+    for (const int f : {0, 19, 40}) EXPECT_TRUE(covers(out[f], {600, 300, 80, 200})) << f;
+    EXPECT_FALSE(covers(out[150], 540, 400));
+}
+
 // Two people were lost, and one box came back under a number of its own. The other one
 // can be in front of them.
 TEST(RedactPlan, WhoComesOutOfACrossingAloneIsCovered) {
@@ -389,6 +411,25 @@ TEST(RedactPlan, WhoIsFoundLaterIsCoveredAndTheNumbersStay) {
     EXPECT_FALSE(covers(out[199], 740, 400));
     EXPECT_FALSE(covers(out[100], 140, 400)) << "the kept person still shows";
     EXPECT_EQ(scan_number_at(s, 100, 1), 1);
+}
+
+TEST(RedactPlan, TooManyMeansOnManyPicturesAndInManyPlaces) {
+    std::vector<Look> still, moving, burst;
+    for (int n = 0; n < 5; ++n) {
+        const Box there{100.f * static_cast<float>(n), 300, 80, 200};
+        still.push_back({25 * n, Kind::Person, 0, {102.f + static_cast<float>(n), 300, 80, 200}, 0.6f});
+        moving.push_back({25 * n, Kind::Person, 0, there, 0.6f});
+        burst.push_back({50, Kind::Person, 0, there, 0.6f});
+    }
+    EXPECT_EQ(places_of(still), 1u);
+    EXPECT_EQ(places_of(burst), 5u);
+    for (const int pictures : {5, 40}) {
+        EXPECT_FALSE(too_many(still, pictures));
+        EXPECT_FALSE(too_many(burst, pictures));
+        EXPECT_TRUE(too_many(moving, pictures));
+    }
+    EXPECT_FALSE(too_many(moving, 50));
+    EXPECT_FALSE(too_many({}, 0));
 }
 
 TEST(RedactPlan, SaysHowMuchOfTheKeptPersonShows) {

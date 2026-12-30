@@ -552,7 +552,6 @@ json preview(const Job& job, Scan& scan, const std::vector<Track>& tracks, Repor
 // ---- the second pass ---------------------------------------------------------
 
 constexpr int kMostCopies = 3;      // made before the job fails, if the second look keeps finding someone
-constexpr double kMostFound = 0.1;  // places where it may find someone, for each picture it looks at
 constexpr double kMostOpen = 0.5;   // of a person the second look finds: the detector also sees people in black shapes
 
 bool hides(const Choice& choice, Kind kind) {
@@ -811,7 +810,7 @@ json run(const Job& job, Report& report) {
 
     // Who the second look finds is covered too, in a new copy. A detector can see someone
     // in a thing that stands there or in the black shapes, so this is not always a person.
-    // Many in different places mean that the plan is wrong.
+    // Many mean that the plan is wrong.
     const fs::path work = fs::path(job.output_dir) / "work";
     const fs::path unchecked = work / "unchecked.part";   // it gets its name only when it has been checked
     Scan all = s.scan;
@@ -830,14 +829,11 @@ json run(const Job& job, Report& report) {
                                          s.models["objects"].value("format", std::string()), rules, report);
         result["second_look_frames"] = second.pictures;
         if (second.found.empty()) break;
-        std::vector<Box> places;
-        for (const auto& l : second.found)
-            if (std::none_of(places.begin(), places.end(), [&](const Box& p) { return iou(p, l.box) > 0.5f; })) places.push_back(l.box);
-        if (copies == kMostCopies || static_cast<double>(places.size()) > std::max(1.0, kMostFound * static_cast<double>(second.pictures)))
+        if (copies == kMostCopies || too_many(second.found, second.pictures))
             fail("the detector still finds someone or something to hide in the copy, at " +
                  std::to_string(all.seconds(0, second.found.front().frame)) + " seconds");
         add_found(all, second.found, 1);
-        added += static_cast<int64_t>(places.size());
+        added += static_cast<int64_t>(places_of(second.found));
         plan = plan_cover(all, choice, rules);
     }
     result["second_look_found"] = added;

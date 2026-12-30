@@ -69,10 +69,11 @@ public:
         for (int y = 0; y < down_; ++y)
             for (int x = 0; x < across_; ++x)
                 if (black_[static_cast<size_t>(y) * across_ + x] && !is_black(p, x * kCell, y * kCell, (x + 1) * kCell, (y + 1) * kCell)) shows(p);
-        // Too small to hold a whole cell away from its edge: the middle of it.
+        // Too small to hold a whole cell away from its edge: the middle of it, and nothing
+        // outside. The kept person can be right beside it.
         for (const auto& r : small) {
             const int x = (r.x0 + r.x1) / 2 & ~1, y = (r.y0 + r.y1) / 2 & ~1;
-            if (r.valid() && !is_black(p, std::max(0, x - 2), std::max(0, y - 2), std::min(scan_.width, x + 2), std::min(scan_.height, y + 2), 2)) shows(p);
+            if (r.valid() && !is_black(p, std::max(r.x0, x - 2), std::max(r.y0, y - 2), std::min(r.x1, x + 2), std::min(r.y1, y + 2), 2)) shows(p);
         }
         if (!c.all && block_ > 0) blocks(p, c);
     }
@@ -121,8 +122,11 @@ private:
     }
     bool is_black(const Picture& p, int x0, int y0, int x1, int y1, int slack = 1) const {
         if (spread(p.plane[0], p.stride[0], x0, y0, x1, y1, 2).mean > kBlack * slack) return false;
+        // Only colour that belongs to no pixel outside.
+        const int cx0 = (x0 + 1) / 2, cy0 = (y0 + 1) / 2, cx1 = x1 / 2, cy1 = y1 / 2;
+        if (cx0 >= cx1 || cy0 >= cy1) return true;
         for (const int c : {1, 2})
-            if (std::abs(spread(p.plane[c], p.stride[c], x0 / 2, y0 / 2, (x1 + 1) / 2, (y1 + 1) / 2, 1).mean - 128) > kGrey * slack) return false;
+            if (std::abs(spread(p.plane[c], p.stride[c], cx0, cy0, cx1, cy1, 1).mean - 128) > kGrey * slack) return false;
         return true;
     }
     // A later box is drawn over an earlier one, so a block counts only where it is on top.
