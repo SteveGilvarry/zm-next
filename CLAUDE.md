@@ -118,7 +118,7 @@ settings via the cached `ZM_FFMPEG_INCLUDES` / `ZM_FFMPEG_LIBDIRS` / `ZM_FFMPEG_
   `detect_onnx` use it when `infer_endpoint` is set. Protocol, server and client are plain C++ in
   `plugins/detect_onnx/infer_remote.{hpp,cpp}` (test: `InferRemoteTest`, runs without a GPU).
 - `detect_onnx`, `detect_pose`, `detect_seg`, `detect_openvocab`, `recognize_face`, `lpr`,
-  `audio_detect`, `tracker`, `analytics_rules` (incl. pose-based fall), `alert_policy`,
+  `audio_detect`, `tracker`, `analytics_rules` (incl. pose-based fall and sound near a person), `alert_policy`,
   `describe_vlm`, `llm_event_review` — the AI tier; config keys in `docs/Plugin_Config_Reference.md`.
 - `lpr` — licence plate reader below the tracker: one `plate_pass` per vehicle visit, from every view
   of it (`engine.cpp`), optional daily log. Model tests run only with `ZM_LPR_MODELS` set to a folder

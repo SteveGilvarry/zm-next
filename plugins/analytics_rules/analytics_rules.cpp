@@ -8,6 +8,9 @@
 // and "pose" events (from detect_pose):
 //   - fall      : a person goes from upright to down and stays down and still
 //                 for >= N seconds. No model; see fall.hpp for the signals.
+// and "audio_event" events (from audio_detect) together with tracked_detection:
+//   - sound     : a named sound is heard within N seconds of an object being in
+//                 a zone, before or after; see sound_match.hpp.
 //
 // INPUT events:
 //   {"type":"tracked_detection","stream_id":N,"pts_usec":T,
@@ -16,16 +19,17 @@
 //   {"type":"pose","stream_id":N,"pts_usec":T,
 //    "persons":[{"confidence","bbox":[x,y,w,h],
 //                "keypoints":[{"name","x","y","v"} x17 COCO order]}, ...]}
+//   {"type":"audio_event","pts_usec":T,"events":[{"label","confidence"}, ...]}
 //
 // Each object's GROUND POSITION is the bbox bottom-center (x+w/2, y+h) — the
 // standard footfall-analytics anchor. We track the recent position and per-rule
 // latch state per (stream_id, track_id).
 //
 // OUTPUT event (published via host->publish_evt on a fired rule):
-//   {"type":"analytics","rule":"<name>","rule_type":"intrusion|linecross|loiter|fall",
+//   {"type":"analytics","rule":"<name>","rule_type":"intrusion|linecross|loiter|fall|sound",
 //    "stream_id":N,"track_id":K,"label":"...","pts_usec":T,
 //    ... rule-specific: "dwell_sec" (loiter) / "direction" (linecross) /
-//    "down_sec","drift","tilt_deg","bbox" (fall)}
+//    "down_sec","drift","tilt_deg","bbox" (fall) / "sound","sound_confidence" (sound)}
 // For fall, track_id is the rule's own person id (pose events carry no tracker
 // id), stable while that person stays in view.
 //
@@ -40,10 +44,12 @@
 
 #include "fall.hpp"
 #include "geometry.hpp"
+#include "sound_match.hpp"
 
 #include <zm_plugin.h>
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <map>
@@ -61,17 +67,18 @@ namespace {
 // Prune tracks not seen for this long to bound memory.
 constexpr uint64_t kStaleTrackUsec = 30ull * 1000000ull;  // 30 s
 
-enum class RuleType { Intrusion, LineCross, Loiter, Fall };
+enum class RuleType { Intrusion, LineCross, Loiter, Fall, Sound };
 
 // A single configured rule. Polygon/line vertices are pre-parsed to Pt.
 struct Rule {
     std::string name;
     RuleType type = RuleType::Intrusion;
 
-    std::vector<Pt> polygon;  // intrusion / loiter; optional for fall
+    std::vector<Pt> polygon;  // intrusion / loiter; optional for fall and sound
     Pt line_a, line_b;        // linecross
     std::string direction = "any";  // linecross: "any" | "lr" | "rl"
-    double seconds = 0.0;     // loiter
+    double seconds = 0.0;     // loiter / sound
+    std::unordered_set<std::string> sounds;  // sound: the names that count
     zm::analytics::fall::Params fall;  // fall (fall.seconds is its own clock)
 
     bool has_stream = false;
@@ -116,6 +123,15 @@ struct AnalyticsState {
         int next_id = 1;
     };
     std::map<std::pair<std::size_t, int>, FallPeople> fallPeople;
+
+    // Sound rules, by rule index: the last sound and the last object in the zone.
+    struct SoundMatch {
+        zm::analytics::SoundState state;
+        std::string sound, label;
+        double confidence = 0.0;
+        int stream_id = 0, track_id = 0;
+    };
+    std::map<std::size_t, SoundMatch> soundMatches;
 };
 
 // Per-plugin-instance context. `state` is intentionally leaked on stop.
@@ -182,6 +198,16 @@ void parseRules(const json& cfg, std::vector<Rule>& out) {
             f.max_drift = rj.value("max_drift", f.max_drift);
             f.require_upright = rj.value("require_upright", f.require_upright);
             f.upright_window_sec = rj.value("upright_window_sec", f.upright_window_sec);
+        } else if (t == "sound") {
+            r.type = RuleType::Sound;
+            if (rj.contains("polygon") && !parsePolygon(rj["polygon"], r.polygon))
+                continue;  // a polygon was given but is malformed
+            if (rj.contains("sounds") && rj["sounds"].is_array()) {
+                for (const auto& s : rj["sounds"])
+                    if (s.is_string()) r.sounds.insert(s.get<std::string>());
+            }
+            if (r.sounds.empty()) continue;
+            r.seconds = std::max(0.0, rj.value("seconds", 5.0));
         } else {
             continue;  // unknown rule type
         }
@@ -345,6 +371,44 @@ void handlePose(AnalyticsState* state, const json& j) {
     }
 }
 
+// A sound rule's sound or object at `pts`. `which` is the matching span of m.state.
+// Caller holds the mutex.
+void stepSound(AnalyticsState* state, const Rule& r, AnalyticsState::SoundMatch& m,
+               zm::analytics::Span& which, uint64_t pts) {
+    if (!zm::analytics::sound_step(m.state, which, pts, static_cast<uint64_t>(r.seconds * 1e6)))
+        return;
+    if (!state->host || !state->host->publish_evt) return;
+    json out;
+    out["type"] = "analytics";
+    out["rule"] = r.name;
+    out["rule_type"] = "sound";
+    out["stream_id"] = m.stream_id;
+    out["track_id"] = m.track_id;
+    out["label"] = m.label;
+    out["pts_usec"] = pts;
+    out["sound"] = m.sound;
+    out["sound_confidence"] = m.confidence;
+    state->host->publish_evt(state->hostCtx, out.dump().c_str());
+}
+
+// Sound rules on an "audio_event". Caller holds the mutex.
+void handleSound(AnalyticsState* state, const json& j) {
+    const uint64_t pts = j.value("pts_usec", uint64_t{0});
+    if (!j.contains("events") || !j["events"].is_array()) return;
+    for (std::size_t ri = 0; ri < state->rules.size(); ++ri) {
+        const Rule& r = state->rules[ri];
+        if (r.type != RuleType::Sound) continue;
+        for (const auto& e : j["events"]) {   // most confident first
+            if (!e.is_object() || !r.sounds.count(e.value("label", std::string()))) continue;
+            auto& m = state->soundMatches[ri];
+            m.sound = e.value("label", std::string());
+            m.confidence = e.value("confidence", 0.0);
+            stepSound(state, r, m, m.state.sound, pts);
+            break;
+        }
+    }
+}
+
 // Drop tracks not seen within kStaleTrackUsec of `now`. Caller holds the mutex.
 void pruneStale(AnalyticsState* state, uint64_t now) {
     for (auto it = state->tracks.begin(); it != state->tracks.end();) {
@@ -372,6 +436,11 @@ void handleEvent(AnalyticsState* state, const std::string& msg) {
     if (type == "pose") {
         std::lock_guard<std::mutex> lock(state->mutex);
         handlePose(state, j);
+        return;
+    }
+    if (type == "audio_event") {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        handleSound(state, j);
         return;
     }
     if (type != "tracked_detection") return;
@@ -411,6 +480,16 @@ void handleEvent(AnalyticsState* state, const std::string& msg) {
             switch (r.type) {
                 case RuleType::Fall:
                     break;  // driven by "pose" events, not tracked detections
+                case RuleType::Sound: {
+                    if (!r.polygon.empty() && !zm::analytics::point_in_polygon(r.polygon, cur))
+                        break;
+                    auto& m = state->soundMatches[ri];
+                    m.stream_id = streamId;
+                    m.track_id = trackId;
+                    m.label = label;
+                    stepSound(state, r, m, m.state.object, pts);
+                    break;
+                }
                 case RuleType::Intrusion: {
                     const bool inside =
                         zm::analytics::point_in_polygon(r.polygon, cur);

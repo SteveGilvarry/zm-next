@@ -350,7 +350,7 @@ optional with the defaults shown. Common keys:
     as long as it stood there (up to 15000 frames, 10 minutes at 25 fps), even if that is longer than
     `max_age`. If a passing object did take its number, it gets it back once it shows again.
 - **analytics_rules** — `rules`: array of
-  `{name, type:"intrusion"|"linecross"|"loiter"|"fall", polygon|line, direction, seconds, classes, stream_id}`.
+  `{name, type:"intrusion"|"linecross"|"loiter"|"fall"|"sound", polygon|line, direction, seconds, sounds, classes, stream_id}`.
   intrusion/linecross/loiter consume the tracker's `tracked_detection`. **fall**
   consumes detect_pose's `pose` events (needs detect_pose upstream, no extra
   model) and fires once when a person goes from upright to down and stays down
@@ -363,6 +363,14 @@ optional with the defaults shown. Common keys:
   `upright_window_sec`, 5.0, so someone already lying down doesn't fire).
   Emits `rule_type:"fall"` with `down_sec`, `drift`, `tilt_deg`, `bbox`;
   `track_id` is the rule's own person id. Re-arms when the person is upright again.
+  **sound** needs `audio_detect` in the pipeline as well as a tracker. It fires when one of `sounds`
+  is heard within `seconds` (5) of a tracked object being in the `polygon` (optional; without one,
+  anywhere in the picture), before or after. `sounds` are the exact names `audio_detect` reports and
+  `classes` the objects, such as `["person"]`. It fires once, then again only after the sound or the
+  last object has been gone for longer than `seconds`. Emits `rule_type:"sound"` with `sound`,
+  `sound_confidence` and the object's `label`, `track_id` and `stream_id`. `stream_id` in the rule is
+  the picture's stream; a sound counts from any stream of the camera.
+  Example: `pipelines/sound_alert.template.json`.
 - **vehicle_speed**: how fast each vehicle passes a fixed camera. Consumes `tracked_detection` and
   publishes one `vehicle_speed` event per vehicle per pass, after it has left the measuring zone:
   `kmh`, `margin_kmh`, `direction` ("forward" is towards increasing road x, else "reverse"), `label`,
@@ -459,7 +467,7 @@ Try it with `./wl_dump /tmp/zm.sock 5 '{"cmd":"snapshot_now","request_id":1}'`.
 Detectors publish events (`detection`, `pose`, `segmentation`, `face`, `lpr`,
 `audio_event`); **tracker** consumes `detection` → emits `tracked_detection`
 (adds `track_id`); **lpr** consumes `tracked_detection` → emits `lpr`,
-`plate_read` and `plate_pass`; **analytics_rules** consumes `tracked_detection` → emits
+`plate_read` and `plate_pass`; **analytics_rules** consumes `tracked_detection`, `pose` and `audio_event` → emits
 `analytics`; **vehicle_speed** consumes it too → emits `vehicle_speed`; **store** (mode=event/both) / **store_snapshot** / **output_mqtt** /
 **output_webhook** consume any of these as triggers. All cross-plugin events flow
 through the host event API (`subscribe_evt`/`publish_evt`).
