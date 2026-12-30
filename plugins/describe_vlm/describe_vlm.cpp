@@ -209,7 +209,7 @@ static bool run_inference_cycle(DescribeVlmCtx* ctx, const zm::ondemand::Request
 
     const auto answer = ctx->provider->ask(ask, req ? std::chrono::seconds(0) : kMaxRetryWait);
     if (!answer.ok()) {
-        if (!req) ZM_LOG_WARN("describe_vlm: %s", answer.error.c_str());
+        if (!req && !answer.logged) ZM_LOG_WARN("describe_vlm: %s", answer.error.c_str());
         return fail(answer.error);
     }
 

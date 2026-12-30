@@ -41,7 +41,7 @@
       ],
       "default": "local",
       "description": "Local keeps pictures on your own server. Any other choice sends pictures from this camera to that company. OpenRouter and Hugging Face send them on to whichever company they pick to run the model.",
-      "$comment": "Presets are in plugins/common/vision_format.hpp and docs/Plugin_Config_Reference.md. custom is any server that speaks the OpenAI chat format, with its address set. In a file pipeline an unknown name is treated as local, with a warning."
+      "$comment": "Presets are in plugins/common/vision_format.hpp and docs/Plugin_Config_Reference.md. custom is any server that speaks the OpenAI chat format, with its address set. A name that isn't in the list is refused and nothing is sent."
     },
     "server_url": {
       "type": "string",

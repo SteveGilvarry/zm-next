@@ -61,6 +61,7 @@ struct Answer {
     std::string text;    // the answer as written
     json data;           // with a schema: the members that match it; null when it wasn't JSON
     std::string error;   // safe to log and publish
+    bool logged = false; // a warning has already said this, so the caller needn't
     bool ok() const { return outcome == Outcome::Ok; }
 };
 
@@ -151,9 +152,11 @@ public:
     explicit HttpVisionProvider(Settings settings) : s_(std::move(settings)) {
         const Preset* p = find_preset(s_.provider);
         if (!p) {
-            ZM_LOG_WARN("%s: unknown provider '%s', using local", s_.plugin.c_str(), s_.provider.c_str());
-            s_.provider = "local";
-            p = find_preset("local");
+            // Not "local" instead: that sends pictures somewhere the person didn't choose.
+            problem_ = "unknown provider '" + s_.provider + "', use one of: ";
+            for (const auto& known : presets())
+                problem_ += (&known == &presets().front() ? "" : ", ") + std::string(known.name);
+            return;
         }
         preset_ = *p;
         local_ = s_.provider == "local";
@@ -180,7 +183,7 @@ public:
         if (cancelled_.load()) return failed("stopped");
         if (Clock::now() < paused_until_)
             return failed(pause_reason_ + ", not asking again for " +
-                          std::to_string(seconds_left(paused_until_)) + " s");
+                          std::to_string(seconds_left(paused_until_)) + " s", /*logged=*/true);
         Request r = request;
         if (!fit_pictures(r)) return failed("the picture is larger than " + s_.provider + " accepts");
 
@@ -232,24 +235,29 @@ private:
         const bool https = detail::starts_with(url_, "https://");
         if (!https && !detail::starts_with(url_, "http://")) return "the server address must start with http:// or https://";
         if (s_.model.empty() && local_) s_.model = s_.local_model;
-        if (local_) return {};
+        const bool company = !local_ && s_.provider != "custom";
+        // "openai" with an address used to mean any server that speaks the OpenAI format.
+        const std::string own_server =
+            company && !s_.server_url.empty() ? "; for a server of your own use local or custom" : "";
 
-        // The person chooses what they pay for, so there is no default model.
-        if (s_.model.empty() || s_.model == s_.local_model)
-            return "provider '" + s_.provider + "' needs the name of a model that accepts pictures";
+        // The person chooses what they pay for, so there is no default model. A form can
+        // leave the local default behind when they pick a company.
+        if (s_.model.empty() || (company && s_.model == s_.local_model))
+            return "provider '" + s_.provider + "' needs the name of a model that accepts pictures" + own_server;
         const bool plain_http = !https && !detail::this_machine(url_);
-        if (s_.provider != "custom" && plain_http)
-            return "provider '" + s_.provider + "' needs an https:// address";
-        if (plain_http && !key_.empty())
-            ZM_LOG_WARN("%s: the API key and pictures go to %s without encryption", s_.plugin.c_str(),
-                        address().c_str());
+        if (company && plain_http) return "provider '" + s_.provider + "' needs an https:// address" + own_server;
+        if (plain_http)
+            ZM_LOG_WARN("%s: %s go to %s without encryption", s_.plugin.c_str(),
+                        key_.empty() ? "pictures" : "pictures and the API key", address().c_str());
+        if (local_) return {};
         if (s_.server_url.empty() && key_.empty()) return "provider '" + s_.provider + "' needs an API key";
         return {};
     }
 
-    static Answer failed(std::string why) {
+    static Answer failed(std::string why, bool logged = false) {
         Answer a;
         a.error = std::move(why);
+        a.logged = logged;
         return a;
     }
 
@@ -318,12 +326,19 @@ private:
         wait = std::min(wait, Seconds(3600));
         paused_until_ = Clock::now() + wait;
         pause_reason_ = describe(h);
-        ZM_LOG_WARN("%s: %s, not asking again for %lld s", s_.plugin.c_str(), pause_reason_.c_str(),
-                    static_cast<long long>(wait.count()));
+        const auto seconds = static_cast<long long>(wait.count());
+        // A wrong key is tried again every minute, but one warning is enough.
+        if (pause_reason_ == warned_) {
+            ZM_LOG_DEBUG("%s: %s, not asking again for %lld s", s_.plugin.c_str(), pause_reason_.c_str(), seconds);
+            return;
+        }
+        warned_ = pause_reason_;
+        ZM_LOG_WARN("%s: %s, not asking again for %lld s", s_.plugin.c_str(), pause_reason_.c_str(), seconds);
     }
 
     Answer finish(const Request& r, const Http& h) {
         Answer a;
+        if (h.reply.kind != Reply::Kind::Error) warned_.clear();
         switch (h.reply.kind) {
             case Reply::Kind::Refused:
                 a.outcome = Answer::Outcome::Refused;
@@ -335,6 +350,7 @@ private:
                     (h.status == 401 || h.status == 403 || h.status == 404 || h.status == 429 || out_of_credit(h)))
                     pause(h, Seconds(60));
                 a.error = describe(h);
+                a.logged = Clock::now() < paused_until_;
                 return a;
             case Reply::Kind::Unreadable:
                 a.outcome = Answer::Outcome::Unreadable;
@@ -470,6 +486,7 @@ private:
     Clock::time_point no_probe_until_{};
     Clock::time_point paused_until_{};
     std::string pause_reason_;
+    std::string warned_;   // the last pause warned about; empty once an answer has come
 
     std::atomic<bool> cancelled_{false};
     std::mutex m_;

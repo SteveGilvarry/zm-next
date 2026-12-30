@@ -452,6 +452,7 @@ the log says which kind was found.
     try to change it. The plugin publishes every review whatever its rating, and the `alert` event
     goes out before the model is asked. `rating` is missing when the model didn't give a valid one.
   - At most 32 reviews wait for the model. When more arrive, the oldest is skipped with a warning.
+  - The summary uses the newest 50 descriptions of the object.
 
 ### Vision model providers
 
@@ -476,10 +477,17 @@ company they pick to run the model.
 
 The addresses and names were checked in each company's documentation on 2026-12-30. The models are
 examples, not advice, and you pay that company for what you use. There is no default model for a
-company: without `model` the plugin logs an error and sends nothing.
+company: without `model` the plugin logs an error and sends nothing. The same goes for a `provider`
+that is not in this table. Names are lower case.
+
+**Upgrading:** `llm_event_review` used to take `provider: "openai"` (or any other name) for every
+server that speaks the OpenAI chat format. `openai` now means the company OpenAI. For a server of
+your own, on this computer or your network, set `provider` to `local`, or to `custom` and give the
+model name.
 
 - `server_url`: empty means the provider's own address. A base address ending in `/v1` works too.
-  Named companies must be `https`, except on this machine for testing.
+  Named companies must be `https`, except on this machine for testing. `local` and `custom` may use
+  `http` to another machine, with a warning in the log that pictures travel without encryption.
 - The key comes from the first of these that is set: `api_key`; `api_key_file`, a file holding only
   the key; `api_key_env`, the name of an environment variable. Through zm-api the key is a `$secret`
   reference in `api_key`. The other two are for pipelines you start yourself; zm-api must not take
@@ -499,7 +507,8 @@ company: without `model` the plugin logs an error and sends nothing.
 - **When the company doesn't answer.** Nothing here holds up capture or recording. A request ends
   after its timeout and is not repeated. A busy server or a rate limit is tried up to three times,
   waiting as long as `Retry-After` says if that fits in a minute (15 s for `describe_vlm`). After a
-  longer limit, a wrong key or an empty account, the plugin stops asking for a while and logs it.
+  longer limit, a wrong key or an empty account, the plugin stops asking for a while and logs it
+  once.
   When the model declines to answer, or its answer is cut off, no description is published.
 - **Structured output.** The answer is asked for as JSON with a schema. If the server refuses the
   schema, the plugin asks in words from then on. It checks the answer itself either way.
