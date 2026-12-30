@@ -177,6 +177,26 @@ TEST(VisionPlugins, AStalledServerBlocksNeitherCaptureNorStop) {
     }
 }
 
+// An object that stays for hours is described hundreds of times.
+TEST(VisionPlugins, NarratorGetsTheNewestCaptionsOnly) {
+    std::vector<FakeVisionServer::Script> scripts;
+    for (int n = 0; n < 60; ++n) scripts.push_back({200, FakeVisionServer::openai(answer("normal", "caption " + std::to_string(n)))});
+    FakeVisionServer server(scripts);
+    Loaded p;
+    ASSERT_TRUE(p.load("llm_event_review", {{"server_url", server.url()}, {"debounce_sec", 0}, {"narrator_idle_sec", 1}}));
+    p.frame(1);
+    for (size_t n = 1; n <= 60; ++n) {
+        p.alert(1);
+        ASSERT_TRUE(server.wait_for_requests(n)) << p.log;
+    }
+    ASSERT_FALSE(p.wait_for("reasoning", "narrative").is_null()) << p.log;
+    const std::string sent = server.seen().back().body["messages"][0]["content"][0]["text"];
+    const json seen = json::parse(sent.substr(sent.find('{')))["observations"];
+    ASSERT_EQ(seen.size(), 50u);
+    EXPECT_EQ(seen.front()["observation"], "caption 10");
+    EXPECT_EQ(seen.back()["observation"], "caption 59");
+}
+
 TEST(VisionPlugins, AWrongKeyIsLoggedOnce) {
     for (const std::string kind : {"describe_vlm", "llm_event_review"}) {
         FakeVisionServer server({{401, R"({"error":{"code":"invalid_api_key"}})"}});

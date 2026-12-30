@@ -555,6 +555,9 @@ const char* const kReviewSchema =
     R"("rating":{"type":"string","enum":["normal","unusual","urgent"]}},)"
     R"("required":["description","rating"],"additionalProperties":false})";
 
+// Descriptions of one object that go into its summary, the newest ones. A parked car
+// can collect thousands, and a company charges for each.
+constexpr size_t kMaxCaptions = 50;
 // Reviews waiting for the model.
 constexpr size_t kMaxJobs = 32;
 // Longest wait between retries of one review.
@@ -722,6 +725,8 @@ void processJob(State* s, ReviewJob& job) {
         const double tSec =
             std::chrono::duration<double>(now - th.t0).count();
         th.captions.push_back({tSec, review.text});
+        const size_t keep = std::max<size_t>(kMaxCaptions, std::max(0, s->narratorMinCaptions));
+        if (th.captions.size() > keep) th.captions.erase(th.captions.begin());
     }
 }
 

@@ -392,6 +392,7 @@ optional with the defaults shown. Common keys:
     try to change it. The plugin publishes every review whatever its rating, and the `alert` event
     goes out before the model is asked. `rating` is missing when the model didn't give a valid one.
   - At most 32 reviews wait for the model. When more arrive, the oldest is skipped with a warning.
+  - The summary uses the newest 50 descriptions of the object.
 
 ### Vision model providers
 
