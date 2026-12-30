@@ -103,7 +103,7 @@ reaches YOLO. Pipeline shape: `decode_ffmpeg (rgb24) → motion_gate → detect_
 It accepts RGB24/GRAY/YUV420P (computes luma cheaply), passes GPU-surface and
 compressed frames through untouched, and publishes `motion` events. Cfg keys:
 `frame_width`/`frame_height`, `downscale` (4), `pixel_threshold` (20),
-`min_changed_pixels` (50), `cooldown_frames` (15), `gate` (true), `stream_filter`.
+`min_changed_pixels` (0, which looks for something that moves), `cooldown_frames` (15), `gate` (true), `stream_filter`.
 It is distinct from `motion_pixel_diff`, which remains the heavier zones+blobs
 analyzer; use `motion_gate` purely to throttle inference.
 

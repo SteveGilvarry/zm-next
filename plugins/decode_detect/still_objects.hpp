@@ -20,6 +20,24 @@ inline std::string same_thing(const std::string& kind) {
     return kind == "truck" || kind == "bus" ? "car" : kind;
 }
 
+// The time of a look, from timestamps that can go back. A camera's own clock does that a
+// little now and then, and time goes on from there. More than that starts over.
+class LookClock {
+public:
+    // False when it starts over. now() is the time of this look then.
+    bool tick(double t) {
+        const bool back = t + ahead_ < now_, far = now_ - t - ahead_ > kLittle;
+        if (back) ahead_ = far ? 0 : now_ - t;
+        now_ = t + ahead_;
+        return !(back && far);
+    }
+    double now() const { return now_; }
+
+private:
+    static constexpr double kLittle = 2;   // seconds; the capture passes no more on
+    double now_ = -1e18, ahead_ = 0;
+};
+
 class StillObjects {
 public:
     // `after_s`: seconds something must have been seen at rest. 0 marks nothing.
@@ -29,14 +47,17 @@ public:
     explicit StillObjects(double after_s = 0, double period_s = 0, double gap_s = 0)
         : after_(after_s), sighting_(std::max(1.0, 2.5 * period_s)), gap_(gap_s) {}
 
+    // The picture has another size now: no place is where it was.
+    void start_over() { places_.clear(); }
+
     // One inference at time `t` found `boxes`, `kinds[i]` naming boxes[i].
     // Returns which of them are still.
     std::vector<bool> seen(double t, const std::vector<Box>& boxes, const std::vector<std::string>& kinds) {
         std::vector<bool> out(boxes.size(), false);
         if (after_ <= 0) return out;
-        if (t < now_) places_.clear();   // a looping file, or the camera reconnected
-        const double previous = now_;
-        now_ = t;
+        const double previous = clock_.now();
+        if (!clock_.tick(t)) places_.clear();   // a looping file, or the camera reconnected
+        t = clock_.now();
         const size_t known = places_.size();   // boxes of one inference don't vouch for each other
         for (size_t i = 0; i < boxes.size(); ++i) {
             const std::string kind = same_thing(kinds[i]);
@@ -91,7 +112,7 @@ private:
     double after_;
     double sighting_;   // seconds without it that end a sighting
     double gap_;        // unless nobody looked meanwhile, for up to this long
-    double now_ = -1e18;
+    LookClock clock_;
     std::vector<Place> places_;
 };
 

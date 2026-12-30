@@ -6,7 +6,8 @@
 // in a few looks at the picture and has moved. A person also counts without moving, once
 // they have been there for a few seconds: missing somebody is worse than a false alarm.
 // Until then the detections are marked `tentative` and raise no alarm. Something very
-// small in the picture never counts: up close, the detector takes a post for a person.
+// small in the picture never counts, except a person who has moved: up close, the
+// detector takes a post for one.
 //
 // Header-only and free of backend types so it can be unit tested on any machine.
 #pragma once
@@ -30,6 +31,12 @@ public:
 
     bool on() const { return looks_ > 1; }
 
+    // The picture has another size now: nothing is where it was.
+    void start_over() {
+        things_.clear();
+        stood_.clear();
+    }
+
     // One look at time `t` found `boxes`, `kinds[i]` naming boxes[i]. Returns which of
     // them don't count yet. Give it the looks that found nothing too. `pixel`: the size
     // of one pixel of the detector's input, in the units of the boxes. `still[i]`:
@@ -40,11 +47,11 @@ public:
                                 float pixel, const std::vector<bool>& still = {}, const std::vector<Box>& parts = {}, float side = 0) {
         std::vector<bool> out(boxes.size(), false);
         if (!on()) return out;
-        if (t < now_) {   // a looping file, or the camera reconnected
+        if (!clock_.tick(t)) {   // a looping file, or the camera reconnected
             forget([](const Thing&) { return true; });
-            for (Stood& s : stood_) s.last = t;
+            for (Stood& s : stood_) s.last = clock_.now();
         }
-        now_ = t;
+        t = clock_.now();
         forget([&](const Thing& o) { return t - o.last > forget_; });
         stood_.erase(std::remove_if(stood_.begin(), stood_.end(), [t](const Stood& s) { return t - s.last > kStoodFor; }), stood_.end());
 
@@ -84,10 +91,10 @@ public:
             o.home.y += share * (o.box.y - o.home.y);
             o.home.w += share * (o.box.w - o.home.w);
             o.home.h += share * (o.box.h - o.home.h);
-            const bool had_its_turn = stood_there(o);
-            if (o.found >= looks_ && !o.sure && !o.small)
+            o.had_its_turn = stood_there(o);
+            if (o.found >= looks_ && !o.sure && (!o.small || (o.kind == "person" && o.moved)))
                 o.sure = o.moved ? 3 * o.found >= o.looks
-                                 : o.kind == "person" && t - o.first >= kStands && 2 * o.found >= o.looks && !had_its_turn;
+                                 : o.kind == "person" && t - o.first >= kStands && 2 * o.found >= o.looks && !o.had_its_turn;
             out[i] = !o.sure;
         }
         things_.insert(things_.end(), fresh.begin(), fresh.end());
@@ -126,8 +133,9 @@ private:
         bool still = false;
         bool small = false;   // when last seen
         bool sure = false;    // it counts
+        bool had_its_turn = false;   // see Stood
     };
-    // Somebody counted here for standing there, and was never seen to move.
+    // Somebody counted here for standing there, was never seen to move, and was gone.
     struct Stood { Box home; double last; };
 
     static constexpr float kReach = 1.5f;       // how far it can go between looks, in its own sizes
@@ -138,17 +146,18 @@ private:
     static constexpr double kAsks = 5;          // seconds after which nobody looks again just for them
     static constexpr float kSmall = 1.0f / 36;  // of `side`: 30 pixels in 1080p
     static constexpr float kSamePlace = 0.6f;   // overlap
-    static constexpr double kStoodFor = 3600;   // seconds without a find there that forget the place
+    static constexpr double kStoodFor = 600;    // seconds without a find there that forget the place
 
     bool unsure(const Thing& o) const {
-        return !o.sure && !o.still && !o.small && (o.found < looks_ || (o.kind == "person" && now_ - o.first < kAsks));
+        return !o.sure && !o.still && (!o.small || o.kind == "person") && (o.found < looks_ || (o.kind == "person" && !o.had_its_turn && clock_.now() - o.first < kAsks));
     }
     // What the detector takes for a person and isn't one never moves. When it comes and
-    // goes, one alarm for it is enough. Somebody who walks up to the same place moves.
+    // goes, one alarm for it is enough. Somebody who walks up to the same place moves, and
+    // somebody who works there is still there each time the detector looks.
     bool stood_there(const Thing& o) {
         for (Stood& s : stood_)
             if (o.kind == "person" && iou(s.home, o.home) >= kSamePlace) {
-                s.last = now_;
+                s.last = clock_.now();
                 return true;
             }
         return false;
@@ -156,7 +165,7 @@ private:
     template <class F>
     void forget(F which) {
         for (const Thing& o : things_)
-            if (which(o) && o.sure && !o.moved) stood_.push_back({o.home, o.last});
+            if (which(o) && o.sure && !o.moved && o.missed > kMisses) stood_.push_back({o.home, o.last});
         things_.erase(std::remove_if(things_.begin(), things_.end(), which), things_.end());
     }
 
@@ -188,7 +197,7 @@ private:
 
     int looks_;
     double forget_;   // seconds without it that end it in any case
-    double now_ = -1e18;
+    LookClock clock_;
     std::vector<Thing> things_;
     std::vector<Stood> stood_;
 };

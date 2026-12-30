@@ -207,8 +207,10 @@ the recording's 5 s `pre_roll_sec`. One man at the bus stop is found from 88.6 s
 at 91.6 s, and the recording starts before he was first seen. The rule brought back no event on the two
 clips without people. At the bus stop, D-FINE S takes a dark window with an awning for a person, 34 times in the first
 23 s and in five later spells. The first spell counts. In the later ones the window counts only while
-somebody passes it: a place where someone counted without ever moving has had its turn, until nothing
-was found there for an hour.
+somebody passes it: a place where someone counted without ever moving, and then wasn't there in more than
+5 looks and for 10 s, has had its turn, until nothing was found there for 10 minutes. When nobody looked, because
+nothing moved, the place has not had its turn. So somebody who works in one spot counts again each time they move, after at
+most 3 s.
 
 **One visit at a time.** The clips are too busy to show what happens on an empty street. So each annotated person or
 vehicle was cut out along their boxes and laid over a picture of the empty scene, with 10 s of nothing
@@ -244,8 +246,9 @@ repo.
 
 Until now the gate opened when 1/400 of the picture changed at once. A person 100 pixels high in 1080p
 who walks alone changes less than that. Now each group of touching cells that changed is looked at for itself. A
-group counts from 2 cells (3 in 1080p, 4 in 4K) when there was one next to it in the look before, or at once when
-it is as large as the old limit. In both cases some of it must differ from the two pictures before, so a flash in a
+group counts from 2 cells (3 in 1080p, 4 in 4K) when there was one near it in the look before, or at once when
+it is as large as the old limit. Near is 4 cells for a group as small as noise makes them, and 6 more for each cell
+that the smaller of the two is longer than 3. In both cases some of it must differ from the two pictures before, so a flash in a
 single picture doesn't count twice. Cells are 8 pixels in 1080p and 3 in 640x360.
 
 **Pictures.** The films are those of [False alarms](#false-alarms-and-confirm_looks): 71 visits cut out of two busy MEVA
@@ -288,8 +291,36 @@ twice the inferences** and 60% more processor time. `"motion": {"max_regions": 3
 no false event before. Now it has one, at dawn: a car with its lights on that does drive past, 34 pixels wide.
 
 The detector now looks closely at small things, and takes some for people: a tree trunk 22 pixels high, a red bush.
-That is why nothing smaller than 1/36 of the picture counts with `confirm_looks`. Without that rule there were 12 events
-instead of 3 in the sixteen runs without people. The limit was chosen on these clips.
+That is why nothing smaller than 1/36 of the picture counts with `confirm_looks`, except a person who has moved. It is
+the longer side of the box against the shorter side of the picture: 30 pixels in 1080p and 60 in 4K. Without the limit
+there were 12 events instead of 4 in the sixteen runs without people. It was chosen on these clips.
+
+A person at the end of a long drive can be smaller than that. In the same films with the 35 people at a third and a quarter
+of their size, recorded, when the limit held for people as well / with no limit for them / now:
+
+| Middle person, height | D-FINE S | YOLOX S |
+|---|---|---|
+| 1080p, 32 pixels | 11 / 19 / 19 | 11 / 21 / 21 |
+| 1080p, 24 pixels | 8 / 14 / 14 | 8 / 14 / 14 |
+| 4K, 65 pixels | 13 / 22 / 22 | 14 / 23 / 23 |
+| 4K, 49 pixels | 8 / 19 / 19 | 8 / 24 / 23 |
+
+With no limit for people D-FINE S had 4 false events and YOLOX S 5 in those runs. Now it is 2 and 2: what the detector takes for a very small person
+stands still. The rule costs somebody very small who only stands there, and up to twice the inferences on a clip with
+such things in it (dawn, YOLOX S: 306 instead of 137).
+
+**At fewer looks a second** more has changed since the last one, on a quiet camera too. How often the gate opened, in
+percent of the looks, before / now, and how many of the 35 people in "day" opened it:
+
+| Looks a second | Dawn | Dawn, noise added | Night | People now |
+|---|---|---|---|---|
+| 5 | 16 / 7 | 50 / 9 | 19 / 7 | 34 |
+| 2 | 41 / 18 | 97 / 46 | 98 / 33 | 34 |
+| 1 | 45 / 25 | 100 / 77 | 99 / 36 | 34 |
+
+With a distance of 4 cells for all groups the numbers of the quiet clips are the same or up to 2 lower. But then a person
+100 pixels high in 1080p was missed walking at 1 look a second and running at 5. A runner at 1 look a second, or at 2 in
+4K, is still seen in some of the looks only.
 
 **`persist_frames` 3** is not needed with this gate. It halves the inferences on the quiet clips, but D-FINE S then recorded 28
 of the 35 people instead of 34 clean, 25 instead of 29 day and 22 instead of 25 far, the middle one 0.4 to 0.6 s later.

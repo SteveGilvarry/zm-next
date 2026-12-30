@@ -54,6 +54,8 @@ inline std::vector<CellBox> cell_groups(std::vector<uint8_t>& mask, int sw, int 
 
 // Noise and the pulse at a keyframe make small groups too, but somewhere else each time. So a
 // small group counts when there was one near it in the look before, and a large one at once.
+// Near is further for larger groups: with a look a second, somebody who walks is several times
+// their own width away in the next.
 // Something that shows in one picture only is a group twice, when it comes and when it goes,
 // so a few cells of the group must be fresh.
 class Movers {
@@ -65,7 +67,8 @@ public:
         std::vector<CellBox> out;
         for (const CellBox& g : groups)
             if (g.fresh >= kFew && (g.changed >= large || std::any_of(before_.begin(), before_.end(), [&](const CellBox& b) {
-                    return g.minx <= b.maxx + kNear && b.minx <= g.maxx + kNear && g.miny <= b.maxy + kNear && b.miny <= g.maxy + kNear;
+                    const int far = near(g, b);
+                    return g.minx <= b.maxx + far && b.minx <= g.maxx + far && g.miny <= b.maxy + far && b.miny <= g.maxy + far;
                 })))
                 out.push_back(g);
         before_ = std::move(groups);
@@ -75,6 +78,11 @@ public:
 
 private:
     static constexpr int kNear = 4, kFew = 2;   // cells
+    // Noise makes groups up to 3 cells long. Measured in docs/Performance.md.
+    static int near(const CellBox& a, const CellBox& b) {
+        const int size = std::min(std::max(a.maxx - a.minx, a.maxy - a.miny), std::max(b.maxx - b.minx, b.maxy - b.miny)) + 1;
+        return std::max(kNear, 6 * (size - 3));
+    }
     std::vector<CellBox> before_;               // the groups of the look before
 };
 

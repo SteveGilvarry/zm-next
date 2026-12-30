@@ -144,7 +144,7 @@ optional with the defaults shown. Common keys:
   `confirm_looks` (1 = everything counts at once; in how many pictures an object must be found, each
   near where it was in the one before, and move, before it counts; a person who stays counts after 3 s
   without moving; something whose longer side is under 1/36 of the picture's shorter one, 30 pixels in
-  1080p, never counts; until then its detections carry
+  1080p and 60 in 4K, never counts, except a person who has moved; until then its detections carry
   `"tentative": true` and are treated like still ones; when the movement stops before that, the same
   place is looked at again; 3 is a good value, see
   [Performance](Performance.md#false-alarms-and-confirm_looks)), `motion` (gate tunables, every key optional, the same for
@@ -190,7 +190,7 @@ optional with the defaults shown. Common keys:
   packets and their `StreamMetadata`. Give it an id the capture does not use
   and name that id in a `store`'s `stream_filter` and in `worker_stream`.
   Required below a `privacy_mask`. -1 keeps the input's id, which the camera's
-  own stream also has. While the encoder doesn't start, a `worker_degraded` event says so and
+  own stream also has. While the encoder doesn't work, a `worker_degraded` event says so and
   pictures are dropped; with -1 they go on as they came), `output_audio` (false; with `output_stream_id`, sends the
   encoded stream's sound out under that id too, so recordings and live view have
   sound. Stages below this one then get the sound under the new id only), `codec` (output: "h264" | "hevc"/"h265", default "h264"),

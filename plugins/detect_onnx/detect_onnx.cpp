@@ -134,7 +134,7 @@ struct DetectOnnxCtx {
     double maxFps = 0;                  // 0 = look at every picture
     double stillAfter = 0;              // 0 = mark nothing
     int confirmLooks = 1;               // 1 = everything counts at once
-    struct Stream { zm::gate::Pace pace; zm::gate::StillObjects still; zm::gate::ConfirmObjects confirm; };
+    struct Stream { zm::gate::Pace pace; zm::gate::StillObjects still; zm::gate::ConfirmObjects confirm; int width = 0, height = 0; };
     std::map<uint32_t, Stream> streams;
     bool lowPriority = false;           // let recording go first when the processor is busy
     bool lowered = false;               // the thread that runs on_frame is
@@ -629,6 +629,12 @@ static void publishBoxes(DetectOnnxCtx* ctx, const zm_frame_hdr_t* hdr,
         places.push_back({b.class_id, b.confidence, b.x, b.y, b.w, b.h});
     }
     auto& stream = streamOf(ctx, hdr->stream_id);
+    if (stream.width != fw || stream.height != fh) {   // nothing is where it was
+        stream.still.start_over();
+        stream.confirm.start_over();
+        stream.width = fw;
+        stream.height = fh;
+    }
     const double now = static_cast<double>(hdr->pts_usec) / 1e6;
     const auto still = stream.still.seen(now, places, labels);
     const auto tentative = stream.confirm.tentative(now, places, labels, static_cast<float>(std::max(fw, fh)) / static_cast<float>(ctx->net), still, parts, static_cast<float>(std::min(fw, fh)));

@@ -32,6 +32,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <stdexcept>
 #include <string>
 #include <vector>
 #include <unistd.h>
@@ -89,6 +90,13 @@ struct VkCtx {
         VKOK(vkAllocateMemory(dev,&a,nullptr,&m)); VKOK(vkBindBufferMemory(dev,b,m,0));
         if (map) VKOK(vkMapMemory(dev,m,0,sz,0,map)); return true;
     }
+    // The buffer for the last picture's grid, for pictures of this size.
+    bool make_grid(int width, int height, int ds) {
+        if (prevB) vkDestroyBuffer(dev,prevB,nullptr);
+        if (prevM) vkFreeMemory(dev,prevM,nullptr);   // unmaps it too
+        prevB=0; prevM=0; prevMap=0; gw=width/ds; gh=height/ds;
+        return make_buf((VkDeviceSize)gw*gh*4,prevB,prevM,&prevMap);
+    }
     VkPipeline make_pipe(const std::string& spvPath, VkDescriptorSetLayout dsl, uint32_t pcBytes, VkPipelineLayout& outLayout) {
         auto code=load_spv(spvPath); if (code.empty()) return 0;
         VkShaderModuleCreateInfo smi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO}; smi.codeSize=code.size()*4; smi.pCode=code.data();
@@ -116,7 +124,7 @@ struct VkCtx {
         VKOK(vkCreateDevice(pd,&dci,nullptr,&dev)); vkGetDeviceQueue(dev,qfi,0,&queue);
         fdProps=(PFN_vkGetMemoryFdPropertiesKHR)vkGetDeviceProcAddr(dev,"vkGetMemoryFdPropertiesKHR");
 
-        gw=width/ds; gh=height/ds; net=net_;
+        net=net_;
         VkSamplerCreateInfo s0{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO}; s0.magFilter=s0.minFilter=VK_FILTER_NEAREST; s0.addressModeU=s0.addressModeV=s0.addressModeW=VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE; vkCreateSampler(dev,&s0,nullptr,&nearest);
         VkSamplerCreateInfo s1=s0; s1.magFilter=s1.minFilter=VK_FILTER_LINEAR; vkCreateSampler(dev,&s1,nullptr,&linear);
 
@@ -133,7 +141,7 @@ struct VkCtx {
         VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO}; dp.maxSets=512; dp.poolSizeCount=2; dp.pPoolSizes=ps; dp.flags=VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT; vkCreateDescriptorPool(dev,&dp,nullptr,&pool);
         VkCommandPoolCreateInfo cp{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO}; cp.queueFamilyIndex=qfi; cp.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT; vkCreateCommandPool(dev,&cp,nullptr,&cmdPool);
         VkCommandBufferAllocateInfo cb{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO}; cb.commandPool=cmdPool; cb.commandBufferCount=1; vkAllocateCommandBuffers(dev,&cb,&cmd);
-        if(!make_buf((VkDeviceSize)gw*gh*4,prevB,prevM,&prevMap)) return false;
+        if(!make_grid(width,height,ds)) return false;
         if(!make_buf(5*4,verdB,verdM,&verdMap)) return false;
         if(!make_buf((VkDeviceSize)3*net*net*4,chwB,chwM,&chwMap)) return false;
         return true;
@@ -182,7 +190,12 @@ public:
 
     std::vector<Region> motion(const Surface& s) override {
         AVFrame* in=(AVFrame*)s.owner; if(!in) return {};
-        if(!ensure_ctx(s.width,s.height)||s.width/ds_!=ctx_.gw||s.height/ds_!=ctx_.gh) return {};
+        if(!ensure_ctx(s.width,s.height)) return {};
+        if(const int ds=gate_.cell_for(s.height); !ctx_.prevMap||s.width/ds!=ctx_.gw||s.height/ds!=ctx_.gh) {
+            // The camera changed the size of its picture. Nothing to compare with yet.
+            hasPrev_=false; ds_=ds;
+            if(!ctx_.make_grid(s.width,s.height,ds)) throw std::runtime_error("no Vulkan memory for the motion grid");
+        }
         VADRMPRIMESurfaceDescriptor d; if(!export_surface(in,d)) return {};
         VkImage img; VkDeviceMemory mem; VkImageView view;
         bool ok=ctx_.import_plane(d,0,VK_FORMAT_R8_UNORM,s.width,s.height,img,mem,view);

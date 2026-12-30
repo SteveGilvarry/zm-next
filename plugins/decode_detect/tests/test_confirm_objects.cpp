@@ -100,6 +100,47 @@ TEST(ConfirmObjects, APersonFoundNowAndThenInOnePlaceDoesNot) {
     }
 }
 
+// Somebody who walks up and then works at a door: an arm goes out and back, the head goes
+// down, the feet stay where they are. The gate opens for five seconds of that at a time.
+TEST(ConfirmObjects, SomebodyWhoWorksInOneSpotStartsEachRecording) {
+    for (const double quiet : {8.0, 12.0, 30.0, 300.0}) {
+        ConfirmObjects confirm(3);
+        Watch w{confirm};
+        for (int i = 0; i < 20; ++i) w.look({person(100 + 14.0f * i)});
+        for (int burst = 0; burst < 8; ++burst) {
+            w.t += quiet;
+            int first = -1;
+            for (int i = 0; i < 25; ++i) {
+                const float arm = i % 10 < 5 ? 25.0f : 0.0f, head = i % 14 < 5 ? 20.0f : 0.0f;
+                if (!w.look({{0, 0.6f, 366, 300 + head, kPersonW + arm, kPersonH - head}})[0] && first < 0) first = i;
+            }
+            EXPECT_GE(first, 0) << quiet << " s, " << burst;
+            EXPECT_LE(first, 16) << "longer than the pre-roll allows";
+        }
+    }
+}
+
+// Some cameras do this all day.
+TEST(ConfirmObjects, ATimestampThatGoesBackALittleChangesNothing) {
+    ConfirmObjects confirm(3);
+    Watch w{confirm};
+    for (int i = 0; i < 20; ++i) w.look({person(100)});
+    for (int i = 0; i < 50; ++i) {
+        w.t -= i % 10 ? 0 : 0.25;
+        EXPECT_EQ(w.look({person(100)}), Marks({false})) << i;
+    }
+}
+
+TEST(ConfirmObjects, SomebodyWhoStandsThereCountsAgainWhenTheClockRestarts) {
+    ConfirmObjects confirm(3);
+    Watch w{confirm, 1000};
+    for (int i = 0; i < 20; ++i) w.look({person(100)});
+    w.t = 0;
+    Marks last;
+    for (int i = 0; i < 20; ++i) last = w.look({person(100)});
+    EXPECT_EQ(last, Marks({false}));
+}
+
 // Taken for a person as often as not. D-FINE S gave these boxes. It counts once, as nobody
 // can tell it from somebody who stands there, and then that place has had its alarm.
 TEST(ConfirmObjects, ALitWindowThatComesAndGoesCountsOnce) {
@@ -273,6 +314,16 @@ TEST(ConfirmObjects, AsksForAPersonUntilTheyCount) {
     EXPECT_FALSE(confirm.wants_another_look());
 }
 
+// It can only count by moving, and the gate opens for that.
+TEST(ConfirmObjects, DoesntAskForSomebodyWhereAPlaceHadItsTurn) {
+    ConfirmObjects confirm(3);
+    Watch w{confirm};
+    for (int i = 0; i < 20; ++i) w.look({person(100)});
+    for (int i = 0; i < 60; ++i) w.look({});
+    for (int i = 0; i < 3; ++i) EXPECT_EQ(w.look({person(100)}), Marks({true}));
+    EXPECT_FALSE(confirm.wants_another_look());
+}
+
 TEST(ConfirmObjects, StopsAskingWhenItIsGone) {
     ConfirmObjects confirm(3);
     Watch w{confirm};
@@ -310,6 +361,17 @@ TEST(ConfirmObjects, WhatWasThereMinutesAgoDoesntCount) {
     EXPECT_EQ(confirm.tentative(5, {person(100)}, {"person"}, kPixel), Marks({true}));   // the clock went back
 }
 
+TEST(ConfirmObjects, StartsOverForAPictureOfAnotherSize) {
+    ConfirmObjects confirm(3);
+    Watch w{confirm};
+    w.look({person(100)});
+    w.look({person(120)});
+    confirm.start_over();
+    EXPECT_FALSE(confirm.wants_another_look());
+    EXPECT_TRUE(confirm.look_again().empty());
+    EXPECT_EQ(w.look({person(140)}), Marks({true}));
+}
+
 // Looks can be seconds apart when the rate is limited that far.
 TEST(ConfirmObjects, WorksWithALookEveryTwentySeconds) {
     ConfirmObjects confirm(2, 20);
@@ -319,24 +381,26 @@ TEST(ConfirmObjects, WorksWithALookEveryTwentySeconds) {
 
 // A post, a lamp or a parked car far away, looked at closely because something moved
 // next to it. In 1080p.
-TEST(ConfirmObjects, WhatIsVerySmallInThePictureNeverCounts) {
+TEST(ConfirmObjects, WhatIsVerySmallAndJustStandsThereNeverCounts) {
     ConfirmObjects confirm(3);
     const Box post{0, 0.6f, 972, 194, 8, 22};
     for (int i = 0; i < 50; ++i) {
-        const Box light{2, 0.6f, 500.0f + 10 * i, 210, 26, 14};
-        EXPECT_EQ(confirm.tentative(i * 0.2, {post, light}, {"person", "car"}, kPixel, {}, {}, 1080), Marks({true, true})) << i;
-        EXPECT_FALSE(confirm.wants_another_look()) << i;
+        const Box car{2, 0.6f, 500.0f + 10 * i, 210, 26, 14};   // not even when it moves
+        EXPECT_EQ(confirm.tentative(i * 0.2, {post, car}, {"person", "car"}, kPixel, {}, {}, 1080), Marks({true, true})) << i;
     }
+    EXPECT_FALSE(confirm.wants_another_look());
 }
 
-TEST(ConfirmObjects, SomebodySmallCountsOnceTheyAreNearer) {
+// At the end of a long drive: 1/60 of the height.
+TEST(ConfirmObjects, SomebodyVerySmallCountsOnceTheyMove) {
     ConfirmObjects confirm(3);
     Marks last;
-    for (int i = 0; i < 20; ++i) {
-        const float h = 20.0f + i;
-        last = confirm.tentative(i * 0.2, {{0, 0.6f, 500.0f + 5 * i, 300 - h, h / 3, h}}, {"person"}, kPixel, {}, {}, 1080);
-        EXPECT_EQ(last, Marks({h < 30})) << h;
+    for (int i = 0; i < 20; ++i) {   // standing there
+        last = confirm.tentative(i * 0.2, {{0, 0.6f, 500, 300, 7, 18}}, {"person"}, kPixel, {}, {}, 1080);
+        EXPECT_EQ(last, Marks({true})) << i;
     }
+    for (int i = 0; i < 6; ++i) last = confirm.tentative(4 + i * 0.2, {{0, 0.6f, 503.0f + 3 * i, 300, 7, 18}}, {"person"}, kPixel, {}, {}, 1080);
+    EXPECT_EQ(last, Marks({false}));
 }
 
 TEST(ConfirmObjects, SomebodyATwentiethOfThePictureHighCounts) {
