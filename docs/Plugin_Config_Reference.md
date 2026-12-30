@@ -313,10 +313,32 @@ optional with the defaults shown. Common keys:
     them. zm-next ships neither.
 - **audio_detect** — `model_path`, `codec` ("aac"), `audio_stream_id` (-1=any),
   `sample_rate` (16000), `window_sec` (1.0), `hop_sec` (0.5),
-  `conf_threshold` (0.4), `top_k` (3), `labels`. `input_type` ("waveform"
-  YAMNet-style | "logmel" for CED/EfficientAT) — with a log-mel front-end:
-  `n_fft` (512, power of 2), `hop_length` (160), `n_mels` (64), `fmin` (0),
-  `fmax` (0=sr/2), `mel_log_offset` (1e-6), `mel_log10` (false), `mel_slaney` (false).
+  `conf_threshold` (0.4), `top_k` (3), `labels` (empty = AudioSet's 527 names if the model has that
+  many outputs). `input_type` is what the ONNX file takes:
+  - `waveform` (default): the sound itself. YAMNet, and the CED files its authors publish.
+  - `ced`: CED's spectrogram, `[1, 64, frames]`, for a CED file exported without its front end.
+  - `efficientat`: EfficientAT's spectrogram, `[1, 1, 128, frames]`. Its own code outputs logits, so
+    export it with a sigmoid. `window_sec` is always at least 10: on 1 to 3 seconds the model
+    reports wrong sounds at confidence 1.0.
+  - `logmel`: any other spectrogram, set with `n_fft` (512, power of 2), `hop_length` (160),
+    `n_mels` (64), `fmin` (0), `fmax` (0=sr/2), `mel_log_offset` (1e-6), `mel_log10` (false) and
+    `mel_slaney` (false). `ced` and `efficientat` ignore these and `sample_rate`.
+
+  To use CED, run `tools/fetch_ced.py` (Apache-2.0, 11 MB, about 8 ms per 2 s
+  window on one desktop CPU core) and set:
+
+  ```json
+  { "model_path": "/path/to/ced-mini.onnx", "window_sec": 2.0, "hop_sec": 1.0 }
+  ```
+
+  Two seconds tells sounds apart better than one. Above 10.1 seconds the file fails.
+  - CED also names everyday sounds, and `Silence`, `Music` and `Speech` often pass the threshold.
+    Don't record on `audio_event`, which `store` does unless you set `trigger_types`. Use a `sound`
+    rule in `analytics_rules` and record on `analytics`.
+  - The names are in `plugins/audio_detect/audioset_labels.hpp`. Useful ones: `Screaming`, `Shout`,
+    `Glass`, `Shatter`, `Smash`, `Gunshot`, `Explosion`, `Fire alarm`, `Smoke detector`,
+    `Car alarm`, `Siren`, `Dog`, `Baby cry`.
+  - `tools/audio_reference.py` runs the authors' own code on a clip, to compare with.
 
 ## Track / analytics / understand
 - **tracker** — `iou_threshold` (0.3), `max_age` (30), `min_hits` (3),
