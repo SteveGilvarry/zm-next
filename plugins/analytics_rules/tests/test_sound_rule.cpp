@@ -1,64 +1,37 @@
 // The sound rule, driven through the built plugin with a stub host.
-#include "zm/dl_compat.hpp"
-#include "zm_plugin.h"
+#include "../../common/tests/loaded_plugin.hpp"
 
 #include <gtest/gtest.h>
-#include <nlohmann/json.hpp>
 
-#include <filesystem>
 #include <string>
 #include <vector>
 
-namespace fs = std::filesystem;
 using json = nlohmann::json;
 
 namespace {
 
-struct Host {
-    void* handle = nullptr;
-    zm_plugin_t plugin{};
-    zm_host_api_t api{};
-    void (*cb)(void*, const char*) = nullptr;
-    void* user = nullptr;
-    std::vector<json> alarms;
-
-    static Host* self(void* h) { return static_cast<Host*>(h); }
+struct Host : LoadedPlugin {
+    std::vector<json>& alarms = published;
 
     // A 100 x 100 zone in the corner, and five seconds, unless `rule` says otherwise.
     explicit Host(const json& rule = json::object()) {
-        const fs::path p = fs::path(TEST_CMAKE_BINARY_DIR) / "plugins" / "analytics_rules" / (std::string("analytics_rules") + ZM_PLUGIN_EXT);
-        handle = zm_dlopen(p.string().c_str());
-        if (!handle) return;
-        ((void (*)(zm_plugin_t*))zm_dlsym(handle, "zm_plugin_init"))(&plugin);
-        api.log = [](void*, zm_log_level_t, const char*) {};
-        api.publish_evt = [](void* h, const char* e) { self(h)->alarms.push_back(json::parse(e)); };
-        api.on_frame = [](void*, const void*, size_t) {};
-        api.subscribe_evt = [](void* h, void (*cb)(void*, const char*), void* user) -> void* {
-            self(h)->cb = cb; self(h)->user = user; return h;
-        };
-        api.unsubscribe_evt = [](void* h, void*) { self(h)->cb = nullptr; };
         json r = {{"name", "scream at the door"}, {"type", "sound"}, {"sounds", {"Screaming", "Glass"}},
                   {"classes", {"person"}}, {"seconds", 5}, {"polygon", {{0, 0}, {100, 0}, {100, 100}, {0, 100}}}};
         r.update(rule);
         if (!r["polygon"].is_array()) r.erase("polygon");
-        plugin.start(&plugin, &api, this, json{{"rules", {r}}}.dump().c_str());
-    }
-    ~Host() {
-        if (!handle) return;
-        if (plugin.instance) plugin.stop(&plugin);
-        zm_dlclose(handle);
+        load("analytics_rules", {{"rules", {r}}});
     }
 
     void hear(double sec, const std::string& sound, double confidence = 0.6) {
-        cb(user, json{{"type", "audio_event"}, {"stream_id", 0}, {"pts_usec", static_cast<uint64_t>(sec * 1e6)},
-                      {"events", {{{"label", "Speech"}, {"confidence", 0.9}},
-                                  {{"label", sound}, {"confidence", confidence}}}}}.dump().c_str());
+        send({{"type", "audio_event"}, {"stream_id", 0}, {"pts_usec", static_cast<uint64_t>(sec * 1e6)},
+              {"events", {{{"label", "Speech"}, {"confidence", 0.9}},
+                          {{"label", sound}, {"confidence", confidence}}}}});
     }
     // Feet at (x, 80).
     void see(double sec, int track = 7, double x = 50, const std::string& label = "person", int stream = 1) {
-        cb(user, json{{"type", "tracked_detection"}, {"stream_id", stream}, {"pts_usec", static_cast<uint64_t>(sec * 1e6)},
-                      {"detections", {{{"label", label}, {"confidence", 0.9}, {"class_id", 0}, {"track_id", track},
-                                       {"bbox", {x - 10, 30, 20, 50}}}}}}.dump().c_str());
+        send({{"type", "tracked_detection"}, {"stream_id", stream}, {"pts_usec", static_cast<uint64_t>(sec * 1e6)},
+              {"detections", {{{"label", label}, {"confidence", 0.9}, {"class_id", 0}, {"track_id", track},
+                               {"bbox", {x - 10, 30, 20, 50}}}}}});
     }
 };
 
