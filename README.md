@@ -154,6 +154,34 @@ and finishes with a smoke test that loads every plugin. `-ServiceAccount` grants
 access to the socket folder; `-Model` copies an ONNX model in and checks DirectML runs it. Run
 `Get-Help .\packaging\windows\install-zmnext.ps1 -Full` for the rest.
 
+**Linux packages** (CPU only for now) are built by `packaging/linux/build-packages.sh`, run in a
+clean container of the system they are for. It builds against that system's own FFmpeg and writes
+`.deb`, `.rpm` or Arch packages to `dist/<system>`:
+
+```bash
+docker run --rm -v "$PWD":/src:ro -v "$PWD/dist":/out ubuntu:24.04 /src/packaging/linux/build-packages.sh
+sudo apt install ./dist/ubuntu-24.04/zm-next_*.deb ./dist/ubuntu-24.04/zm-next-plugins-ai_*.deb
+```
+
+| Package | What is in it |
+|---|---|
+| `zm-next` | `zm-core`, the plugins that need no ONNX Runtime, and a drop-in that points zm-api at `/usr/lib/zm-next/zm-core` |
+| `zm-next-plugins-ai` | The detectors and ONNX Runtime. Models are not included. |
+| `zm-next-dev` (`zm-next-devel` as an rpm) | The plugin dev kit ([sdk/README.md](sdk/README.md)) |
+
+FFmpeg is not in the packages. They use the one ZoneMinder uses on that system, 6.1 or later: the
+distribution's on Debian, Ubuntu and Arch, RPM Fusion's on Rocky and Fedora (with EPEL and CRB on
+Rocky), Packman's on openSUSE. The last three matter because those distributions' own FFmpeg
+cannot decode H.264 or H.265 in software. Ubuntu 22.04 has FFmpeg 4.4 and gets no packages.
+
+Everything lives under `/usr/lib/zm-next`; a plugin from another author installs its folder into
+`/usr/lib/zm-next/plugins-third-party`. `zm-next` provides `zm-next-plugin-abi-1`, which every
+plugin package depends on, so the package manager refuses a plugin built for another plugin ABI.
+Installing or upgrading a package restarts nothing: a worker uses what is installed when it next
+starts. `packaging/linux/test-packages.sh` installs the packages on a clean system and uses them;
+CI builds and tests them on Debian 13, Ubuntu 24.04 and 26.04, Rocky 9 and 10, Fedora 45, openSUSE
+Tumbleweed and Arch.
+
 ## 🧱 A pipeline is just JSON
 
 Pipelines are declarative trees of plugin nodes — `id`, `kind` (resolves to `plugins/<kind>/<kind>.dylib`),

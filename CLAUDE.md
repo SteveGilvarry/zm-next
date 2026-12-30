@@ -117,6 +117,15 @@ Plugin logging/event helpers (`zm_plugin_log_info`, `ZM_LOG_*` C++ macros, `zm_p
   nothing but `zm_plugin.h`), the schema checker (`--plugin DIR` mode) and the template plugin
   `sdk/template`. `DevKitTemplateTest` builds the template against the installed kit alone and runs
   it in a worker. Author guide: `sdk/README.md`.
+- **Linux packages** (`packaging/linux/`) — `build-packages.sh` runs as root in a clean container of
+  the target system: it installs the build dependencies, builds with `-DZM_PORTABLE=ON` (no
+  `-march=native`) against that system's own FFmpeg (RPM Fusion's on Rocky and Fedora, Packman's
+  on openSUSE), runs the tests and writes `zm-next`, `zm-next-plugins-ai` (with ONNX Runtime) and
+  `zm-next-dev` (`zm-next-devel` as an rpm) to `/out/<system>`, as `.deb`, `.rpm` or Arch packages.
+  One tree under `/usr/lib/zm-next`; FFmpeg is never bundled. `test-packages.sh` installs them in
+  a clean container and uses them. CI job "Packages" does both for eight systems. A new plugin
+  that links ONNX Runtime goes in `AI_KINDS` (the build stops and says so). CPU only; the CUDA
+  build is not packaged.
 
 ### Plugins (`plugins/`, each builds a `SHARED`/`MODULE` lib with `PREFIX ""`)
 

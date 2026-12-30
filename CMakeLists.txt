@@ -54,6 +54,7 @@ endif()
 # ========================================
 # Option to always enable SIMD
 option(ZMP_USE_SIMD "Enable SIMD optimizations (xsimd)" ON)
+option(ZM_PORTABLE "Release build without -march=native, for packages (packaging/linux)" OFF)
 if(ZMP_USE_SIMD)
   add_definitions(-DZMP_USE_SIMD)
   # Find xsimd headers (Homebrew default and fallback)

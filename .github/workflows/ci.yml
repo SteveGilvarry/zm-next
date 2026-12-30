@@ -193,3 +193,43 @@ jobs:
           path: ${{ runner.temp }}\zm-next
           if-no-files-found: error
           retention-days: 14
+
+  packages:
+    # zm-next's Linux packages (packaging/linux), one set per system, each built
+    # on that system against its own FFmpeg (RPM Fusion's on Rocky and Fedora,
+    # as ZoneMinder uses). Then installed on a clean copy of the same system and
+    # used there: a worker runs a pipeline, a third-party plugin is built with
+    # the dev kit, packaged, installed and removed, and the package manager
+    # refuses a plugin for another plugin ABI. The systems are those zm-api's
+    # packages are tested on (its packaging/e2e/distros.sh), less Ubuntu 22.04,
+    # whose FFmpeg is 4.4.
+    name: Packages (${{ matrix.system }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: debian-13, image: "debian:13" }
+          - { system: ubuntu-24.04, image: "ubuntu:24.04" }
+          - { system: ubuntu-26.04, image: "ubuntu:26.04" }
+          - { system: rocky-9, image: "rockylinux/rockylinux:9" }
+          - { system: rocky-10, image: "rockylinux/rockylinux:10" }
+          - { system: fedora-45, image: "fedora:45" }
+          - { system: opensuse-tumbleweed, image: "opensuse/tumbleweed:latest" }
+          - { system: arch, image: "archlinux:latest" }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build packages
+        run: |
+          mkdir dist
+          docker run --rm -v "$PWD":/src:ro -v "$PWD/dist":/out "${{ matrix.image }}" /src/packaging/linux/build-packages.sh
+      - name: Install and use them
+        run: |
+          docker run --rm -v "$PWD":/src:ro -v "$PWD/dist/${{ matrix.system }}":/pkgs:ro "${{ matrix.image }}" /src/packaging/linux/test-packages.sh
+      - name: Upload packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: zm-next-${{ matrix.system }}-amd64
+          path: dist/${{ matrix.system }}/
+          if-no-files-found: error
+          retention-days: 14

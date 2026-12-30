@@ -48,6 +48,30 @@ Copy the folder into `plugins-third-party` beside `zm-core`, or install it there
 cmake --install build --prefix /usr     # to /usr/lib/zm-next/plugins-third-party/my_plugin
 ```
 
+## Package it
+
+```cmake
+zm_plugin_package(my_plugin MAINTAINER "Your name <you@example.com>" SUMMARY "What it does")
+```
+
+after `zm_plugin()`, and then in the build folder:
+
+```bash
+cpack -G DEB        # zm-next-plugin-my-plugin_<version>_<arch>.deb
+cpack -G RPM        # zm-next-plugin-my-plugin-<version>-1.<arch>.rpm
+```
+
+The package installs the plugin's folder and depends on `zm-next-plugin-abi-<n>`, which the
+`zm-next` package provides. The package manager then refuses to install it beside a zm-next with
+another plugin ABI, and removing the package removes the plugin. The package version is the
+plugin's version.
+
+Build the package on the system it is for, as zm-next's own packages are. A plugin built on
+Ubuntu 26.04 can need a newer C library than Ubuntu 24.04 has, and then it won't load there. A
+plugin that uses FFmpeg builds against the system's FFmpeg, the one zm-next uses, and its package
+picks up that dependency by itself. CMake writes no Arch packages; on
+Arch, write a PKGBUILD that runs `cmake --install` and has `depends=('zm-next-plugin-abi-<n>')`.
+
 `ZM_PLUGIN_INSTALL_DIR` (default `lib/zm-next/plugins-third-party`) is the folder under the prefix.
 
 ```bash
@@ -122,9 +146,6 @@ explains every keyword.
 - zm-api and zm-web: today zm-api builds pipelines only from the plugins and settings on its
   own list, so a third-party plugin runs in a pipeline given to zm-core directly but can't yet be
   added to a monitor from the web interface. That is the next piece of work on the zm-api side.
-- Packages: the plan is one package per plugin, named `zm-next-plugin-<kind>`, that installs
-  the folder and depends on `zm-next-plugin-abi-<n>`, which the zm-next core package will provide.
-  zm-next's own Linux packages don't exist yet.
 - Event shapes: the events the bundled plugins publish are described in prose, not as schemas
   with versions.
 
