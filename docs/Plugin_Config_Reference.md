@@ -312,11 +312,11 @@ optional with the defaults shown. Common keys:
     [open-image-models](https://github.com/ankandrew/open-image-models) to find plates, and
     `cct_s_v2_global.onnx` from [fast-plate-ocr](https://github.com/ankandrew/fast-plate-ocr) to read
     them. zm-next ships neither.
-- **audio_detect** — `model_path`, `codec` ("aac"), `audio_stream_id` (-1=the first with sound),
-  `sample_rate` (16000), `window_sec` (1.0), `hop_sec` (0.5),
-  `conf_threshold` (0.4), `top_k` (3), `labels` (empty = AudioSet's 527 names if the model has that
-  many outputs), `ignore` (["Silence"]; names never reported, spelled as in `labels`, [] = none).
-  `input_type` is what the ONNX file takes:
+- **audio_detect** — `model_path`, `codec` ("aac"), `audio_stream_id` (-1=the first with sound,
+  or another once that has sent none for 30 s), `sample_rate` (16000), `window_sec` (1.0),
+  `hop_sec` (0.5), `conf_threshold` (0.4), `top_k` (3), `labels` (empty = AudioSet's 527 names if the
+  model has that many outputs), `ignore` (["Silence"]; names never reported, spelled as in `labels`,
+  [] = none). `input_type` is what the ONNX file takes:
   - `waveform` (default): the sound itself. YAMNet, and the CED files its authors publish.
   - `ced`: CED's spectrogram, `[1, 64, frames]`, for a CED file exported without its front end.
   - `efficientat`: EfficientAT's spectrogram, `[1, 1, 128, frames]`. Its own code outputs logits, so

@@ -4,6 +4,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -223,4 +224,48 @@ TEST(AudioDetectPlugin, DecodesTheChosenStreamWithItsOwnSettings) {
     EXPECT_EQ(h.published[0]["stream_id"], 0);
     EXPECT_EQ(h.published[0]["events"][0]["label"], "Crying");
     EXPECT_EQ(h.logged("both carry sound"), 0) << h.log;   // the config already chose
+}
+
+// The stream in use goes away. The other one is not there from the start, so what the
+// capture says about it comes long after the first decoder opened.
+TEST(AudioDetectPlugin, MovesOnWhenItsStreamHasBeenQuietForThirtySeconds) {
+    Host h;
+    ASSERT_TRUE(h.start(config("ced", "loudest_band_3d.onnx")));
+    const auto second = [&](uint32_t stream, double hz, int rate, int at) {
+        for (int p = 0; p < 50; ++p) h.packet(stream, hz, rate, 1, at * 50 + p);
+    };
+    const auto heard = [&](uint32_t stream) {
+        return std::count_if(h.published.begin(), h.published.end(), [&](const json& e) { return e["stream_id"] == stream; });
+    };
+    h.announce(0, 8000, 1);
+    for (int t = 0; t < 5; ++t) second(0, 1000, 8000, t);
+    const auto first = heard(0);
+    EXPECT_GE(first, 4);   // the resampler holds back a few samples
+
+    h.announce(1, 16000, 1);
+    for (int t = 5; t < 34; ++t) second(1, 1000, 16000, t);
+    EXPECT_EQ(heard(1), 0) << h.log;
+    for (int t = 34; t < 45; ++t) second(1, 1000, 16000, t);
+    EXPECT_GE(heard(1), 9) << h.log;
+    EXPECT_EQ(h.published.back()["events"][0]["label"], "Crying");   // with its own sample rate
+    EXPECT_EQ(h.logged("moving to stream 1"), 1) << h.log;
+
+    // The first stream is back. Both work, so it stays where it is.
+    const auto before = heard(1);
+    for (int t = 45; t < 145; ++t) { second(0, 1000, 8000, t); second(1, 1000, 16000, t); }
+    EXPECT_EQ(heard(0), first) << h.log;
+    EXPECT_EQ(heard(1), before + 100);
+    EXPECT_EQ(h.logged("moving to stream"), 1) << h.log;
+}
+
+TEST(AudioDetectPlugin, NeverLeavesTheStreamTheConfigNames) {
+    Host h;
+    auto cfg = config("ced", "loudest_band_3d.onnx");
+    cfg["audio_stream_id"] = 0;
+    ASSERT_TRUE(h.start(cfg));
+    h.announce(0, 16000, 1);
+    h.announce(1, 16000, 1);
+    h.packet(0, 1000, 16000, 1, 0);
+    for (int p = 0; p < 60 * 50; ++p) h.packet(1, 1000, 16000, 1, p);
+    EXPECT_TRUE(h.published.empty()) << h.log;
 }

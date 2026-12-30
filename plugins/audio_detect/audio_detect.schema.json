@@ -88,7 +88,7 @@
       "title": "Stream",
       "default": -1,
       "minimum": -1,
-      "description": "Number of the sound stream to use. -1 takes the first one with sound.",
+      "description": "Number of the sound stream to use. -1 takes the first one with sound, and moves on if it stops for 30 seconds.",
       "x-advanced": true
     },
     "codec": {
