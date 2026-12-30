@@ -2,10 +2,11 @@ cmake_minimum_required(VERSION 3.16)
 project(plugins)
 
 # zm_add_plugin(<kind>): build plugins/<kind>, copy its <kind>.schema.json (if
-# any) next to the built library, and record the kind for manifest.json. The
-# worker reads the manifest and schemas at runtime for its hello and the
-# describe_plugins command (docs/Worker_Control_Protocol.md), so only plugins
-# built here are ever advertised, never stale libraries left in the build tree.
+# any) next to the built library and write the folder's plugin.json. The worker
+# lists the folders that have a plugin.json, for its hello, configure and the
+# describe_plugins command (docs/Worker_Control_Protocol.md). A plugin.json left
+# in the build tree by a kind this configuration no longer builds is deleted
+# below, so a stale library is never advertised.
 # zm_deploy_onnxruntime(<target> [DIRECTML] [OPENVINO]): on Windows, copy ONNX
 # Runtime's DLLs (and DirectML.dll, which ORT delay-loads) next to a plugin that
 # links ORT. OPENVINO also copies the OpenVINO EP and runtime when ONNXRUNTIME_ROOT
@@ -52,6 +53,11 @@ function(zm_deploy_onnxruntime target)
     endif()
 endfunction()
 
+# It also writes the folder's plugin.json (cmake/ZmPlugin.cmake): what zm-core
+# reads to list the plugin. The version is the schema's x-plugin-version, or the
+# zm-next version for a plugin without a schema. Extra arguments go to
+# zm_write_plugin_json, e.g. zm_add_plugin(decode_detect REQUIRES decode_ffmpeg).
+include(${CMAKE_SOURCE_DIR}/cmake/ZmPlugin.cmake)
 set(ZM_PLUGIN_KINDS "")
 macro(zm_add_plugin kind)
     add_subdirectory(${kind})
@@ -60,6 +66,17 @@ macro(zm_add_plugin kind)
     if(EXISTS "${_zm_schema}")
         configure_file("${_zm_schema}" "${CMAKE_CURRENT_BINARY_DIR}/${kind}/${kind}.schema.json" COPYONLY)
         install(FILES "${_zm_schema}" DESTINATION lib/zm/plugins/${kind})
+        set(_zm_version SCHEMA "${_zm_schema}")
+    else()
+        set(_zm_version VERSION "${CMAKE_PROJECT_VERSION}")
+    endif()
+    # A plugin that builds nothing on this platform (decode_detect on Windows)
+    # has no library, so it gets no plugin.json either.
+    if(TARGET ${kind})
+        zm_write_plugin_json(${kind} DIR "${CMAKE_CURRENT_BINARY_DIR}/${kind}" ${_zm_version}
+                             VENDOR "zm-next" INSTALL_DESTINATION lib/zm/plugins/${kind} ${ARGN})
+    else()
+        file(REMOVE "${CMAKE_CURRENT_BINARY_DIR}/${kind}/plugin.json")
     endif()
 endmacro()
 
@@ -76,7 +93,7 @@ zm_add_plugin(detect_onnx)
 
 if(ZM_ALL_PLUGINS)
     zm_add_plugin(capture_rtsp_multi)
-    zm_add_plugin(decode_detect)
+    zm_add_plugin(decode_detect REQUIRES decode_ffmpeg)
     zm_add_plugin(encode_ffmpeg)
     zm_add_plugin(privacy_mask)
     zm_add_plugin(overlay)
@@ -102,6 +119,7 @@ if(ZM_ALL_PLUGINS)
 endif()
 
 # manifest.json: the zm-next version, and the plugin kinds this build produces in build order.
+# zm-core no longer reads it (it scans the plugin.json files); zm-api up to 3.0.0-alpha.3 does.
 set(_zm_manifest_entries "")
 foreach(kind IN LISTS ZM_PLUGIN_KINDS)
     list(APPEND _zm_manifest_entries "    {\"kind\": \"${kind}\"}")
@@ -110,12 +128,24 @@ list(JOIN _zm_manifest_entries ",\n" _zm_manifest_body)
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/manifest.json" "{\n  \"version\": \"${CMAKE_PROJECT_VERSION}\",\n  \"plugins\": [\n${_zm_manifest_body}\n  ]\n}\n")
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/manifest.json" DESTINATION lib/zm/plugins)
 
+# A folder this configuration doesn't build (ZM_ALL_PLUGINS turned off, a plugin
+# removed) must not stay listed.
+file(GLOB _zm_plugin_jsons "${CMAKE_CURRENT_BINARY_DIR}/*/plugin.json")
+foreach(_zm_json IN LISTS _zm_plugin_jsons)
+    get_filename_component(_zm_dir "${_zm_json}" DIRECTORY)
+    get_filename_component(_zm_kind "${_zm_dir}" NAME)
+    if(NOT _zm_kind IN_LIST ZM_PLUGIN_KINDS)
+        file(REMOVE "${_zm_json}")
+    endif()
+endforeach()
+
 # Schemas must match the plugin source both ways (tools/check_plugin_schemas.py).
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
     add_test(NAME PluginSchemaCheck
              COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/check_plugin_schemas.py
-                     --manifest ${CMAKE_CURRENT_BINARY_DIR}/manifest.json --version ${CMAKE_PROJECT_VERSION})
+                     --manifest ${CMAKE_CURRENT_BINARY_DIR}/manifest.json --version ${CMAKE_PROJECT_VERSION}
+                     --plugins-dir ${CMAKE_CURRENT_BINARY_DIR})
 endif()
 
 # The vehicle_speed calibration page repeats the plugin's road fit in JavaScript.

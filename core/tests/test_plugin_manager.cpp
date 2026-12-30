@@ -73,6 +73,28 @@ int count(PluginManager& pm, size_t i, const char* what) {
 const char* kFails = R"({"start_result":-1})";
 }  // namespace
 
+// A plugin built for another ABI would read the host's structs wrongly. It is
+// turned away when it loads, whoever named it.
+TEST(PluginManagerTest, RefusesAPluginBuiltForAnotherAbi) {
+    PluginManager pm;
+    std::string error;
+    EXPECT_FALSE(pm.loadPipeline({fixture("input", "{}", {1}), fixture("bad_abi", "{}")}, &error));
+    EXPECT_NE(error.find("fixture_bad_abi"), std::string::npos) << error;
+    EXPECT_NE(error.find("plugin ABI 99, this zm-next has " + std::to_string(ZM_PLUGIN_ABI_VERSION)),
+              std::string::npos) << error;
+    EXPECT_EQ(pm.pluginCount(), 0u) << "nothing of a refused pipeline stays loaded";
+}
+
+TEST(PluginManagerTest, LoadErrorNamesTheLibrary) {
+    PluginManager pm;
+    std::string error;
+    PluginConfig gone;
+    gone.path = std::string(FIXTURE_DIR) + "/no_such_plugin" + PLUGIN_EXT;
+    EXPECT_FALSE(pm.loadPipeline({gone}, &error));
+    EXPECT_NE(error.find("no_such_plugin"), std::string::npos) << error;
+    EXPECT_NE(error.find("could not be loaded"), std::string::npos) << error;
+}
+
 TEST(PluginManagerTest, StartFailsWhenTheInputDoes) {
     PluginManager pm;
     ASSERT_TRUE(pm.loadPipeline({fixture("input", kFails, {1}), fixture("store", "{}")}));

@@ -109,7 +109,7 @@ bool PipelineLoader::loadText(const std::string& json_text) {
                 pcfg.path = plugin["path"].get<std::string>();
             } else if (plugin.contains("kind")) {
                 const auto kind = plugin["kind"].get<std::string>();
-                pcfg.path = plugins_dir() + "/" + kind + "/" + kind + ZM_PLUGIN_EXT;
+                pcfg.path = kind_resolver_ ? kind_resolver_(kind) : plugin_library_path(kind);
             }
             if (plugin.contains("config"))
                 pcfg.config_json = plugin["config"].dump();

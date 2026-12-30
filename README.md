@@ -83,7 +83,9 @@ flowchart TB
 
 - **🧩 Plugin ABI** — every stage is a shared library exporting one C symbol (`zm_plugin_init`).
   Input, process, detect, output, and store plugins are independent `.dylib`/`.so`s with hidden
-  symbols and a stable contract (`core/include/zm_plugin.h`).
+  symbols and a stable contract (`core/include/zm_plugin.h`). Each plugin is a folder with its own
+  version (`plugin.json`), so one can be added, upgraded or removed without rebuilding the rest.
+  A plugin built for another ABI is refused, and `zm-core --catalog` prints what is installed.
 - **🧵 Per-stage threading** — a slow AI detector can't stall recording or streaming. Each non-input
   plugin runs on its own thread with a **bounded, drop-oldest** queue (`queue_depth` per node), so
   load is shed at the stage that's overloaded, never propagated backwards.

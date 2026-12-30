@@ -102,11 +102,16 @@ target_link_libraries(test_plugin_manager PRIVATE zmcore GTest::gtest_main Threa
 if(NOT WIN32)
     target_link_libraries(test_plugin_manager PRIVATE ${CMAKE_DL_LIBS})
 endif()
-foreach(kind input process store)
+# bad_abi: a process plugin that says it was built for plugin ABI 99.
+foreach(kind input process store bad_abi)
     string(TOUPPER ${kind} type)
     add_library(fixture_${kind} MODULE tests/fixture_plugin.cpp)
     target_include_directories(fixture_${kind} PRIVATE include)
-    target_compile_definitions(fixture_${kind} PRIVATE FIXTURE_TYPE=ZM_PLUGIN_${type})
+    if(kind STREQUAL "bad_abi")
+        target_compile_definitions(fixture_${kind} PRIVATE FIXTURE_TYPE=ZM_PLUGIN_PROCESS FIXTURE_ABI=99)
+    else()
+        target_compile_definitions(fixture_${kind} PRIVATE FIXTURE_TYPE=ZM_PLUGIN_${type})
+    endif()
     target_compile_features(fixture_${kind} PRIVATE cxx_std_17)
     # .dylib on macOS too, like the real plugins.
     set_target_properties(fixture_${kind} PROPERTIES PREFIX "")

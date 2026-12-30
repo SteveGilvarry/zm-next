@@ -7,10 +7,11 @@ The Windows counterpart of bench/compare/install_zmnext_opt.sh. The install hold
 everything zm-core needs, so nothing depends on the build tree, PATH or System32:
 
   <Dest>\zm-core.exe, wl_dump.exe   + the DLLs they import and the VC++ runtime
-  <Dest>\plugins\manifest.json
-  <Dest>\plugins\<kind>\<kind>.dll  + <kind>.schema.json + that plugin's own DLLs
+  <Dest>\plugins\manifest.json     (for zm-api up to 3.0.0-alpha.3; zm-core doesn't read it)
+  <Dest>\plugins\<kind>\<kind>.dll  + plugin.json + <kind>.schema.json + that plugin's own DLLs
                                       (FFmpeg, onnxruntime, DirectML, OpenVINO, ...)
   <Dest>\models\                    the -Model file, if given
+  <Dest>\plugins-third-party\       never written here; an upgrade leaves it alone
 
 zm-core finds plugins next to its exe, and each plugin loads its DLLs from its own
 folder, so the folder can be copied to another machine as-is.
@@ -119,9 +120,16 @@ $kinds = @()
 foreach ($dir in Get-ChildItem "$BuildDir\plugins" -Directory) {
     $kind = $dir.Name
     if (-not (Test-Path "$($dir.FullName)\$kind.dll")) { continue }
+    # A DLL without a plugin.json is left over from a configuration that built
+    # that plugin; this one doesn't, and zm-core wouldn't list it.
+    if (-not (Test-Path "$($dir.FullName)\plugin.json")) {
+        Write-Warning "${kind}: no plugin.json in $($dir.FullName); not built by this configuration, left out"
+        continue
+    }
     $to = New-Item -ItemType Directory -Force "$stage\plugins\$kind"
     Get-ChildItem $dir.FullName -File | Where-Object {
-        ($_.Extension -eq '.dll' -and -not (& $isTestDll $_.Name)) -or $_.Name -eq "$kind.schema.json"
+        ($_.Extension -eq '.dll' -and -not (& $isTestDll $_.Name)) -or
+            $_.Name -eq "$kind.schema.json" -or $_.Name -eq 'plugin.json'
     } | Copy-Item -Destination $to
     $kinds += $kind
 }
@@ -145,8 +153,10 @@ Step "install to $Dest"
 try {
     New-Item -ItemType Directory -Force $Dest | Out-Null
     # Replace the program files but keep models\ (models can be large and
-    # installed separately); the staged copy overwrites a model of the same name.
-    Get-ChildItem $Dest -Force | Where-Object { $_.Name -ne 'models' } | Remove-Item -Recurse -Force
+    # installed separately; the staged copy overwrites a model of the same name)
+    # and plugins-third-party\ (plugins that didn't come from this build).
+    Get-ChildItem $Dest -Force | Where-Object { $_.Name -notin 'models', 'plugins-third-party' } |
+        Remove-Item -Recurse -Force
     Copy-Item "$stage\*" $Dest -Recurse -Force
 } catch {
     Fail "can't write $Dest ($($_.Exception.Message)); run from an elevated prompt or pass -Dest"
