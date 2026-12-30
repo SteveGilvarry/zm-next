@@ -126,6 +126,7 @@ struct Rules {
     double lost_for = 1.0;       // someone lost this short a time ago can be who the next box is on
     float beside = 0.5f;         // of a person's height: lost this close to the kept one, they can be in front of them
     float away = 1.0f;           // and this far off they can't
+    float small = 0.33f;         // someone smaller than this share of the kept one's height is far behind them
 };
 
 struct Track {
@@ -540,8 +541,10 @@ inline std::vector<Cover> plan_cover(const Scan& scan, const Choice& choice, con
                 }
             return numbers;
         };
-        // Those of them that `c` is beside where it ends, or will be in a moment.
-        const auto beside = [&](const Chain& c, bool at_end) {
+        // Those of them that `c` is beside where it ends, or will be in a moment. Boxes
+        // that no track started from don't count: the detector gives many of them.
+        const auto beside = [&](const Chain& c, bool at_end) -> std::set<int> {
+            if (c.id <= 0) return {};
             const auto& ref = at_end ? c.at.back() : c.at.front();
             const auto [vx, vy] = detail::speed(scan, c, at_end);
             Box soon = ref.box;
@@ -561,9 +564,11 @@ inline std::vector<Cover> plan_cover(const Scan& scan, const Choice& choice, con
                     const double after = (at_end ? 1 : -1) * scan.seconds(ref.frame, first->frame);
                     if (after > 0 && after <= rules.lost_for) numbers.insert(theirs.begin(), theirs.end());
                 }
+            float tall = 0;
+            for (const auto& a : c.at) tall = std::max(tall, a.box.h);
             for (const int number : numbers) {
                 const Look* k = nearest(id_of[number], ref.frame);
-                if (k && (gap(ref.box, k->box) <= rules.beside * std::max(ref.box.h, k->box.h) || overlap(soon, k->box) > 0))
+                if (k && tall >= rules.small * k->box.h && (gap(ref.box, k->box) <= rules.beside * std::max(ref.box.h, k->box.h) || overlap(soon, k->box) > 0))
                     near.insert(number);
             }
             return near;

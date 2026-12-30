@@ -314,6 +314,28 @@ TEST(RedactPlan, SomeoneWhoLeftThePictureIsNotBesideTheKeptPerson) {
     EXPECT_FALSE(covers(out[60], 130, 495));
 }
 
+// Someone that much smaller is far behind the kept person. A child is not.
+TEST(RedactPlan, SomeoneFarAwayDoesNotHideAKeptPersonWhoIsNear) {
+    for (const float tall : {60.f, 100.f}) {
+        Scan s = empty_scan(200);
+        walk(s, 1, 0, 199, 500, 300, 0);
+        for (int f = 0; f < 20; ++f) s.looks.push_back({f, Kind::Person, 2, {600, 320, 0.4f * tall, tall}, 0.8f, 0});
+        in_order(s);
+        EXPECT_EQ(covers(plan(s, people(numbers_of(s, 1)))[150], {500, 300, 80, 200}), tall > 80) << tall;
+    }
+}
+
+// The detector was never sure enough of it for a track. It is covered where it was.
+TEST(RedactPlan, AWeakBoxBesideTheKeptPersonDoesNotHideThemForGood) {
+    Scan s = empty_scan(200);
+    walk(s, 1, 0, 199, 500, 300, 0);
+    for (int f = 0; f < 20; ++f) s.looks.push_back({f, Kind::Person, 0, {600, 300, 80, 200}, 0.3f, 0});
+    in_order(s);
+    const auto out = plan(s, people(numbers_of(s, 1)));
+    for (const int f : {0, 19, 40}) EXPECT_TRUE(covers(out[f], {600, 300, 80, 200})) << f;
+    EXPECT_FALSE(covers(out[150], 540, 400));
+}
+
 // Two people were lost, and one box came back under a number of its own. The other one
 // can be in front of them.
 TEST(RedactPlan, WhoComesOutOfACrossingAloneIsCovered) {

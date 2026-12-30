@@ -116,10 +116,12 @@ person is covered too, for as long as it takes, until one of these happens:
   not walking together
 
 The same goes back in time from where someone was first seen. Someone who walked out of the picture is
-not waited for.
+not waited for. Nor is someone less than a third as tall as the kept person, who is far behind them, or
+a box that the detector was never sure enough of to start a track.
 
-So someone alone and close to the camera mostly shows, and someone among others mostly stays hidden. A
-false find on something beside them, such as a folded
+So someone alone and close to the camera mostly shows, and someone among others mostly stays hidden. On
+our clips 16% of the kept boxes showed, over 42 people kept one at a time, and only 2 people showed for
+more than half. A false find on something beside them, such as a folded
 parasol, covers part of them too. A pram or trolley can be taken for a cycle, and the cover for its
 rider then hides whoever pushes it. `"occupants": false` leaves that out. The result's `kept` says how
 much of each one shows.
