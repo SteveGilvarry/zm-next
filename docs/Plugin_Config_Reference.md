@@ -146,14 +146,18 @@ optional with the defaults shown. Common keys:
   without moving; until then its detections carry
   `"tentative": true` and are treated like still ones; when the movement stops before that, the same
   place is looked at again; 3 is a good value, see
-  [Performance](Performance.md#false-alarms-and-confirm_looks)), `motion` (gate tunables, every key optional, omit to
-  keep the backend default): `downsample` (cell size px, 8), `pixel_threshold`
-  (per-cell luma diff, 25; Vulkan 18), `min_cells` (max(8, cells/400)),
-  `luma_jump` (suppress whole-scene exposure jumps above this, off; Metal and CPU),
-  `multi_region` (false; CUDA: one region per mover instead of one box around
-  everything that changed; `min_cells` then applies to each mover and defaults to max(2, cells/8000)), `max_regions` (cap on those regions, 8), `persist_frames` (1; consecutive
-  frames the gate must fire on before it counts; 3 drops the single-frame pulses
-  at H.264 keyframes), `self_tune` (false; the detector adjusts `min_cells`: up
+  [Performance](Performance.md#false-alarms-and-confirm_looks)), `motion` (gate tunables, every key optional, the same for
+  every backend): `multi_region` (true, unless `min_cells` is set and this is not; one region per
+  mover: a group of touching cells that changed, which counts when there was one near it in the look
+  before too, or at once when it is large. false: one box around everything that changed),
+  `min_cells` (with movers the size of one, 2 to 4 cells by picture size; for the one box the cells
+  that must change in the whole picture, max(8, cells/400); see
+  [Performance](Performance.md#who-the-motion-gate-sees)), `downsample` (cell size px, 8; with movers
+  height/120 in a picture below 960 lines), `pixel_threshold` (per-cell luma diff, 25),
+  `luma_jump` (ignore a picture whose mean brightness jumps by more than this, off),
+  `max_regions` (8; parts of a picture the detector looks at, each its own inference. Movers that are
+  close share one, and with too many the closest do), `persist_frames` (1; consecutive
+  frames the gate must fire on before it counts. A small mover needs two looks anyway), `self_tune` (false; the detector adjusts `min_cells`: up
   while the gate fires and inference finds nothing that moved, down when a
   full-frame inference every `probe_interval` (5) seconds of quiet finds
   something the gate missed; sets `persist_frames` to 3 unless given).

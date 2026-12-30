@@ -1,15 +1,16 @@
 #include "hw_backend.hpp"
+#include "grid_motion.hpp"
 
 #ifdef ZMP_WITH_CUDA
 
-#include "detect_cuda.hpp"      // cuda_motion_bbox_gpudiff / cuda_motion_regions_cpudiff, cuda_preprocess_nv12
+#include "detect_cuda.hpp"      // cuda_luma_grid, cuda_motion_bbox_gpudiff, cuda_preprocess_nv12
 #include "detect_engine.hpp"    // shared batched InferenceEngine
 #include "infer_remote.hpp"     // RemoteInferClient (zm-infer daemon)
 #include <cuda_runtime.h>
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <cstdio>
-#include <cstdlib>              // getenv (ZM_MOTION_REGIONS opt-in), _Exit
+#include <cstdlib>              // _Exit
 
 extern "C" {
 #include <libavutil/frame.h>    // av_frame_clone / av_frame_free  (surface lifetime)
@@ -80,49 +81,34 @@ public:
         if (s.owner) { AVFrame* f = static_cast<AVFrame*>(s.owner); av_frame_free(&f); s.owner = nullptr; }
     }
 
-    void set_motion_params(const MotionParams& p) override {
-        if (p.downsample > 0)      ds_ = p.downsample;
-        if (p.pixel_threshold > 0) thr_ = p.pixel_threshold;
-        if (p.min_cells > 0)       minCells_ = p.min_cells;
-        if (p.max_regions > 0)     maxRegions_ = p.max_regions;
-        if (p.regions > 0)         useRegions_ = true;
-    }
+    void set_motion_params(const MotionParams& p) override { gate_.set(p); }
 
-    // Motion gate. DEFAULT: cuda_motion_bbox_gpudiff — fully GPU-resident (downsample
-    // AND diff on the device, prev grid stays device-resident, only a ~24B verdict
-    // crosses PCIe), returning ONE merged ROI. MotionParams.regions (or
-    // ZM_MOTION_REGIONS=1) selects cuda_motion_regions_cpudiff instead, which copies
-    // the grid back and runs connected components on the CPU for one box per mover.
+    // Motion gate. One region per mover: the grid is sampled on the device, copied back
+    // (32 KB in 1080p, 130 KB in 4K) and compared here. One box around everything:
+    // the device compares it too, and only a ~24 B verdict crosses PCIe.
     std::vector<Region> motion(const Surface& s) override {
         if (!s.plane_ptr[0]) return {};
-        if (minCells_ <= 0) {
-            const int cells = (s.width / ds_) * (s.height / ds_);
-            minCells_ = useRegions_ ? default_mover_cells(cells) : default_gate_cells(cells);
-        }
-
-        static const bool envRegions = []{ const char* e = getenv("ZM_MOTION_REGIONS"); return e && *e == '1'; }();
-        if (useRegions_ || envRegions) {
-            auto regions = zm::detect::cuda_motion_regions_cpudiff(s.plane_ptr[0], s.linesize[0], s.width, s.height,
-                                                           prevGrid_, ds_, thr_, minCells_, maxRegions_);
-            std::vector<Region> out; out.reserve(regions.size());
-            for (auto& m : regions) out.push_back({m.x, m.y, m.w, m.h});
-            return out;
+        const int ds = gate_.cell_for(s.height);
+        if (gate_.per_mover) {
+            zm::detect::cuda_luma_grid(s.plane_ptr[0], s.linesize[0], s.width, s.height, ds, grid_);
+            auto regions = motion_.compare(grid_.data(), s.width, s.height, gate_);
+            stats_ = motion_.stats();
+            return regions;
         }
 
         if (!gpuDiff_) gpuDiff_ = zm::detect::gpudiff_state_create();
-        auto m = zm::detect::cuda_motion_bbox_gpudiff(s.plane_ptr[0], s.linesize[0], s.width, s.height,
-                                                      gpuDiff_, ds_, thr_, minCells_, 0, stats_.hist);
-        stats_.cells = (s.width / ds_) * (s.height / ds_);
+        stats_.cells = (s.width / ds) * (s.height / ds);
+        const auto m = zm::detect::cuda_motion_bbox_gpudiff(
+            s.plane_ptr[0], s.linesize[0], s.width, s.height, gpuDiff_, ds, gate_.threshold,
+            gate_.min_cells > 0 ? gate_.min_cells : motion::default_gate_cells(stats_.cells), gate_.luma_jump, stats_.hist);
         stats_.changed = m.changed;
-        haveStats_ = true;
         if (!m.active) return {};
         return { Region{m.x, m.y, m.w, m.h} };
     }
 
     bool motion_stats(MotionStats& out) const override {
-        if (!haveStats_) return false;
         out = stats_;
-        return true;
+        return out.cells > 0;
     }
 
     DeviceTensor preprocess(const Surface& s, Region crop) override {
@@ -174,12 +160,11 @@ private:
     static constexpr int kMaxD2hFails = 5;
     int d2hFails_ = 0;                                     // failed staging copies in a row
     std::function<void(const std::string&)> sink_;
-    std::vector<uint8_t> prevGrid_;            // per-instance motion state (regions opt-in path)
-    zm::detect::GpuDiffState* gpuDiff_ = nullptr;  // device-resident prev grid (default gpudiff path), lazily created
-    int ds_ = 8, thr_ = 25, minCells_ = 0, maxRegions_ = 8;
-    bool useRegions_ = false;
-    MotionStats stats_;                        // last gpudiff call
-    bool haveStats_ = false;
+    GridMotion::Params gate_;
+    GridMotion motion_;                            // one region per mover
+    std::vector<uint8_t> grid_;
+    zm::detect::GpuDiffState* gpuDiff_ = nullptr;  // one box: the previous grid, on the device
+    MotionStats stats_;                            // last motion() call
 };
 
 }  // namespace

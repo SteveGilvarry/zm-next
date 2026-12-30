@@ -89,14 +89,14 @@ output.
   `AVFrame` already freed by the time it left the queue. `gpu_output: true` restores descriptors
   and is only for a synchronous consumer. Sharing one GPU surface across several plugins would need
   refcounted surfaces through the queues (`av_frame_clone` + release on consume); not built.
-- **Zones are not applied on the GPU path.** The gate works on a whole-frame grid. Zone geometry
-  only applies through `analytics_rules` on tracker output.
 - **Gate tunables** live under `motion` in the `decode_detect` config and apply to every backend
-  (`zm::hw::MotionParams`): `downsample` (cell size in px, default 8), `pixel_threshold` (per-cell
-  luma diff, default 25, Vulkan 18), `min_cells` (default `max(8, cells/400)`), `luma_jump`
-  (exposure-change suppression, default off; Metal only for now), `max_regions` (CUDA multi-region
-  path, default 8). Omit a key to keep the backend default. CUDA's multi-region path (one
-  region per mover) is selected by `motion.multi_region`, or `ZM_MOTION_REGIONS=1` in the environment.
+  (`zm::hw::MotionParams`); see [Plugin_Config_Reference.md](Plugin_Config_Reference.md). One luma
+  sample per cell is taken where the picture is, and `grid_motion.hpp` compares the grids on the
+  processor and finds the movers: 32 KB for a 1080p picture. Only the one box (`multi_region` false)
+  is still compared on an NVIDIA GPU.
+- **VAAPI and Vulkan look at the whole picture.** Their `preprocess()` cannot cut a part out yet, so
+  the gate decides when the detector looks, but not where. Somebody far away stays as small for the
+  detector as in the whole picture.
 - **Don't mix two GPU stacks in one process.** Running the AMD VAAPI/Vulkan stack and ORT-CUDA in
   the same process slows CUDA inference from 1.8 ms to 30 ms. Splitting decode and inference across
   GPUs only pays with separate processes. See `docs/Mixed_GPU_Findings.md`.

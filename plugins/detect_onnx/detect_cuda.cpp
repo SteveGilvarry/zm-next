@@ -4,7 +4,6 @@
 // on a CUDA box. See docs/GPU_Pipeline.md.
 
 #include "detect_cuda.hpp"
-#include "grid_motion.hpp"
 
 #ifdef ZMP_WITH_CUDA
 
@@ -242,47 +241,16 @@ MotionRoi cuda_motion_bbox_gpudiff(uint64_t y_ptr, int y_pitch, int width, int h
     return m;
 }
 
-std::vector<MotionRoi> cuda_motion_regions_cpudiff(uint64_t y_ptr, int y_pitch, int width, int height,
-                                           std::vector<uint8_t>& prev_grid,
-                                           int ds, int pix_thr, int min_cells, int max_regions,
-                                           int luma_jump_thresh, float* prev_mean) {
+void cuda_luma_grid(uint64_t y_ptr, int y_pitch, int width, int height, int ds, std::vector<uint8_t>& grid) {
     const int sw = width / ds, sh = height / ds;
-    const size_t n = static_cast<size_t>(sw) * sh;
-    uint8_t* d_grid = static_cast<uint8_t*>(g_grid.get(n));
+    grid.resize(static_cast<size_t>(sw) * sh);
+    if (grid.empty()) return;
+    uint8_t* d_grid = static_cast<uint8_t*>(g_grid.get(grid.size()));
     if (!d_grid) throw std::runtime_error("cudaMalloc(grid) failed");
-    if (launch_luma_grid(reinterpret_cast<const uint8_t*>(y_ptr), y_pitch, width, height,
-                         ds, sw, sh, d_grid) != 0)
+    if (launch_luma_grid(reinterpret_cast<const uint8_t*>(y_ptr), y_pitch, width, height, ds, sw, sh, d_grid) != 0)
         throw std::runtime_error("luma_grid kernel launch failed");
-    std::vector<uint8_t> cur(n);
-    cudaMemcpy(cur.data(), d_grid, n, cudaMemcpyDeviceToHost);
-
-    std::vector<MotionRoi> regions;
-
-    // Global-luma-jump suppression (knob, default off). See cuda_motion_bbox_cpudiff /
-    // the header for semantics. On a whole-scene exposure jump we still refresh
-    // prev_grid (so next frame diffs cleanly) but return no regions. Disabled when
-    // luma_jump_thresh <= 0 or prev_mean == nullptr (default) => byte-identical.
-    if (luma_jump_thresh > 0 && prev_mean != nullptr && n > 0) {
-        double sum = 0.0;
-        for (size_t k = 0; k < n; ++k) sum += cur[k];
-        const float mean = static_cast<float>(sum / static_cast<double>(n));
-        const bool luma_jump = prev_grid.size() == n &&
-            std::abs(mean - *prev_mean) > static_cast<float>(luma_jump_thresh);
-        *prev_mean = mean;
-        if (luma_jump) { prev_grid.swap(cur); return regions; }
-    }
-
-    if (prev_grid.size() != n) { prev_grid.swap(cur); return regions; }
-
-    // Changed-cell mask.
-    std::vector<uint8_t> mask(n);
-    for (size_t k = 0; k < n; ++k)
-        mask[k] = (std::abs(static_cast<int>(cur[k]) - static_cast<int>(prev_grid[k])) > pix_thr) ? 1 : 0;
-    prev_grid.swap(cur);
-
-    for (const auto& r : zm::hw::mover_regions(mask, sw, sh, ds, width, height, min_cells, max_regions))
-        regions.push_back({true, r.box.x, r.box.y, r.box.w, r.box.h, r.changed});
-    return regions;
+    if (cudaMemcpy(grid.data(), d_grid, grid.size(), cudaMemcpyDeviceToHost) != cudaSuccess)
+        throw std::runtime_error("copying the motion grid failed");
 }
 
 std::vector<Box> cuda_infer_nv12_batch(Ort::Session& session, const DetectModel& model,

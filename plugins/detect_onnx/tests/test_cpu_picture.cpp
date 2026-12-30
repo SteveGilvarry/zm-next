@@ -52,18 +52,120 @@ TEST(GridMotion, OneBoxAroundEverythingThatMovedWithAMargin) {
     EXPECT_EQ(g.stats().hist[63], 150u);
 }
 
-TEST(GridMotion, OneRegionPerMoverWhenAsked) {
-    GridMotion g;
+namespace {
+GridMotion::Params movers() {
     GridMotion::Params q;
     q.per_mover = true;
-    Picture p(640, 360);
-    step(g, p, q);
-    p.fill(80, 80, 80, 80, 220);
-    p.fill(400, 240, 80, 40, 220);
-    const auto r = step(g, p, q);
+    return q;
+}
+// In how many of `looks` a person `height` pixels high, walking across a grey picture at 1.4 m/s,
+// opens the gate, looked at five times a second.
+int walk(int w, int h, int height, int looks, const GridMotion::Params& q) {
+    GridMotion g;
+    int opened = 0;
+    for (int i = 0; i <= looks; ++i) {
+        Picture p(w, h, 100);
+        p.fill(w / 4 + static_cast<int>(static_cast<float>(i) * static_cast<float>(height) * 1.4f / 1.75f / 5), h / 2, height / 3, height, 40);
+        opened += !step(g, p, q).empty();
+    }
+    return opened;
+}
+}  // namespace
+
+TEST(GridMotion, SomebodyWhoWalksAloneOpensTheGateAtAnyPictureSize) {
+    for (const auto& [w, h] : {std::pair{640, 360}, std::pair{1280, 720}, std::pair{1920, 1080}, std::pair{3840, 2160}})
+        for (int share : {11, 20})   // of the height: 100 and 54 pixels in 1080p
+            EXPECT_GE(walk(w, h, h / share, 10, movers()), 7) << w << "x" << h << ", 1/" << share;
+    EXPECT_EQ(walk(1920, 1080, 98, 10, {}), 0) << "the one box can do it too now";
+}
+
+TEST(GridMotion, OneRegionPerMover) {
+    GridMotion g;
+    Picture p(1920, 1080);
+    step(g, p, movers());
+    p.fill(80, 80, 160, 160, 220);
+    p.fill(1200, 640, 160, 160, 220);
+    const auto r = step(g, p, movers());
     ASSERT_EQ(r.size(), 2u);
-    EXPECT_EQ(r[0].x, 64);
-    EXPECT_EQ(r[1].x, 384);
+    EXPECT_EQ(r[0].x, 48);
+    EXPECT_EQ(r[1].x, 1168);
+}
+
+// Noise and the pulse at a keyframe are somewhere else each time.
+TEST(GridMotion, ASmallMoverCountsWhenItIsStillThereInTheNextLook) {
+    GridMotion g;
+    Picture p(1920, 1080);
+    step(g, p, movers());
+    p.fill(400, 400, 32, 32, 220);
+    EXPECT_TRUE(step(g, p, movers()).empty());
+    p.fill(1200, 800, 32, 32, 220);
+    EXPECT_TRUE(step(g, p, movers()).empty());
+    p.fill(1232, 800, 32, 32, 220);
+    const auto r = step(g, p, movers());
+    ASSERT_EQ(r.size(), 1u);
+    EXPECT_NEAR(r[0].x, 1232, 16);
+}
+
+// Noise, or a lamp: it comes and it goes, and both are a change in the same place.
+TEST(GridMotion, SomethingInOnePictureOnlyDoesNotCountWhenItGoes) {
+    GridMotion g;
+    Picture p(1920, 1080);
+    step(g, p, movers());
+    for (int i = 0; i < 6; ++i) {
+        p.fill(400, 400, 32, 32, i % 2 ? 100 : 220);
+        EXPECT_TRUE(step(g, p, movers()).empty()) << i;
+    }
+}
+
+TEST(GridMotion, SomethingLargeCountsAtOnce) {
+    GridMotion g;
+    Picture p(1920, 1080);
+    step(g, p, movers());
+    p.fill(400, 400, 96, 64, 220);   // 96 cells
+    EXPECT_EQ(step(g, p, movers()).size(), 1u);
+}
+
+TEST(GridMotion, LightsComingOnAreNotAMoverWithALumaJump) {
+    auto q = movers();
+    q.luma_jump = 20;
+    GridMotion g;
+    step(g, Picture(1920, 1080, 40), q);
+    EXPECT_TRUE(step(g, Picture(1920, 1080, 120), q).empty());
+    EXPECT_EQ(step(g, Picture(1920, 1080, 200), movers()).size(), 1u);
+}
+
+TEST(LookRegions, GiveTheDetectorSomeOfWhatIsAroundAMover) {
+    const auto r = look_regions({{1000, 500, 40, 10}}, 640, 1920, 1080, 8);
+    ASSERT_EQ(r.size(), 1u);
+    EXPECT_EQ(r[0].w, 320);
+    EXPECT_EQ(r[0].h, 320);
+    EXPECT_EQ(r[0].x, 860);
+    const auto corner = look_regions({{0, 1070, 40, 10}}, 640, 1920, 1080, 8);
+    EXPECT_EQ(corner[0].x, 0);
+    EXPECT_EQ(corner[0].y + corner[0].h, 1080);
+    const auto small = look_regions({{10, 10, 40, 10}}, 640, 320, 240, 8);
+    EXPECT_EQ(small[0].w, 320);
+    EXPECT_EQ(small[0].h, 240);
+}
+
+// One look at what fits the detector's input costs less than two and shows it no smaller.
+TEST(LookRegions, JoinWhatFitsOneLook) {
+    EXPECT_EQ(look_regions({{100, 100, 60, 100}, {400, 300, 60, 100}}, 640, 1920, 1080, 8).size(), 1u);
+    EXPECT_EQ(look_regions({{100, 100, 60, 100}, {1500, 300, 60, 100}}, 640, 1920, 1080, 8).size(), 2u);
+}
+
+TEST(LookRegions, LoseNoMoverWhenThereAreTooMany) {
+    std::vector<Region> movers;
+    for (int i = 0; i < 9; ++i) movers.push_back({100 + 700 * (i % 5), 100 + 1000 * (i / 5), 50, 100});
+    for (int most : {8, 3, 1}) {
+        const auto looks = look_regions(movers, 640, 3840, 2160, most);
+        EXPECT_EQ(static_cast<int>(looks.size()), most);
+        for (const auto& m : movers)
+            EXPECT_TRUE(std::any_of(looks.begin(), looks.end(), [&](const Region& r) {
+                return m.x >= r.x && m.y >= r.y && m.x + m.w <= r.x + r.w && m.y + m.h <= r.y + r.h;
+            })) << m.x << "," << m.y << " with " << most;
+    }
+    EXPECT_TRUE(look_regions({}, 640, 1920, 1080, 8).empty());
 }
 
 TEST(GridMotion, SmallChangesAndNewSizesAreQuiet) {

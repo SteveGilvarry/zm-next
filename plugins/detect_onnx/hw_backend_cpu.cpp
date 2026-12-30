@@ -70,14 +70,7 @@ public:
         s.owner = nullptr;
     }
 
-    void set_motion_params(const MotionParams& p) override {
-        if (p.downsample > 0) gate_.cell = p.downsample;
-        if (p.pixel_threshold > 0) gate_.threshold = p.pixel_threshold;
-        if (p.min_cells > 0) gate_.min_cells = p.min_cells;
-        if (p.luma_jump > 0) gate_.luma_jump = p.luma_jump;
-        if (p.max_regions > 0) gate_.max_regions = p.max_regions;
-        if (p.regions > 0) gate_.per_mover = true;
-    }
+    void set_motion_params(const MotionParams& p) override { gate_.set(p); }
     std::vector<Region> motion(const Surface& s) override {
         const auto* f = static_cast<const AVFrame*>(s.owner);
         return motion_.update(f->data[0], f->linesize[0], f->width, f->height, gate_);

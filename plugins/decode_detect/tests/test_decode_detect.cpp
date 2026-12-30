@@ -22,8 +22,8 @@ using nlohmann::json;
 
 namespace {
 
-// A grey picture; from frame `moves_at` on, a bright block jumps about in it, or just sits there.
-std::vector<std::vector<uint8_t>> clip(int w, int h, int frames, int moves_at, bool jumps = true) {
+// A grey picture; from frame `moves_at` on, a bright block jumps on in it, or just sits there.
+std::vector<std::vector<uint8_t>> clip(int w, int h, int frames, int moves_at, bool jumps = true, int block = 96) {
     std::vector<std::vector<uint8_t>> out;
     AVCodecContext* c = avcodec_alloc_context3(avcodec_find_encoder(AV_CODEC_ID_MPEG4));
     c->width = w;
@@ -43,7 +43,7 @@ std::vector<std::vector<uint8_t>> clip(int w, int h, int frames, int moves_at, b
         av_frame_make_writable(f);
         for (int p = 0; p < 3; ++p) memset(f->data[p], p ? 128 : 60, static_cast<size_t>(f->linesize[p]) * (p ? h / 2 : h));
         if (n >= moves_at)
-            for (int y = 96; y < 192; ++y) memset(f->data[0] + y * f->linesize[0] + (jumps && n % 2 ? 96 : 256), 230, 96);
+            for (int y = 96; y < 192; ++y) memset(f->data[0] + y * f->linesize[0] + (jumps ? 96 + n * block * 5 / 3 % 480 : 256), 230, static_cast<size_t>(block));
         f->pts = n;
         avcodec_send_frame(c, f);
         while (avcodec_receive_packet(c, pkt) == 0) {
@@ -167,7 +167,7 @@ TEST_F(DecodeDetect, CpuDetectsOnlyWhereSomethingMoved) {
     EXPECT_TRUE(used_cpu());
     const auto dets = host.of("detection");
     ASSERT_EQ(dets.size(), 6u) << host.log;   // the six pictures from the first change on
-    EXPECT_EQ(infers, 6);
+    EXPECT_EQ(infers, 6);                     // where the block is now, not where it was
     EXPECT_EQ(host.analysed, 12);             // the gate looked at every one
     EXPECT_EQ(host.of("motion").size(), 6u);
     EXPECT_EQ(dets[0]["frame_w"], 640);
@@ -175,6 +175,27 @@ TEST_F(DecodeDetect, CpuDetectsOnlyWhereSomethingMoved) {
     EXPECT_EQ(dets[0]["pts_usec"], 240000);
     EXPECT_EQ(dets[0]["detections"][0]["label"], "car");
     EXPECT_LT(dets[0]["detections"][0]["bbox"][2], 640);
+}
+
+// 24 by 96 pixels in 1080p: a person some way off, and too little for the one box.
+TEST_F(DecodeDetect, SeesASmallMoverOnItsOwn) {
+    start({{"hw", "cpu"}, {"infer_endpoint", sock}, {"roi_motion", true}});
+    metadata(0, 1920, 1080, 1);
+    const auto video = clip(1920, 1080, 12, 4, true, 24);
+    for (size_t i = 0; i < video.size(); ++i) feed(0, video[i], 40000 * i);
+    const auto dets = host.of("detection");
+    ASSERT_EQ(dets.size(), 7u) << host.log;   // it counts from the second change on
+    EXPECT_EQ(infers, 7);
+    EXPECT_LT(dets[0]["detections"][0]["bbox"][2], 400);
+}
+
+// Somebody chose how much of the whole picture must change.
+TEST_F(DecodeDetect, KeepsTheOneBoxForAMinCellsOfYourOwn) {
+    start({{"hw", "cpu"}, {"infer_endpoint", sock}, {"roi_motion", true}, {"motion", {{"min_cells", 81}}}});
+    metadata(0, 1920, 1080, 1);
+    const auto video = clip(1920, 1080, 12, 4, true, 24);
+    for (size_t i = 0; i < video.size(); ++i) feed(0, video[i], 40000 * i);
+    EXPECT_TRUE(host.of("detection").empty()) << host.log;
 }
 
 TEST_F(DecodeDetect, AutoUsesTheCpuForASmallStreamWithTheSharedDetector) {
@@ -201,9 +222,9 @@ TEST_F(DecodeDetect, LooksNoFasterThanTheLimit) {
     EXPECT_EQ(host.log.find("rror"), std::string::npos) << host.log;
 }
 
-// The stand-in finds the same "car" in the same place for as long as the block jumps about.
+// The stand-in finds the same "car" all over every picture.
 TEST_F(DecodeDetect, MarksWhatStaysPut) {
-    start({{"hw", "cpu"}, {"infer_endpoint", sock}, {"roi_motion", true}, {"still_after", 1}});
+    start({{"hw", "cpu"}, {"infer_endpoint", sock}, {"still_after", 1}});
     metadata(0, 640, 360, 1);
     const auto video = clip(640, 360, 40, 1);
     for (size_t i = 0; i < video.size(); ++i) feed(0, video[i], 100000 * i);

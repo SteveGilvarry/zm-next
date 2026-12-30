@@ -1,4 +1,5 @@
 #include "hw_backend.hpp"
+#include "grid_motion.hpp"
 
 // VAAPI HwBackend — the "fused on-device" pattern for AMD / Intel iGPUs.
 //
@@ -30,7 +31,7 @@
 #include "detect_postprocess.hpp"   // zm::detect::Letterbox / Box / letterbox_rgb_to_chw
 #include "detect_session.hpp"       // zm::detect::identify / run_on_host
 #include <algorithm>
-#include <cstdlib>                  // getenv (ZM_MOTION_REGIONS opt-in, parity with CUDA)
+#include <cstdlib>
 #include <cstring>
 #include <cmath>
 #include <mutex>
@@ -196,44 +197,6 @@ static bool vpp_scale_raw_va(/* VADisplay, src surf, dst size */) { return false
 #endif
 
 // ---------------------------------------------------------------------------
-// CPU mirror of cuda_motion_bbox_cpudiff: given a freshly downloaded small luma
-// grid (gw x gh), diff vs the previous grid, count changed cells over `thr`, and
-// return ONE merged bbox in grid space (caller scales back to source pixels).
-// ---------------------------------------------------------------------------
-struct GridMotion { bool active = false; int x0 = 0, y0 = 0, x1 = 0, y1 = 0, changed = 0; };
-
-GridMotion grid_diff_bbox(const uint8_t* cur, int stride, int gw, int gh,
-                          std::vector<uint8_t>& prev, int thr, int minCells) {
-    GridMotion m;
-    if (static_cast<int>(prev.size()) != gw * gh) {
-        prev.assign(static_cast<size_t>(gw) * gh, 0);
-        for (int j = 0; j < gh; ++j)
-            for (int i = 0; i < gw; ++i)
-                prev[static_cast<size_t>(j) * gw + i] = cur[static_cast<size_t>(j) * stride + i];
-        return m;  // first frame: prime, report no motion
-    }
-    int minx = gw, miny = gh, maxx = -1, maxy = -1, changed = 0;
-    for (int j = 0; j < gh; ++j) {
-        for (int i = 0; i < gw; ++i) {
-            const int idx = j * gw + i;
-            const int c = cur[static_cast<size_t>(j) * stride + i];
-            const int p = prev[idx];
-            if (std::abs(c - p) > thr) {
-                ++changed;
-                minx = std::min(minx, i); miny = std::min(miny, j);
-                maxx = std::max(maxx, i); maxy = std::max(maxy, j);
-            }
-            prev[idx] = static_cast<uint8_t>(c);
-        }
-    }
-    m.changed = changed;
-    if (changed >= minCells && maxx >= 0) {
-        m.active = true; m.x0 = minx; m.y0 = miny; m.x1 = maxx; m.y1 = maxy;
-    }
-    return m;
-}
-
-// ---------------------------------------------------------------------------
 class VaapiBackend : public HwBackend {
 public:
     VaapiBackend() {
@@ -283,27 +246,16 @@ public:
         if (s.owner) { AVFrame* f = static_cast<AVFrame*>(s.owner); av_frame_free(&f); s.owner = nullptr; }
     }
 
-    // Motion gate. Downsample luma to a small grid ON the GPU via scale_vaapi (VPP),
-    // hwdownload ONLY that small grid, then frame-diff vs a prev grid — mirroring
-    // cuda_motion_bbox_cpudiff (changed cells + ONE merged bbox).
-    //
-    // NOTE (full residency / gpudiff parity): the diff below runs on the host on a
-    // few-KB grid. A Vulkan compute shader importing the scaled surface as a dmabuf
-    // could do the diff on-device and return only a ~24B verdict (matching the CUDA
-    // gpudiff path). Left as a TODO; the grid is tiny so host diff is cheap for now.
-    void set_motion_params(const MotionParams& p) override {
-        if (p.downsample > 0)      ds_ = p.downsample;
-        if (p.pixel_threshold > 0) thr_ = p.pixel_threshold;
-        if (p.min_cells > 0)       minCells_ = p.min_cells;
-    }
+    void set_motion_params(const MotionParams& p) override { gate_.set(p); }
 
+    // Motion gate. Downsample luma to a small grid ON the GPU via scale_vaapi (VPP),
+    // hwdownload ONLY that small grid, and compare it with the previous one here.
     std::vector<Region> motion(const Surface& s) override {
         AVFrame* in = static_cast<AVFrame*>(s.owner);
         if (!in || s.width <= 0 || s.height <= 0) return {};
 
-        const int gw = std::max(1, s.width  / ds_);
-        const int gh = std::max(1, s.height / ds_);
-        if (minCells_ <= 0) minCells_ = std::max(8, gw * gh / 400);
+        const int ds = gate_.cell_for(s.height), gw = s.width / ds, gh = s.height / ds;
+        if (gw <= 0 || gh <= 0) return {};
 
         if (motionVpp_.in_w != s.width || motionVpp_.in_h != s.height ||
             motionVpp_.out_w != gw || motionVpp_.out_h != gh || !motionVpp_.graph) {
@@ -315,19 +267,18 @@ public:
         if (!motionVpp_.run(in, grid)) { av_frame_free(&grid); return {}; }
 
         // grid is host NV12: data[0] = luma plane, linesize[0] = stride.
-        GridMotion m = grid_diff_bbox(grid->data[0], grid->linesize[0], gw, gh,
-                                      prevGrid_, thr_, minCells_);
+        std::vector<uint8_t> luma(static_cast<size_t>(gw) * gh);
+        for (int j = 0; j < gh; ++j)
+            std::memcpy(luma.data() + static_cast<size_t>(j) * gw, grid->data[0] + static_cast<size_t>(j) * grid->linesize[0], gw);
         av_frame_free(&grid);
-        if (!m.active) return {};
-
-        // Map grid-cell bbox back to source pixels (inclusive cell -> +1).
-        Region r;
-        r.x = m.x0 * ds_;
-        r.y = m.y0 * ds_;
-        r.w = std::min((m.x1 + 1) * ds_, s.width)  - r.x;
-        r.h = std::min((m.y1 + 1) * ds_, s.height) - r.y;
-        return { r };
+        return motion_.compare(luma.data(), s.width, s.height, gate_);
     }
+    bool motion_stats(MotionStats& out) const override {
+        out = motion_.stats();
+        return out.cells > 0;
+    }
+
+    bool crops() const override { return false; }
 
     // Preprocess: VPP scale+CSC the surface to NxN for the model.
     //
@@ -410,11 +361,10 @@ private:
 
     VppGraph motionVpp_;                 // surface -> small luma grid (VPP)
     VppGraph preVpp_;                    // surface -> net x net NV12 (VPP)
-    std::vector<uint8_t> prevGrid_;      // per-instance motion state (host grid)
+    GridMotion::Params gate_;
+    GridMotion motion_;
     std::vector<float>   chw_;           // host CHW picture (see preprocess TODO)
     std::vector<float>   normalised_;    // the same as the model wants it, when that differs
-
-    int ds_ = 8, thr_ = 25, minCells_ = 0;
 };
 
 }  // namespace

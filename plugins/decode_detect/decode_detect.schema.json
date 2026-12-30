@@ -3,7 +3,7 @@
   "title": "decode_detect",
   "description": "Decodes video on the GPU, or on the CPU for a small stream with zm-infer, applies an optional motion gate and runs object detection in a single stage, publishing detection events.",
   "x-plugin-kind": "decode_detect",
-  "x-plugin-version": "1.2.0",
+  "x-plugin-version": "1.3.0",
   "x-ui": {
     "label": "Object detection",
     "group": "detect",
@@ -113,7 +113,7 @@
           "title": "Grid cell size",
           "minimum": 0,
           "default": 0,
-          "description": "The picture is compared in squares of this size. 0 lets zm-next choose.",
+          "description": "The picture is compared in squares of this size. 0 lets zm-next choose: 8, and less in a small picture.",
           "x-advanced": true,
           "x-unit": "px",
           "x-auto": 0
@@ -131,7 +131,7 @@
           "title": "Changed cells needed",
           "minimum": 0,
           "default": 0,
-          "description": "How many squares must change. Lower notices smaller things. 0 lets zm-next choose.",
+          "description": "How many squares must change. Lower notices smaller things. 0 lets zm-next choose. With a number of your own, and \"Look at each mover separately\" not set, they are counted in the whole picture.",
           "x-auto": 0
         },
         "luma_jump": {
@@ -147,17 +147,17 @@
           "title": "Most regions per picture",
           "minimum": 0,
           "default": 0,
-          "description": "The most separate places checked for objects in one picture. 0 lets zm-next choose.",
+          "description": "The most separate places checked for objects in one picture. With more, the closest are checked together. 0 lets zm-next choose: 8.",
           "x-advanced": true,
           "x-auto": 0
         },
         "multi_region": {
           "type": "boolean",
           "title": "Look at each mover separately",
-          "default": false,
-          "description": "Check each moving thing separately instead of one area around them all. Finds more in a busy picture, for more work.",
+          "default": true,
+          "description": "Check each moving thing on its own, so that somebody small or far away counts too. Off, there is one area around everything, and a share of the whole picture must change.",
           "x-advanced": true,
-          "$comment": "CUDA: report one region per mover instead of one box around everything that changed, so zones and inference see each mover separately. min_cells then applies to each mover on its own and defaults to max(2, cells/8000)."
+          "$comment": "One region per mover: a group of touching cells, large, or seen near the same place in the look before too. min_cells is then the size of one group, by default 2 to 4 cells. Off, min_cells counts the whole picture, by default 1/400 of its cells. When min_cells is set and this is not, it is off, as such a number was chosen for the whole picture."
         },
         "persist_frames": {
           "type": "integer",

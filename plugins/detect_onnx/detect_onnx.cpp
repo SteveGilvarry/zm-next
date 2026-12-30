@@ -8,6 +8,7 @@
 #include "detect_postprocess.hpp"
 #include "detect_session.hpp"
 #include "detect_cuda.hpp"   // CUDA zero-copy path (only active when ZM_WITH_CUDA)
+#include "grid_motion.hpp"
 #include "infer_remote.hpp"  // RemoteInferClient: inference on the per-GPU zm-infer daemon
 #include "openvino_options.hpp"
 #include "../common/thread_priority.hpp"
@@ -40,7 +41,7 @@
 #include <thread>
 #include <vector>
 #include <cstdint>
-#include <cstdlib>   // getenv (ZM_MOTION_REGIONS opt-in)
+#include <cstdlib>
 #include <algorithm>
 #include <cmath>
 
@@ -140,14 +141,13 @@ struct DetectOnnxCtx {
 
     // ROI motion cascade (CUDA/GPU surface path only).
     bool roiMotion = false;            // gate inference on motion + detect per-region crops
-    int motionDownscale = 8;
-    int motionThreshold = 25;
-    int motionMinCells = 0;            // per-region min changed cells (0 = auto ~0.25%)
-    int maxRegions = 8;
+    zm::hw::GridMotion::Params gate;   // per mover, unless motion_min_changed is set
+    zm::hw::GridMotion moves;
+    int maxRegions = 8;                // looks for one picture
     double fullSweepSec = 2.0;         // periodic full-frame sweep to catch static objects
-    std::vector<uint8_t> prevGrid;     // previous downsampled luma grid (CPU motion state, regions opt-in path)
+    std::vector<uint8_t> grid;         // one luma sample per cell
 #ifdef ZMP_WITH_CUDA
-    zm::detect::GpuDiffState* gpuDiff = nullptr;  // device-resident prev grid (default gpudiff path), lazily created
+    zm::detect::GpuDiffState* gpuDiff = nullptr;  // one box: the previous grid, on the device
 #endif
     uint64_t lastSweepUsec = 0;
     bool sweptOnce = false;
@@ -184,6 +184,26 @@ DetectOnnxCtx::Stream& streamOf(DetectOnnxCtx* ctx, uint32_t id) {
 bool lookDue(DetectOnnxCtx* ctx, const zm_frame_hdr_t* hdr) {
     return streamOf(ctx, hdr->stream_id).pace.due(static_cast<double>(hdr->pts_usec) / 1e6);
 }
+
+#ifdef ZMP_WITH_CUDA
+// roi_motion: the parts of the picture that moved, inside the zones.
+std::vector<zm::detect::MotionRoi> movedParts(DetectOnnxCtx* ctx, const zm_gpu_frame_t& g) {
+    const int w = static_cast<int>(g.width), h = static_cast<int>(g.height), pitch = static_cast<int>(g.linesize[0]);
+    const int cell = ctx->gate.cell_for(h);
+    if (!ctx->gate.per_mover) {
+        if (!ctx->gpuDiff) ctx->gpuDiff = zm::detect::gpudiff_state_create();
+        const auto m = zm::detect::cuda_motion_bbox_gpudiff(g.plane_ptr[0], pitch, w, h, ctx->gpuDiff, cell,
+                                                            ctx->gate.threshold, ctx->gate.min_cells);
+        return m.active ? ctx->zones.filter_motion(std::vector{m}) : std::vector<zm::detect::MotionRoi>{};
+    }
+    zm::detect::cuda_luma_grid(g.plane_ptr[0], pitch, w, h, cell, ctx->grid);
+    const auto movers = ctx->zones.filter_motion(ctx->moves.compare(ctx->grid.data(), w, h, ctx->gate));
+    std::vector<zm::detect::MotionRoi> out;
+    for (const auto& r : zm::hw::look_regions(movers, ctx->net, w, h, ctx->maxRegions))
+        out.push_back({true, r.x, r.y, r.w, r.h, 0});
+    return out;
+}
+#endif
 
 const char* className(const DetectOnnxCtx* ctx, int id, std::string& scratch) {
     if (!ctx->classNames.empty()) {
@@ -246,18 +266,19 @@ static void read_config(DetectOnnxCtx* ctx, const char* json_cfg) {
             if (j.contains("class_names") && j["class_names"].is_array())
                 ctx->classNames = j["class_names"].get<std::vector<std::string>>();
             ctx->roiMotion = j.value("roi_motion", false);
-            ctx->motionDownscale = j.value("motion_downscale", 8);
-            ctx->motionThreshold = j.value("motion_threshold", 25);
+            ctx->gate.cell = j.value("motion_downscale", 0);
+            ctx->gate.threshold = j.value("motion_threshold", 25);
             if (j.contains("zones")) {
                 std::vector<std::string> skipped;
                 const size_t n = ctx->zones.load(j["zones"], &skipped);
                 for (const auto& s : skipped) ZM_LOG_WARN("detect_onnx: zone skipped: %s", s.c_str());
                 if (!j.contains("motion_threshold") && ctx->zones.min_pixel_threshold() > 0)
-                    ctx->motionThreshold = ctx->zones.min_pixel_threshold();
+                    ctx->gate.threshold = ctx->zones.min_pixel_threshold();
                 ZM_LOG_INFO("detect_onnx: %zu zone(s) loaded", n);
             }
-            ctx->motionMinCells = j.value("motion_min_changed", 0);
-            ctx->maxRegions = j.value("max_regions", 8);
+            ctx->gate.min_cells = j.value("motion_min_changed", 0);
+            ctx->gate.per_mover = ctx->gate.min_cells <= 0;   // else it was chosen for the one box
+            ctx->maxRegions = std::max(1, j.value("max_regions", 8));
             ctx->fullSweepSec = j.value("full_sweep_sec", 2.0);
             ctx->sharedEngine = j.value("shared_engine", false);
             ctx->sharedMaxBatch = j.value("shared_max_batch", 8);
@@ -681,16 +702,11 @@ static void detect_onnx_on_frame(zm_plugin_t* plugin, const void* buf, size_t si
                 // would defeat the gate and load the shared daemon at full rate.
                 bool run = true, looked = false;
                 if (ctx->roiMotion) {
-                    if (!ctx->gpuDiff) ctx->gpuDiff = zm::detect::gpudiff_state_create();
-                    const int minCells = ctx->motionMinCells > 0 ? ctx->motionMinCells
-                        : std::max(8, (gw / ctx->motionDownscale) * (gh / ctx->motionDownscale) / 400);
-                    const auto m = zm::detect::cuda_motion_bbox_gpudiff(
-                        g->plane_ptr[0], yp, gw, gh, ctx->gpuDiff,
-                        ctx->motionDownscale, ctx->motionThreshold, minCells);
+                    const bool moved = !movedParts(ctx, *g).empty();
                     const bool sweep = !ctx->sweptOnce || streamOf(ctx, hdr->stream_id).confirm.wants_another_look() ||
                         hdr->pts_usec >= ctx->lastSweepUsec + static_cast<uint64_t>(ctx->fullSweepSec * 1e6);
                     if (sweep) { ctx->lastSweepUsec = hdr->pts_usec; ctx->sweptOnce = true; }
-                    run = (m.active && !ctx->zones.filter_motion(std::vector{m}).empty()) || sweep;
+                    run = moved || sweep;
                 }
                 const size_t bytes = static_cast<size_t>(3) * ctx->net * ctx->net * sizeof(float);
                 if (run && !ctx->remoteHost && cudaMallocHost(&ctx->remoteHost, bytes) != cudaSuccess) {
@@ -729,28 +745,7 @@ static void detect_onnx_on_frame(zm_plugin_t* plugin, const void* buf, size_t si
                 if (looked) publishBoxes(ctx, hdr, boxes, gw, gh);
             } else if (ctx->roiMotion) {
                 // Motion-gated, per-region ROI cascade with a periodic full sweep.
-                const int minCells = ctx->motionMinCells > 0 ? ctx->motionMinCells
-                    : std::max(8, (gw / ctx->motionDownscale) * (gh / ctx->motionDownscale) / 400);
-                // Motion gate. DEFAULT: cuda_motion_bbox_gpudiff — fully GPU-resident
-                // (downsample AND diff on the device, prev grid stays device-resident,
-                // only a ~24B verdict crosses PCIe), yielding ONE merged ROI. Set
-                // ZM_MOTION_REGIONS=1 for the opt-in cuda_motion_regions_cpudiff
-                // multi-mover path, which copies the full grid back and runs CPU
-                // connected-components to detect each distinct mover separately.
-                static const bool useRegions = []{ const char* e = getenv("ZM_MOTION_REGIONS"); return e && *e == '1'; }();
-                std::vector<zm::detect::MotionRoi> regions;
-                if (useRegions) {
-                    regions = zm::detect::cuda_motion_regions_cpudiff(
-                        g->plane_ptr[0], yp, gw, gh, ctx->prevGrid,
-                        ctx->motionDownscale, ctx->motionThreshold, minCells, ctx->maxRegions);
-                } else {
-                    if (!ctx->gpuDiff) ctx->gpuDiff = zm::detect::gpudiff_state_create();
-                    auto m = zm::detect::cuda_motion_bbox_gpudiff(
-                        g->plane_ptr[0], yp, gw, gh, ctx->gpuDiff,
-                        ctx->motionDownscale, ctx->motionThreshold, minCells);
-                    if (m.active) regions.push_back(m);
-                }
-                regions = ctx->zones.filter_motion(regions);
+                const auto regions = movedParts(ctx, *g);
                 const bool sweep = !ctx->sweptOnce || streamOf(ctx, hdr->stream_id).confirm.wants_another_look() ||
                     hdr->pts_usec >= ctx->lastSweepUsec + static_cast<uint64_t>(ctx->fullSweepSec * 1e6);
                 std::vector<zm::detect::Box> boxes;

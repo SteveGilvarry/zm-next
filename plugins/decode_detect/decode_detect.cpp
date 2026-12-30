@@ -8,7 +8,7 @@
 // hundreds of MB to save it a percent or so of one core.
 //
 // Config: model_path, model_format("auto"), input_size(640), conf_threshold(0.25), roi_motion(false),
-//         motion{downsample, pixel_threshold, min_cells, luma_jump, max_regions}
+//         motion{downsample, pixel_threshold, min_cells, luma_jump, multi_region, max_regions}
 //         (gate tunables, see zm::hw::MotionParams; omitted = backend default),
 //         zones([{name, type, points, units, min_pixel_threshold}], see zone_filter.hpp),
 //         class_names([labels by class id], default COCO-80),
@@ -17,6 +17,7 @@
 
 #include "zm_plugin.h"
 #include "detect_run.hpp"
+#include "grid_motion.hpp"
 #include "hw_backend.hpp"
 #include "zone_filter.hpp"
 #include "gate_tuner.hpp"
@@ -100,7 +101,7 @@ struct Ctx {
     bool lookedOnce = false;
     zm::hw::FaultPolicy faults;
     int cfgCells = 0, cfgDownsample = 0, baseCells = 0;
-    bool multiRegion = false;
+    int maxRegions = 8;          // looks for one frame
     FILE* gateDump = nullptr;   // ZM_GATE_DUMP: per-frame gate histogram and detections, for tuning work
 };
 constexpr uint64_t kStatsEvery = 250;
@@ -253,10 +254,11 @@ void detectFrame(Ctx* c, const void* buf, size_t size) {
     bool fired = false, probed = false;
     if (c->roiMotion) {
         if (c->baseCells == 0) {
-            const int ds = c->cfgDownsample > 0 ? c->cfgDownsample : 8;
+            const bool movers = c->motion.regions > 0;
+            const int ds = c->cfgDownsample > 0 ? c->cfgDownsample : zm::hw::default_cell(s.height, movers);
             const int cells = (s.width / ds) * (s.height / ds);
             c->baseCells = c->cfgCells > 0 ? c->cfgCells
-                         : c->multiRegion ? zm::hw::default_mover_cells(cells) : zm::hw::default_gate_cells(cells);
+                         : movers ? zm::motion::default_mover_cells(cells) : zm::motion::default_gate_cells(cells);
         }
         auto regions = be.motion(s);
         if (!c->tuner.accept(!regions.empty())) regions.clear();
@@ -273,6 +275,8 @@ void detectFrame(Ctx* c, const void* buf, size_t size) {
             into.insert(into.end(), d.begin(), d.end());
             parts.push_back({-1, 0, static_cast<float>(x), static_cast<float>(y), static_cast<float>(rw), static_cast<float>(rh)});
         };
+        if (fired && !be.crops()) regions = {{0, 0, 0, 0}};
+        else regions = zm::hw::look_regions(regions, c->net, sw, sh, c->maxRegions);
         for (const auto& r : regions) look(r.x, r.y, r.w, r.h, dets);
         // The gate doesn't fire for somebody who stands there already.
         if (!fired && !c->lookedOnce && c->confirm.on()) look(0, 0, 0, 0, more);
@@ -436,10 +440,10 @@ void openBackend(Ctx* c, const std::string& hw) {
     }
 
     ZM_LOG_INFO("decode_detect: fused decode+detect via %s backend (hwaccel=%s, roi_motion=%d, "
-                "motion{ds=%d thr=%d min_cells=%d luma_jump=%d max_regions=%d}; 0 = backend default; "
+                "motion{ds=%d thr=%d min_cells=%d luma_jump=%d; 0 = default} multi_region=%d max_regions=%d "
                 "persist_frames=%d self_tune=%d)",
                 chosen.c_str(), decHwaccel.c_str(), static_cast<int>(c->roiMotion),
-                c->motion.downsample, c->motion.pixel_threshold, c->motion.min_cells, c->motion.luma_jump, c->motion.max_regions,
+                c->motion.downsample, c->motion.pixel_threshold, c->motion.min_cells, c->motion.luma_jump, c->motion.regions, c->maxRegions,
                 c->tuner.config().persist_frames, static_cast<int>(c->tuner.config().teach));
 }
 
@@ -481,6 +485,7 @@ int start(zm_plugin_t* plugin, zm_host_api_t* host, void* host_ctx, const char* 
     zm::hw::MotionParams& mp = c->motion;
     // Beside the executable, like every other plugin, so the worker's working
     // directory does not matter.
+    mp.regions = 1;
     c->decPath = zm::plugins_dir() + "/decode_ffmpeg/decode_ffmpeg" ZM_PLUGIN_EXT;
     try {
         auto j = json::parse(json_cfg ? json_cfg : "{}");
@@ -499,9 +504,9 @@ int start(zm_plugin_t* plugin, zm_host_api_t* host, void* host_ctx, const char* 
             mp.pixel_threshold = m.value("pixel_threshold", 0);
             mp.min_cells       = m.value("min_cells", 0);
             mp.luma_jump       = m.value("luma_jump", 0);
-            mp.max_regions     = m.value("max_regions", 0);
-            mp.regions         = m.value("multi_region", false) ? 1 : 0;
-            c->multiRegion     = mp.regions > 0;
+            // Somebody who chose min_cells alone chose it for the one box.
+            mp.regions         = m.value("multi_region", mp.min_cells == 0) ? 1 : 0;
+            if (const int n = m.value("max_regions", 0); n > 0) c->maxRegions = n;
             zm::gate::Config tc;
             tc.teach = m.value("self_tune", false);
             tc.persist_frames = std::max(1, m.value("persist_frames", tc.teach ? 3 : 1));
