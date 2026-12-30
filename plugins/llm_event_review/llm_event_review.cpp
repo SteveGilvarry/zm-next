@@ -6,13 +6,18 @@
 // when the pipeline says something actually happened: it subscribes to "alert"
 // (from alert_policy) and optionally "tracked_detection" (from tracker) events
 // over the EventBus, snaps the latest decoded frame for that stream, JPEG-encodes
-// it (downscaled to a max_pixels cap), asks a local VLM to describe the security
-// event, and publishes a "reasoning" event with the natural-language text.
+// it (downscaled to a max_pixels cap), asks a VLM (local unless "provider" names a
+// company) to describe the security event, and publishes a "reasoning" event with
+// the natural-language text and a rating: normal, unusual or urgent.
+//
+// The rating is for ranking and labelling. Every review that gets an answer is
+// published whatever its rating, and the alert itself went out before the model
+// was asked, so nothing the model says (or a picture tells it) can hide an alert.
 //
 // It reuses describe_vlm's proven machinery:
 //   - latest-frame-per-stream cache populated from on_frame (RGB24), under mutex,
 //   - FFmpeg mjpeg JPEG encode (here with an added downscale to max_pixels),
-//   - libcurl + OpenAI-compatible /v1/chat/completions HTTP (via IVisionProvider).
+//   - the vision model client in plugins/common/vision_provider.hpp.
 //
 // THREADING: on_frame runs on the decode thread; the EventBus callback runs on
 // the publisher thread (whoever published the "alert"). The frame cache is
@@ -40,7 +45,8 @@
 
 #include <nlohmann/json.hpp>
 
-#include "provider.hpp"
+#include "base64.hpp"
+#include "vision_provider.hpp"
 #include "zm_plugin.h"
 
 extern "C" {
@@ -117,19 +123,12 @@ struct State {
     void* hostCtx = nullptr;
 
     // --- config ---
-    std::string provider = "local";
-    std::string serverUrl = "http://localhost:8080/v1/chat/completions";
-    // Pure config string forwarded to the OpenAI-compatible /chat/completions
-    // call — NOT compiled in. Any VLM the server (vLLM / llama-server / Ollama /
-    // a cloud endpoint) exposes can be swapped here with no rebuild: Qwen2.5-VL,
-    // Qwen3-VL, MiniCPM-V, InternVL, etc. Default is just a sane local starting point.
-    std::string model = "Qwen/Qwen3-VL-8B-Instruct-FP8";
-    std::string apiKey;
     int frameWidth = 0;   // RGB24 dims (ABI carries no width/height in the hdr)
     int frameHeight = 0;
     std::string prompt =
         "You are a security camera analyst. Describe the security event in this "
         "image in one sentence, noting anything unusual.";
+    std::string normalActivity;     // what the person says is normal at this camera
     long maxPixels = 1003520;       // ~1 MP cap for a SINGLE-frame review
 
     // --- temporal montage (A) ---
@@ -175,18 +174,13 @@ struct State {
         "intent, or destination, and do NOT add details not present in the "
         "observations. Do not mention frame numbers or raw coordinates.";
 
-    long timeoutSec = 30;
-    bool enableThinking = false;    // chat_template_kwargs.enable_thinking; false =
-                                    // caption mode (reasoning models like Qwen3.5
-                                    // otherwise burn the token budget on a thought
-                                    // preamble). Ignored by non-thinking models.
     std::vector<std::string> classes;       // empty = all
     std::vector<uint32_t> streamFilter;     // empty = all
     std::vector<std::string> triggerEvents{"alert"};  // events we react to
     uint64_t debounceUsec = 10'000'000;     // per-track de-dup window
 
     // --- provider ---
-    std::unique_ptr<llmrev::IVisionProvider> visionProvider;
+    std::unique_ptr<zm::vision::IVisionProvider> visionProvider;
 
     // --- per-stream frame ring (decode thread writes, cb reads/snapshots) ---
     std::mutex frameMutex;
@@ -526,38 +520,76 @@ std::string renderMontagePrompt(const State* s, const std::string& label,
     return p;
 }
 
-// Narrator prompt: instruction + a compact timeline/trajectory data block built
-// from the track's accumulated observations.
-std::string buildNarratorPrompt(const State* s, const std::string& label,
-                                const std::vector<TrackHist::Caption>& timeline,
-                                const std::vector<TrackHist::Point>& traj) {
-    std::string head = s->narratorPrompt;
-    for (size_t pos = head.find("[label]"); pos != std::string::npos;
-         pos = head.find("[label]", pos)) {
-        head.replace(pos, 7, label);
+std::string renderNarratorPrompt(const State* s, const std::string& label) {
+    std::string p = s->narratorPrompt;
+    for (size_t pos = p.find("[label]"); pos != std::string::npos;
+         pos = p.find("[label]", pos)) {
+        p.replace(pos, 7, label);
         pos += label.size();
     }
+    return p;
+}
 
-    std::string block = "\n\nObservations (in order):\n";
-    for (const auto& c : timeline) {
-        char ts[24];
-        std::snprintf(ts, sizeof(ts), "t+%.1fs: ", c.tSec);
-        block += "- ";
-        block += ts;
-        block += c.text;
-        block += "\n";
+// What the narrator reasons over. The captions came from a model that looked at
+// camera pictures, so they can repeat writing someone held up to the camera:
+// they travel as data, apart from the prompt.
+json narratorObservations(const std::vector<TrackHist::Caption>& timeline,
+                          const std::vector<TrackHist::Point>& traj) {
+    const auto rounded = [](double v, double steps) { return std::round(v * steps) / steps; };
+    json seen = json::array(), path = json::array();
+    for (const auto& c : timeline)
+        seen.push_back(json{{"seconds", rounded(c.tSec, 10)}, {"observation", c.text}});
+    for (const auto& p : traj)
+        path.push_back(json::array({rounded(p.cx, 100), rounded(p.cy, 100)}));
+    json out = json{{"observations", std::move(seen)}};
+    if (!path.empty()) out["path_x_right_y_down"] = std::move(path);
+    return out;
+}
+
+// ---------------------------------------------------------------------------
+// The answer: a description and a rating.
+// ---------------------------------------------------------------------------
+// Description first, so the model has said what it saw before it rates it.
+const char* const kReviewSchema =
+    R"({"type":"object","properties":{"description":{"type":"string"},)"
+    R"("rating":{"type":"string","enum":["normal","unusual","urgent"]}},)"
+    R"("required":["description","rating"],"additionalProperties":false})";
+
+// Reviews waiting for the model.
+constexpr size_t kMaxJobs = 32;
+// Longest wait between retries of one review.
+constexpr std::chrono::seconds kMaxRetryWait{60};
+
+std::string withRating(const State* s, const std::string& prompt) {
+    std::string p = prompt;
+    if (!s->normalActivity.empty())
+        p += "\n\nThe owner says this is normal at this camera: " + s->normalActivity;
+    p += "\n\nGive a description, then a rating. normal: what you would expect at this camera. "
+         "unusual: out of the ordinary, or you can't tell. urgent: someone may be in danger, or a "
+         "crime or damage may be happening.";
+    return p;
+}
+
+struct Review {
+    std::string text;     // empty = there was no answer, and the reason is in the log
+    std::string rating;   // empty = the model gave no valid rating
+};
+
+Review ask(State* s, zm::vision::Request req, int trackId) {
+    req.schema = json::parse(kReviewSchema);
+    req.max_tokens = 512;
+    const auto answer = s->visionProvider->ask(req, kMaxRetryWait);
+    Review r;
+    if (!answer.ok()) {
+        ZM_LOG_WARN("llm_event_review: no review for track %d: %s", trackId, answer.error.c_str());
+    } else if (answer.data.is_object()) {
+        r.text = answer.data.value("description", std::string());
+        r.rating = answer.data.value("rating", std::string());
+        if (r.text.empty()) ZM_LOG_WARN("llm_event_review: no review for track %d: the answer had no description", trackId);
+    } else {
+        r.text = answer.text;   // a model that ignored the form still described the event
     }
-    if (!traj.empty()) {
-        block += "Movement path (normalized 0-1, x=right, y=down): ";
-        for (size_t i = 0; i < traj.size(); ++i) {
-            char pt[40];
-            std::snprintf(pt, sizeof(pt), "%s(%.2f,%.2f)",
-                          i ? " -> " : "", traj[i].cx, traj[i].cy);
-            block += pt;
-        }
-        block += "\n";
-    }
-    return head + block;
+    return r;
 }
 
 // ---------------------------------------------------------------------------
@@ -567,19 +599,15 @@ std::string buildNarratorPrompt(const State* s, const std::string& label,
 void processNarrate(State* s, ReviewJob& job) {
     if (job.timeline.empty()) return;
 
-    const std::string prompt =
-        buildNarratorPrompt(s, job.label, job.timeline, job.traj);
-
     const auto t0 = std::chrono::steady_clock::now();
-    const std::string text = s->visionProvider->narrate(prompt);
+    zm::vision::Request req;
+    req.instructions = withRating(s, renderNarratorPrompt(s, job.label));
+    req.observations = narratorObservations(job.timeline, job.traj);
+    const Review review = ask(s, std::move(req), job.trackId);
     const auto t1 = std::chrono::steady_clock::now();
     const long ms =
         std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count();
-    if (text.empty()) {
-        ZM_LOG_ERROR("llm_event_review: empty narrator response (track=%d)",
-                     job.trackId);
-        return;
-    }
+    if (review.text.empty()) return;
 
     json evt;
     evt["type"] = "reasoning";
@@ -587,7 +615,8 @@ void processNarrate(State* s, ReviewJob& job) {
     evt["stream_id"] = job.streamId;
     evt["track_id"] = job.trackId;
     evt["label"] = job.label;
-    evt["text"] = text;
+    evt["text"] = review.text;
+    if (!review.rating.empty()) evt["rating"] = review.rating;
     evt["model"] = s->visionProvider->model();
     evt["provider"] = s->visionProvider->provider_id();
     evt["caption_count"] = static_cast<int>(job.timeline.size());
@@ -595,7 +624,7 @@ void processNarrate(State* s, ReviewJob& job) {
     if (s->host && s->host->publish_evt)
         s->host->publish_evt(s->hostCtx, evt.dump().c_str());
     ZM_LOG_INFO("llm_event_review: NARRATIVE track=%d %s -> %s", job.trackId,
-                job.label.c_str(), text.c_str());
+                job.label.c_str(), review.text.c_str());
 }
 
 // --- (A) Review: single frame or temporal montage, then describe. ---
@@ -639,16 +668,15 @@ void processJob(State* s, ReviewJob& job) {
                   : renderPrompt(s, job.label, job.triggerReason);
 
     const auto t0 = std::chrono::steady_clock::now();
-    const std::string text = s->visionProvider->describe(jpeg, prompt);
+    zm::vision::Request req;
+    req.instructions = withRating(s, prompt);
+    req.pictures.push_back({zm::b64::encode(jpeg), ""});
+    const Review review = ask(s, std::move(req), job.trackId);
     const auto t1 = std::chrono::steady_clock::now();
     const long ms =
         std::chrono::duration_cast<std::chrono::milliseconds>(t1 - t0).count();
 
-    if (text.empty()) {
-        ZM_LOG_ERROR("llm_event_review: empty VLM response (track=%d)",
-                     job.trackId);
-        return;
-    }
+    if (review.text.empty()) return;
 
     json evt;
     evt["type"] = "reasoning";
@@ -657,7 +685,8 @@ void processJob(State* s, ReviewJob& job) {
     evt["pts_usec"] = job.ptsUsec;
     evt["track_id"] = job.trackId;
     evt["label"] = job.label;
-    evt["text"] = text;
+    evt["text"] = review.text;
+    if (!review.rating.empty()) evt["rating"] = review.rating;
     evt["model"] = s->visionProvider->model();
     evt["provider"] = s->visionProvider->provider_id();
     evt["trigger_event"] = job.triggerEvent;
@@ -674,7 +703,7 @@ void processJob(State* s, ReviewJob& job) {
     }
     ZM_LOG_INFO("llm_event_review: track=%d %s [%s] -> %s", job.trackId,
                 job.label.c_str(), isMontage ? "montage" : "single",
-                text.c_str());
+                review.text.c_str());
 
     // Record this caption into the track's history so the narrator can later
     // stitch it into a story. A fresh caption re-arms narration for the track.
@@ -689,7 +718,7 @@ void processJob(State* s, ReviewJob& job) {
         th.narrated = false;
         const double tSec =
             std::chrono::duration<double>(now - th.t0).count();
-        th.captions.push_back({tSec, text});
+        th.captions.push_back({tSec, review.text});
     }
 }
 
@@ -737,7 +766,7 @@ void workerLoop(State* s) {
             s->jobCv.wait_for(lk, std::chrono::seconds(2), [s] {
                 return !s->running.load() || !s->jobs.empty();
             });
-            if (!s->running.load() && s->jobs.empty()) break;
+            if (!s->running.load()) break;
             if (!s->jobs.empty()) {
                 job = std::move(s->jobs.front());
                 s->jobs.pop_front();
@@ -819,7 +848,7 @@ void handleEvent(State* s, const std::string& msg) {
             }
         }
     }
-    if (hits.empty()) return;
+    if (hits.empty() || !s->visionProvider->problem().empty()) return;
 
     // Record trajectory for EVERY hit (denser than reviews, which are debounced)
     // so the narrator gets a real path, not just the reviewed samples.
@@ -928,6 +957,12 @@ void handleEvent(State* s, const std::string& msg) {
 
         {
             std::lock_guard<std::mutex> lk(s->jobMutex);
+            // A slow or rate-limited model must not fill memory with pictures.
+            if (s->jobs.size() >= kMaxJobs) {
+                ZM_LOG_WARN("llm_event_review: the model is falling behind, skipping the oldest review (track=%d)",
+                            s->jobs.front().trackId);
+                s->jobs.pop_front();
+            }
             s->jobs.push_back(std::move(job));
         }
         s->jobCv.notify_one();
@@ -944,19 +979,27 @@ int start(zm_plugin_t* plugin, zm_host_api_t* host, void* host_ctx,
     s->hostCtx = host_ctx;
     zm_plugin_set_log_context(host, host_ctx);
 
+    zm::vision::Settings vs;
+    vs.plugin = "llm_event_review";
+    vs.local_model = "Qwen/Qwen3-VL-8B-Instruct-FP8";
+    vs.timeout_sec = 30;
     if (json_cfg) {
         try {
             auto j = json::parse(json_cfg);
-            s->provider = j.value("provider", s->provider);
+            vs.provider = j.value("provider", vs.provider);
             s->frameWidth = j.value("frame_width", s->frameWidth);
             s->frameHeight = j.value("frame_height", s->frameHeight);
-            s->serverUrl = j.value("server_url", s->serverUrl);
-            s->model = j.value("model", s->model);
-            s->apiKey = j.value("api_key", s->apiKey);
+            vs.server_url = j.value("server_url", vs.server_url);
+            vs.model = j.value("model", vs.model);
+            vs.api_key = j.value("api_key", vs.api_key);
+            vs.api_key_file = j.value("api_key_file", vs.api_key_file);
+            vs.api_key_env = j.value("api_key_env", vs.api_key_env);
+            vs.allow_data_collection = j.value("allow_data_collection", vs.allow_data_collection);
+            s->normalActivity = j.value("normal_activity", s->normalActivity);
             s->prompt = j.value("prompt", s->prompt);
             s->maxPixels = j.value("max_pixels", s->maxPixels);
-            s->timeoutSec = j.value("timeout_sec", s->timeoutSec);
-            s->enableThinking = j.value("enable_thinking", s->enableThinking);
+            vs.timeout_sec = j.value("timeout_sec", vs.timeout_sec);
+            vs.reason_first = j.value("enable_thinking", vs.reason_first);
 
             // temporal montage (A)
             s->montage = j.value("montage", s->montage);
@@ -1003,12 +1046,10 @@ int start(zm_plugin_t* plugin, zm_host_api_t* host, void* host_ctx,
         }
     }
 
-    s->visionProvider = llmrev::make_provider(
-        s->provider, s->serverUrl, s->model, s->apiKey, s->timeoutSec,
-        s->enableThinking);
-    if (s->provider != "local" && s->provider != "openai")
-        ZM_LOG_WARN("llm_event_review: provider '%s' uses the OpenAI-compatible backend; "
-                    "native Anthropic/Gemini adapters are Phase 2", s->provider.c_str());
+    s->visionProvider = zm::vision::make_provider(std::move(vs));
+    if (!s->visionProvider->problem().empty())
+        ZM_LOG_ERROR("llm_event_review: %s; no event will be reviewed",
+                     s->visionProvider->problem().c_str());
     if (s->frameWidth <= 0 || s->frameHeight <= 0)
         ZM_LOG_WARN("llm_event_review: frame_width/frame_height not set; cannot snapshot "
                     "frames for review (set them to the decoder's output dims)");
@@ -1040,7 +1081,8 @@ int start(zm_plugin_t* plugin, zm_host_api_t* host, void* host_ctx,
         "llm_event_review started (provider=%s, server=%s, model=%s, "
         "triggers=[%s], debounce=%.1fs, montage=%s[%d frames/%.1fs], "
         "narrator=%s[idle=%.1fs])",
-        s->provider.c_str(), s->serverUrl.c_str(), s->model.c_str(),
+        s->visionProvider->provider_id().c_str(), s->visionProvider->address().c_str(),
+        s->visionProvider->model().c_str(),
         triggers.c_str(),
         static_cast<double>(s->debounceUsec) / 1e6,
         s->montage ? "on" : "off", s->montageFrames, s->montageWindowSec,
@@ -1057,8 +1099,13 @@ void stop(zm_plugin_t* plugin) {
     if (s->host && s->host->unsubscribe_evt && s->sub)
         s->host->unsubscribe_evt(s->hostCtx, s->sub);
 
-    // Drain the worker.
-    s->running.store(false);
+    // Stop the worker without waiting for a model that may take a minute.
+    {
+        std::lock_guard<std::mutex> lk(s->jobMutex);
+        s->running.store(false);
+        s->jobs.clear();
+    }
+    s->visionProvider->cancel();
     s->jobCv.notify_all();
     if (s->worker.joinable()) s->worker.join();
 
