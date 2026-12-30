@@ -578,7 +578,8 @@ model name.
   removed on 2026-09-13.
 - **store** — unified recorder. `mode` (`continuous` | `event` | `both`, default
   `continuous`), `root`, `monitor_id`, `stream_filter` (the one stream recorded;
-  empty = the largest; triggers from any stream count), `allow_unmasked`
+  empty = the largest; triggers from any stream count), `record_audio` (true; false leaves the sound
+  out of the recording; it still goes downstream, and an `audio_event` still triggers), `allow_unmasked`
   (false; see **privacy_mask**). Continuous: `max_secs` (300,
   segment rotation). `max_gap_secs` (10; a longer pause starts a new file). Event/both: `pre_roll_sec` (5), `post_roll_sec` (10),
   `trigger_types` (["motion","detection","audio_event","tracked_detection"]; a forced alarm from the worker's `trigger` command always records),

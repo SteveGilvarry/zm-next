@@ -131,6 +131,7 @@ struct StoreState {
     int post_roll_sec = 10;               // event: seconds after the last trigger
     int max_buffer_sec = 15;              // event: rolling-buffer cap
     std::vector<std::string> trigger_types;
+    bool record_audio = true;             // false: the files have no sound track
 
     // Host.
     zm_host_api_t* host = nullptr;
@@ -771,6 +772,7 @@ void apply_pending_assignment(StoreState* st) {
 // The recorded stream's StreamMetadata -> codec params. Caller holds mtx.
 void apply_params(StoreState* st, const json& j) {
     if (j.value("media", std::string()) == "audio") {
+        if (!st->record_audio) return;
         AudioParams ap;
         ap.codec_id = j.value("codec_id", 0);
         ap.sample_rate = j.value("sample_rate", 0);
@@ -1069,7 +1071,7 @@ void handle_frame(zm_plugin_t* plugin, const void* buf, size_t size) {
 
     const zm_frame_hdr_t* hdr = static_cast<const zm_frame_hdr_t*>(buf);
     bool is_video = hdr->hw_type == (uint32_t)ZM_FRAME_COMPRESSED;
-    bool is_audio = hdr->hw_type == (uint32_t)ZM_FRAME_COMPRESSED_AUDIO;
+    bool is_audio = hdr->hw_type == (uint32_t)ZM_FRAME_COMPRESSED_AUDIO && st->record_audio;
 
     if ((is_video || is_audio) && hdr->bytes > 0 &&
         size >= sizeof(zm_frame_hdr_t) + hdr->bytes) {
@@ -1099,6 +1101,7 @@ int handle_start(zm_plugin_t* plugin, zm_host_api_t* host, void* host_ctx,
         st->monitor_id = j.value("monitor_id", 0);
         if (j.value("allow_unmasked", false))
             slog(st, ZM_LOG_WARN, "store: allow_unmasked is set; this node may record video no privacy mask touched");
+        st->record_audio = j.value("record_audio", true);
         st->max_secs = j.value("max_secs", 300);
         st->max_gap_usec = j.value("max_gap_secs", int64_t{10}) * 1000000;
         st->pre_roll_sec = j.value("pre_roll_sec", 5);
