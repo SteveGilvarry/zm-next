@@ -95,7 +95,8 @@ optional with the defaults shown. Common keys:
   `transport` ("tcp"), `hw_decode` (false), `forward_audio` (true),
   `max_retry_attempts` (-1 = forever; counts consecutive failures),
   `read_timeout_ms` (10000: a camera that doesn't answer, or sends no video, for
-  this long is disconnected and tried again). Frame times are one steady timeline:
+  this long is disconnected and tried again). Frame times count from when the
+  capture started, on all its streams, so they can be compared between streams:
   they carry on by the time that really passed when a camera reconnects or its
   clock is set, with sound and picture kept in step. Network
   failures back off 1 s → 30 s; a 401/403 backs off 60 s → 15 min so a wrong

@@ -1,6 +1,6 @@
 // Matches a sound with an object in a zone by time, for the sound rule.
 //
-// Works on pts_usec, which sound and video of one camera share, and not on arrival:
+// Works on pts_usec, which all streams of one camera share, and not on arrival:
 // a sound is classified a window after it was heard, a picture as soon as it is seen.
 #pragma once
 
