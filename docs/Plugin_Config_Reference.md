@@ -179,7 +179,9 @@ optional with the defaults shown. Common keys:
   packets and their `StreamMetadata`. Give it an id the capture does not use
   and name that id in a `store`'s `stream_filter` and in `worker_stream`.
   Required below a `privacy_mask`. -1 keeps the input's id, which the camera's
-  own stream also has), `codec` (output: "h264" | "hevc"/"h265", default "h264"),
+  own stream also has), `output_audio` (false; with `output_stream_id`, sends the
+  encoded stream's sound out under that id too, so recordings and live view have
+  sound. Stages below this one then get the sound under the new id only), `codec` (output: "h264" | "hevc"/"h265", default "h264"),
   `hwaccel` ("none" | "nvenc" | "videotoolbox" | "vaapi" | "qsv" | "amf") which
   resolves to the encoder (e.g. h265+nvenc → `hevc_nvenc`); `encoder` (explicit
   FFmpeg encoder name, overrides codec/hwaccel); `bitrate` (4000000), `gop` (50),
@@ -245,8 +247,8 @@ optional with the defaults shown. Common keys:
   ```
 
   This costs a decode and an encode per camera, running all the time, and the
-  picture is at the encoder's quality, not the camera's. Live view of such a
-  monitor has no audio yet.
+  picture is at the encoder's quality, not the camera's. Recordings and
+  live view of such a monitor have sound only with `output_audio`.
 
   Once a pipeline has a `privacy_mask`, `configure` refuses to let unmasked
   video out by accident:
