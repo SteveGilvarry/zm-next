@@ -207,8 +207,10 @@ the recording's 5 s `pre_roll_sec`. One man at the bus stop is found from 88.6 s
 at 91.6 s, and the recording starts before he was first seen. The rule brought back no event on the two
 clips without people. At the bus stop, D-FINE S takes a dark window with an awning for a person, 34 times in the first
 23 s and in five later spells. The first spell counts. In the later ones the window counts only while
-somebody passes it: a place where someone counted without ever moving has had its turn, until nothing
-was found there for an hour.
+somebody passes it: a place where someone counted without ever moving, and then wasn't there in more than
+5 looks and for 10 s, has had its turn, until nothing was found there for 10 minutes. When nobody looked, because
+nothing moved, the place has not had its turn. So somebody who works in one spot counts again each time they move, after at
+most 3 s.
 
 **One visit at a time.** The clips are too busy to show what happens on an empty street. So each annotated person or
 vehicle was cut out along their boxes and laid over a picture of the empty scene, with 10 s of nothing

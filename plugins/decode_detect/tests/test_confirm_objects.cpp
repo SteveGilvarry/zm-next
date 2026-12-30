@@ -100,6 +100,47 @@ TEST(ConfirmObjects, APersonFoundNowAndThenInOnePlaceDoesNot) {
     }
 }
 
+// Somebody who walks up and then works at a door: an arm goes out and back, the head goes
+// down, the feet stay where they are. The gate opens for five seconds of that at a time.
+TEST(ConfirmObjects, SomebodyWhoWorksInOneSpotStartsEachRecording) {
+    for (const double quiet : {8.0, 12.0, 30.0, 300.0}) {
+        ConfirmObjects confirm(3);
+        Watch w{confirm};
+        for (int i = 0; i < 20; ++i) w.look({person(100 + 14.0f * i)});
+        for (int burst = 0; burst < 8; ++burst) {
+            w.t += quiet;
+            int first = -1;
+            for (int i = 0; i < 25; ++i) {
+                const float arm = i % 10 < 5 ? 25.0f : 0.0f, head = i % 14 < 5 ? 20.0f : 0.0f;
+                if (!w.look({{0, 0.6f, 366, 300 + head, kPersonW + arm, kPersonH - head}})[0] && first < 0) first = i;
+            }
+            EXPECT_GE(first, 0) << quiet << " s, " << burst;
+            EXPECT_LE(first, 16) << "longer than the pre-roll allows";
+        }
+    }
+}
+
+// Some cameras do this all day.
+TEST(ConfirmObjects, ATimestampThatGoesBackALittleChangesNothing) {
+    ConfirmObjects confirm(3);
+    Watch w{confirm};
+    for (int i = 0; i < 20; ++i) w.look({person(100)});
+    for (int i = 0; i < 50; ++i) {
+        w.t -= i % 10 ? 0 : 0.25;
+        EXPECT_EQ(w.look({person(100)}), Marks({false})) << i;
+    }
+}
+
+TEST(ConfirmObjects, SomebodyWhoStandsThereCountsAgainWhenTheClockRestarts) {
+    ConfirmObjects confirm(3);
+    Watch w{confirm, 1000};
+    for (int i = 0; i < 20; ++i) w.look({person(100)});
+    w.t = 0;
+    Marks last;
+    for (int i = 0; i < 20; ++i) last = w.look({person(100)});
+    EXPECT_EQ(last, Marks({false}));
+}
+
 // Taken for a person as often as not. D-FINE S gave these boxes. It counts once, as nobody
 // can tell it from somebody who stands there, and then that place has had its alarm.
 TEST(ConfirmObjects, ALitWindowThatComesAndGoesCountsOnce) {
@@ -270,6 +311,16 @@ TEST(ConfirmObjects, AsksForAPersonUntilTheyCount) {
         EXPECT_TRUE(confirm.wants_another_look()) << i;
     }
     EXPECT_EQ(w.look({person(100)}), Marks({false}));
+    EXPECT_FALSE(confirm.wants_another_look());
+}
+
+// It can only count by moving, and the gate opens for that.
+TEST(ConfirmObjects, DoesntAskForSomebodyWhereAPlaceHadItsTurn) {
+    ConfirmObjects confirm(3);
+    Watch w{confirm};
+    for (int i = 0; i < 20; ++i) w.look({person(100)});
+    for (int i = 0; i < 60; ++i) w.look({});
+    for (int i = 0; i < 3; ++i) EXPECT_EQ(w.look({person(100)}), Marks({true}));
     EXPECT_FALSE(confirm.wants_another_look());
 }
 
