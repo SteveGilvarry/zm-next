@@ -104,6 +104,14 @@ TEST(MaskPlan, FixedRegionsStayCovered) {
     EXPECT_EQ(covered(m.frame(0)), 64);
 }
 
+TEST(MaskPlan, FixedRegionsAreBlackWhateverTheMode) {
+    Mask m(R"({"frame_w":16,"frame_h":16,"frames":[{"pts_usec":0,"boxes":[[8,8,8,8]]}]})",
+           R"(,"mode":"pixelate","blur_size":4,"units":"percent","regions":[[[0,0],[50,0],[50,50],[0,50]]])");
+    const auto luma = m.frame(0);
+    EXPECT_EQ(luma[0], 0);
+    EXPECT_EQ(luma[12 * kW + 12], 200) << "a box is pixelated";
+}
+
 TEST(MaskPlan, ABadPlanRefusesToStart) {
     for (const char* plan : {"", "{", R"({"frames":[]})", R"({"frame_w":16,"frame_h":0,"frames":[]})",
                              R"({"frame_w":16,"frame_h":16,"frames":[{"pts_usec":0}]})",

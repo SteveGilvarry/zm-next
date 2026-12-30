@@ -389,6 +389,8 @@ void privacy_mask_on_frame(zm_plugin_t* plugin, const void* buf, size_t size) {
 
     std::vector<zm::privacy::Rect> rects;
     MaskMode mode = ctx->mode;
+    // In a copy of a recording, `mode` is for what was found. Fixed regions are black.
+    const MaskMode regionMode = ctx->plan ? MaskMode::Black : ctx->mode;
     if (ctx->plan) {
         const auto& cover = ctx->plan->at(hdr->pts_usec);
         if (cover.all) {
@@ -434,13 +436,17 @@ void privacy_mask_on_frame(zm_plugin_t* plugin, const void* buf, size_t size) {
         std::vector<std::vector<zm::privacy::Pt>> halfPolys;
         for (const auto& poly : ctx->fittedRegions) halfPolys.push_back(zm::privacy::halve(poly));
         const int halfBlur = std::max(1, ctx->blurSize / 2);
-        maskPlane(mode, px, w, h, 1, rects, ctx->fittedRegions, ctx->blurSize, 0);
+        maskPlane(mode, px, w, h, 1, rects, {}, ctx->blurSize, 0);
+        maskPlane(regionMode, px, w, h, 1, {}, ctx->fittedRegions, ctx->blurSize, 0);
         uint8_t* u = px + static_cast<size_t>(w) * h;
-        maskPlane(mode, u, cw, chh, 1, halfRects, halfPolys, halfBlur, 128);
-        maskPlane(mode, u + static_cast<size_t>(cw) * chh, cw, chh, 1, halfRects, halfPolys, halfBlur, 128);
+        for (uint8_t* plane : {u, u + static_cast<size_t>(cw) * chh}) {
+            maskPlane(mode, plane, cw, chh, 1, halfRects, {}, halfBlur, 128);
+            maskPlane(regionMode, plane, cw, chh, 1, {}, halfPolys, halfBlur, 128);
+        }
     } else {
-        maskPlane(mode, px, w, h, layout == zm::privacy::Layout::Gray ? 1 : 3, rects, ctx->fittedRegions,
-                  ctx->blurSize, 0);
+        const int channels = layout == zm::privacy::Layout::Gray ? 1 : 3;
+        maskPlane(mode, px, w, h, channels, rects, {}, ctx->blurSize, 0);
+        maskPlane(regionMode, px, w, h, channels, {}, ctx->fittedRegions, ctx->blurSize, 0);
     }
 
     forwardFrame(ctx, copy.data(), copy.size());
