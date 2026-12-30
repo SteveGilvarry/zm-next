@@ -111,6 +111,12 @@ Plugin logging/event helpers (`zm_plugin_log_info`, `ZM_LOG_*` C++ macros, `zm_p
   rejects folders it can't use with a reason, and prints the result for `zm-core --catalog`. See
   "Plugin folders" in `docs/Worker_Control_Protocol.md` and
   `docs/superpowers/specs/2026-12-28-plugin-packaging-design.md` for the packaging plan.
+- **Plugin dev kit** (`cmake/ZmDevKit.cmake`, `sdk/`) — `cmake --install build --component devkit`
+  installs `zm_plugin.h`, `find_package(zm-next)` with `zm_plugin()`, the helper source
+  (`core/src/plugin_utils.cpp`, compiled into each out-of-tree plugin, so it must keep depending on
+  nothing but `zm_plugin.h`), the schema checker (`--plugin DIR` mode) and the template plugin
+  `sdk/template`. `DevKitTemplateTest` builds the template against the installed kit alone and runs
+  it in a worker. Author guide: `sdk/README.md`.
 
 ### Plugins (`plugins/`, each builds a `SHARED`/`MODULE` lib with `PREFIX ""`)
 

@@ -17,9 +17,19 @@
 # INSTALL_DESTINATION, when given, also installs the file there.
 cmake_minimum_required(VERSION 3.19)   # string(JSON)
 
+# Where the pieces are. These are the places in the zm-next tree; the installed
+# dev kit's zm-nextConfig.cmake sets all three before it includes this file.
 if(NOT DEFINED ZM_PLUGIN_HEADER)
     set(ZM_PLUGIN_HEADER "${CMAKE_CURRENT_LIST_DIR}/../core/include/zm_plugin.h")
 endif()
+if(NOT DEFINED ZM_PLUGIN_HELPER_SOURCE)
+    set(ZM_PLUGIN_HELPER_SOURCE "${CMAKE_CURRENT_LIST_DIR}/../core/src/plugin_utils.cpp")
+endif()
+if(NOT DEFINED ZM_PLUGIN_SCHEMA_CHECKER)
+    set(ZM_PLUGIN_SCHEMA_CHECKER "${CMAKE_CURRENT_LIST_DIR}/../tools/check_plugin_schemas.py")
+endif()
+set(ZM_PLUGIN_INSTALL_DIR "lib/zm-next/plugins-third-party" CACHE STRING
+    "Where zm_plugin() installs a plugin's folder, under the install prefix")
 
 function(zm_plugin_abi_version out)
     # Re-run CMake when the header changes, or an ABI bump would leave every
@@ -83,4 +93,97 @@ function(zm_write_plugin_json kind)
     if(ARG_INSTALL_DESTINATION)
         install(FILES "${_file}" DESTINATION "${ARG_INSTALL_DESTINATION}")
     endif()
+endfunction()
+
+# zm_plugin(<kind> SOURCES <file>... [VERSION <v>] [SCHEMA <file>]
+#           [REQUIRES <kind>...] [VENDOR <text>] [ZM_NEXT_MIN <v>])
+#
+# Builds a plugin outside the zm-next tree as a ready plugin folder:
+#
+#   <build>/<kind>/<kind>.so        (.dylib on macOS, .dll on Windows)
+#   <build>/<kind>/plugin.json
+#   <build>/<kind>/<kind>.schema.json   with SCHEMA
+#
+# Copy that folder into plugins-third-party beside zm-core, or `cmake --install`
+# it: the folder goes to <prefix>/${ZM_PLUGIN_INSTALL_DIR}/<kind>.
+#
+# The target is named <kind>; link what the plugin needs to it as usual. It is
+# compiled with hidden symbols, so only zm_plugin_init (ZM_PLUGIN_EXPORT) is
+# exported, and with the helpers behind zm_plugin_log_* and zm_plugin_publish_*
+# built in from source, so the plugin depends on no zm-next library.
+# SCHEMA must be named <kind>.schema.json. With a schema, the target
+# <kind>_check_schema runs zm-next's schema checker on the plugin's folder.
+function(zm_plugin kind)
+    cmake_parse_arguments(ARG "" "VERSION;SCHEMA;VENDOR;ZM_NEXT_MIN" "SOURCES;REQUIRES" ${ARGN})
+    if(ARG_UNPARSED_ARGUMENTS)
+        message(FATAL_ERROR "zm_plugin(${kind}): unknown arguments: ${ARG_UNPARSED_ARGUMENTS}")
+    endif()
+    if(NOT ARG_SOURCES)
+        message(FATAL_ERROR "zm_plugin(${kind}): SOURCES is required")
+    endif()
+    set(_dir "${CMAKE_CURRENT_BINARY_DIR}/${kind}")
+    set(_dest "${ZM_PLUGIN_INSTALL_DIR}/${kind}")
+
+    # SHARED on Apple so the file is <kind>.dylib, the name zm-core looks for.
+    if(APPLE)
+        add_library(${kind} SHARED ${ARG_SOURCES} "${ZM_PLUGIN_HELPER_SOURCE}")
+    else()
+        add_library(${kind} MODULE ${ARG_SOURCES} "${ZM_PLUGIN_HELPER_SOURCE}")
+    endif()
+    get_filename_component(_include "${ZM_PLUGIN_HEADER}" DIRECTORY)
+    target_include_directories(${kind} PRIVATE "${_include}")
+    target_compile_features(${kind} PRIVATE cxx_std_17)
+    set_target_properties(${kind} PROPERTIES
+        PREFIX "" OUTPUT_NAME "${kind}"
+        C_VISIBILITY_PRESET hidden CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON
+        POSITION_INDEPENDENT_CODE ON
+        LIBRARY_OUTPUT_DIRECTORY "${_dir}" RUNTIME_OUTPUT_DIRECTORY "${_dir}")
+    # A shared library the plugin brings with it is found in the plugin's own
+    # folder, built or installed. (Windows looks there without being told.)
+    if(APPLE)
+        set_target_properties(${kind} PROPERTIES BUILD_RPATH "@loader_path" INSTALL_RPATH "@loader_path")
+    elseif(UNIX)
+        set_target_properties(${kind} PROPERTIES BUILD_RPATH "\$ORIGIN" INSTALL_RPATH "\$ORIGIN")
+    endif()
+    # Visual Studio and Xcode would otherwise add a Debug/ or Release/ folder.
+    foreach(_config ${CMAKE_CONFIGURATION_TYPES})
+        string(TOUPPER "${_config}" _config)
+        set_target_properties(${kind} PROPERTIES
+            LIBRARY_OUTPUT_DIRECTORY_${_config} "${_dir}" RUNTIME_OUTPUT_DIRECTORY_${_config} "${_dir}")
+    endforeach()
+    install(TARGETS ${kind} LIBRARY DESTINATION "${_dest}" RUNTIME DESTINATION "${_dest}")
+
+    set(_json_args DIR "${_dir}" INSTALL_DESTINATION "${_dest}")
+    if(ARG_SCHEMA)
+        get_filename_component(_schema "${ARG_SCHEMA}" ABSOLUTE)
+        get_filename_component(_name "${_schema}" NAME)
+        if(NOT _name STREQUAL "${kind}.schema.json")
+            message(FATAL_ERROR "zm_plugin(${kind}): the schema must be named ${kind}.schema.json, not ${_name}")
+        endif()
+        configure_file("${_schema}" "${_dir}/${_name}" COPYONLY)
+        install(FILES "${_schema}" DESTINATION "${_dest}")
+        if(ARG_VERSION)
+            # One source for the number: zm-api shows the schema's, zm-core plugin.json's.
+            file(READ "${_schema}" _text)
+            string(JSON _schema_version ERROR_VARIABLE _err GET "${_text}" "x-plugin-version")
+            if(NOT _err AND NOT _schema_version STREQUAL ARG_VERSION)
+                message(FATAL_ERROR "zm_plugin(${kind}): VERSION ${ARG_VERSION} but ${_name} says "
+                                    "x-plugin-version ${_schema_version}; leave VERSION out")
+            endif()
+        endif()
+        list(APPEND _json_args SCHEMA "${_schema}")
+        find_package(Python3 COMPONENTS Interpreter QUIET)
+        if(Python3_Interpreter_FOUND AND EXISTS "${ZM_PLUGIN_SCHEMA_CHECKER}")
+            get_filename_component(_schema_dir "${_schema}" DIRECTORY)
+            add_custom_target(${kind}_check_schema
+                COMMAND ${Python3_EXECUTABLE} "${ZM_PLUGIN_SCHEMA_CHECKER}" --plugin "${_schema_dir}"
+                COMMENT "Checking ${_name} against the plugin's source" VERBATIM)
+        endif()
+    endif()
+    foreach(_arg VERSION VENDOR ZM_NEXT_MIN REQUIRES)
+        if(ARG_${_arg})
+            list(APPEND _json_args ${_arg} ${ARG_${_arg}})
+        endif()
+    endforeach()
+    zm_write_plugin_json(${kind} ${_json_args})
 endfunction()

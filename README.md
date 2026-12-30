@@ -226,6 +226,7 @@ gracefully when FFmpeg isn't on the host. See **[docs/End_To_End_Proof.md](docs/
 | [Two_Way_Audio.md](docs/Two_Way_Audio.md) | Talkback to camera speakers |
 | [ONVIF_Integration.md](docs/ONVIF_Integration.md) | Discovery / camera management (a control-plane concern) |
 | [Plugin_Logging_Standards.md](docs/Plugin_Logging_Standards.md) | Logging + event helpers for plugins |
+| [sdk/README.md](sdk/README.md) | Writing a plugin outside this tree: the dev kit, the template plugin, `zm_plugin()` |
 
 ## 🛠️ Repository layout
 

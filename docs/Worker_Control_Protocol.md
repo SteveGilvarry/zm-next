@@ -195,6 +195,9 @@ plugins/tracker/
  "zm_next_min": "0.2.0", "requires": ["decode_ffmpeg"], "vendor": "zm-next"}
 ```
 
+A plugin kept outside this tree is built into the same folder by the dev kit
+(`cmake --install build --component devkit`; guide in `sdk/README.md`).
+
 | Key | Required | Meaning |
 |---|---|---|
 | `kind` | yes | The plugin's name. It must be the folder's name: lower-case letters, digits and `_`. |

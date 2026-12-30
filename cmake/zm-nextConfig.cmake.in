@@ -1,0 +1,20 @@
+# zm-next plugin dev kit: what an out-of-tree plugin needs to build.
+#
+#   find_package(zm-next 0.2 REQUIRED)
+#   zm_plugin(my_plugin SOURCES my_plugin.cpp SCHEMA my_plugin.schema.json VENDOR "Me")
+#
+# Sets ZM_NEXT_VERSION, ZM_NEXT_PLUGIN_ABI (the plugin ABI this dev kit builds
+# for) and ZM_NEXT_TEMPLATE_DIR (a plugin to copy and start from). zm_plugin()
+# is described in ZmPlugin.cmake beside this file.
+@PACKAGE_INIT@
+
+set(ZM_NEXT_VERSION "@PROJECT_VERSION@")
+set_and_check(ZM_PLUGIN_HEADER "@PACKAGE_ZM_DEVKIT_INCLUDEDIR@/zm_plugin.h")
+set_and_check(ZM_PLUGIN_HELPER_SOURCE "@PACKAGE_ZM_DEVKIT_DATADIR@/plugin_utils.cpp")
+set_and_check(ZM_PLUGIN_SCHEMA_CHECKER "@PACKAGE_ZM_DEVKIT_DATADIR@/check_plugin_schemas.py")
+set_and_check(ZM_NEXT_TEMPLATE_DIR "@PACKAGE_ZM_DEVKIT_DATADIR@/template")
+
+include("${CMAKE_CURRENT_LIST_DIR}/ZmPlugin.cmake")
+zm_plugin_abi_version(ZM_NEXT_PLUGIN_ABI)
+
+check_required_components(zm-next)
