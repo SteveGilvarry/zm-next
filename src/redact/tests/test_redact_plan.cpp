@@ -44,6 +44,14 @@ int scan_number_at(const Scan& s, int frame, int track) {
         if (l.frame == frame && l.track == track) return l.number;
     return 0;
 }
+// Every number the tracker's id has: a person chose them all.
+std::set<int> numbers_of(Scan& s, int track) {
+    number_tracks(s, {});
+    std::set<int> numbers;
+    for (const auto& l : s.looks)
+        if (l.track == track && l.number > 0) numbers.insert(l.number);
+    return numbers;
+}
 std::vector<Cover> plan(Scan& s, const Choice& c) {
     number_tracks(s, {});
     return plan_cover(s, c, {});
@@ -192,7 +200,6 @@ TEST(RedactPlan, ASecondBoxOnTheKeptPersonDoesNotHideThem) {
     EXPECT_FALSE(covers(out[15], 140, 400));
 }
 
-// The tracker joins boxes only from the third one on.
 // Someone else went out of sight here. That they may still be here is a guess, and
 // the detector sees nobody but the kept person in this place.
 TEST(RedactPlan, AGuessAboutSomeoneElseDoesNotHideTheKeptPerson) {
@@ -217,6 +224,123 @@ TEST(RedactPlan, TheKeptPersonUnderTheirOtherNumberDoesNotHideThem) {
     const auto out = plan_cover(s, people({scan_number_at(s, 35, 2)}), {});
     EXPECT_FALSE(covers(out[35], 540, 400));
     EXPECT_TRUE(covers(out[10], {500, 300, 80, 200}));
+}
+
+// Someone walks past the kept person, and the detector loses them while they are in front.
+TEST(RedactPlan, SomeoneWhoWalksPastTheKeptPersonStaysCovered) {
+    Scan s = empty_scan(60);
+    walk(s, 1, 0, 59, 500, 300, 0);
+    walk(s, 2, 0, 19, 0, 300, 20);      // to 380, 40 before the kept person
+    walk(s, 2, 32, 45, 640, 300, 20);   // and 60 after them
+    in_order(s);
+    const auto out = plan(s, people(numbers_of(s, 1)));
+    for (int f = 20; f < 32; ++f) EXPECT_TRUE(covers(out[f], {20.f * f, 300, 80, 200})) << f;
+    EXPECT_FALSE(covers(out[59], 540, 400)) << "the kept person shows again";
+}
+
+TEST(RedactPlan, SomeoneWhoWalksPastUnderAnotherNumberStaysCovered) {
+    Scan s = empty_scan(60);
+    walk(s, 1, 0, 59, 500, 300, 0);
+    walk(s, 2, 0, 14, 0, 300, 20);      // to 280, further off than half their height
+    walk(s, 3, 34, 45, 680, 300, 20);
+    in_order(s);
+    const auto out = plan(s, people(numbers_of(s, 1)));
+    for (int f = 15; f < 34; ++f) EXPECT_TRUE(covers(out[f], {20.f * f, 300, 80, 200})) << f;
+}
+
+// They can stand in front of the kept person for as long as they like.
+TEST(RedactPlan, SomeoneLostBesideTheKeptPersonIsCoveredUntilSeenAgain) {
+    for (const float before : {3.f, 20.f, 40.f, 90.f}) {
+        Scan s = empty_scan(400);
+        walk(s, 1, 0, 399, 500, 300, 0);
+        walk(s, 2, 0, 19, 420 - before - 380, 300, 20);
+        walk(s, 3, 300, 340, 590, 300, 20);   // here they come out again
+        in_order(s);
+        const auto out = plan(s, people(numbers_of(s, 1)));
+        for (int f = 20; f < 300; ++f) EXPECT_TRUE(covers(out[f], {500, 300, 80, 200})) << before << " " << f;
+        EXPECT_FALSE(covers(out[320], 510, 400)) << "seen again, so they are not here";
+    }
+}
+
+TEST(RedactPlan, SomeoneFirstSeenBesideTheKeptPersonIsCoveredBefore) {
+    Scan s = empty_scan(400);
+    walk(s, 1, 0, 399, 500, 300, 0);
+    walk(s, 2, 300, 330, 560, 300, 20);
+    in_order(s);
+    const auto out = plan(s, people(numbers_of(s, 1)));
+    for (int f = 0; f < 300; ++f) EXPECT_TRUE(covers(out[f], {500, 300, 80, 200})) << f;
+}
+
+TEST(RedactPlan, TheKeptPersonShowsOnceTheyHaveMovedAwayFromWhereSomeoneWasLost) {
+    Scan s = empty_scan(300);
+    walk(s, 1, 0, 199, 300, 300, 0);
+    walk(s, 1, 200, 240, 300, 300, 12);
+    walk(s, 2, 0, 19, 390, 300, 0);
+    in_order(s);
+    const auto out = plan(s, people(numbers_of(s, 1)));
+    EXPECT_TRUE(covers(out[190], {300, 300, 80, 200}));
+    EXPECT_FALSE(covers(out[240], 300 + 40 * 12 + 40, 400));
+}
+
+// A child in front of a parent: the parent does not leave them behind by walking on.
+TEST(RedactPlan, SomeoneWhoWalksWithTheKeptPersonIsNotLeftBehind) {
+    Scan s = empty_scan(80);
+    walk(s, 1, 0, 79, 100, 300, 10);
+    for (int f = 0; f < 20; ++f) s.looks.push_back({f, Kind::Person, 2, {130 + 10.f * f, 400, 40, 100}, 0.8f, 0});
+    in_order(s);
+    const auto out = plan(s, people(numbers_of(s, 1)));
+    for (int f = 20; f < 80; ++f) EXPECT_TRUE(covers(out[f], {100 + 10.f * f, 300, 80, 200})) << f;
+}
+
+TEST(RedactPlan, SomeoneWhoLeftThePictureIsNotBesideTheKeptPerson) {
+    Scan s = empty_scan(150);
+    walk(s, 1, 0, 149, 90, 300, 0);
+    walk(s, 2, 0, 20, 400, 480, -20);   // out at the left edge, past the kept person's feet
+    in_order(s);
+    const auto out = plan(s, people(numbers_of(s, 1)));
+    EXPECT_TRUE(covers(out[30], 130, 495));
+    EXPECT_FALSE(covers(out[60], 130, 495));
+}
+
+// Two people were lost, and one box came back under a number of its own. The other one
+// can be in front of them.
+TEST(RedactPlan, WhoComesOutOfACrossingAloneIsCovered) {
+    Scan s = empty_scan(200);
+    walk(s, 1, 0, 19, 500, 300, 0);
+    walk(s, 2, 0, 19, 60, 300, 20);
+    walk(s, 3, 24, 150, 495, 300, 0);
+    walk(s, 4, 151, 199, 495, 300, 0);   // and the same person again, later: nobody was there then
+    in_order(s);
+    const auto out = plan(s, people(numbers_of(s, 3)));
+    for (int f = 24; f < 150; ++f) EXPECT_TRUE(covers(out[f], {495, 300, 80, 200})) << f;
+    EXPECT_FALSE(covers(plan(s, people(numbers_of(s, 4)))[190], 530, 400));
+}
+
+// The tracker can give a standing person's number to whoever stops in front of them.
+TEST(RedactPlan, ANumberDoesNotMoveToSomeoneWhoWasJustLostThere) {
+    for (const int unseen : {0, 2, 5}) {
+        Scan s = empty_scan(200);
+        walk(s, 1, 0, 40, 500, 300, 0);
+        walk(s, 2, 21, 40 - unseen, 80, 300, 20);   // at 460 on frame 40
+        walk(s, 1, 41, 199, 498, 302, 0);           // from here it is the other one
+        in_order(s);
+        number_tracks(s, {});
+        const int before = scan_number_at(s, 5, 1);
+        ASSERT_GT(before, 0);
+        EXPECT_NE(scan_number_at(s, 50, 1), before) << unseen;
+        EXPECT_NE(scan_number_at(s, 150, 1), before) << unseen;
+        const auto out = plan_cover(s, people({before}), {});
+        for (int f = 41; f < 200; ++f) EXPECT_TRUE(covers(out[f], {498, 302, 80, 200})) << unseen << " " << f;
+    }
+}
+
+TEST(RedactPlan, ANumberOutlastsSomeoneNearbyWhoIsMissedOnce) {
+    Scan s = empty_scan(100);
+    walk(s, 1, 0, 99, 500, 300, 0);
+    walk(s, 2, 0, 40, 600, 300, 0);
+    walk(s, 2, 43, 99, 600, 300, 0);
+    in_order(s);
+    EXPECT_EQ(number_tracks(s, {}).size(), 2u);
 }
 
 TEST(RedactPlan, SomeoneLostBehindTheKeptPersonStaysCovered) {
@@ -244,17 +368,18 @@ TEST(RedactPlan, AWeakBoxOnTheKeptPersonDoesNotHoldOffAGuess) {
 TEST(RedactPlan, SaysHowMuchOfTheKeptPersonShows) {
     Scan s = empty_scan(60);
     walk(s, 1, 0, 19, 100, 300, 0);
-    walk(s, 2, 10, 19, 140, 300, 0);   // the right half of them, for half the time
+    walk(s, 2, 0, 19, 140, 300, 0);   // the right half of them
     in_order(s);
     const auto tracks = number_tracks(s, {});
     Rules exact;
     exact.pad = exact.pad_least = exact.spread = 0;
     exact.extend = exact.extend_edge = exact.extend_brief = 0;
     ASSERT_EQ(tracks[0].kind, Kind::Person);
-    EXPECT_NEAR(share_shown(s, tracks[0], plan_cover(s, people({1}), exact)), 0.75, 0.05);
+    EXPECT_NEAR(share_shown(s, tracks[0], plan_cover(s, people({1}), exact)), 0.5, 0.05);
     EXPECT_EQ(share_shown(s, tracks[0], plan_cover(s, people(), exact)), 0);
 }
 
+// The tracker joins boxes only from the third one on.
 TEST(RedactPlan, TheFirstBoxesBelongToTheTrackTheyLeadInto) {
     Scan s = empty_scan(60);
     walk(s, 0, 30, 31, 100, 300, 0);
@@ -331,7 +456,21 @@ TEST(RedactPlan, PeopleInAMovingVehicleAreCoveredByItsWindows) {
     Choice c = people();
     c.occupants = false;
     EXPECT_TRUE(plan(s, c)[20].boxes.empty());
-    EXPECT_FALSE(covers(plan(s, people({2}))[20], 450, 350)) << "the kept vehicle shows";
+}
+
+// Whoever chose the car may not have seen that someone sits in it.
+TEST(RedactPlan, TheWindowsOfAKeptVehicleStayCovered) {
+    Scan s = empty_scan(60);
+    for (int f = 10; f <= 30; ++f) s.looks.push_back({f, Kind::Vehicle, 1, {100.f + 20 * (f - 10), 300, 300, 200}, 0.8f, 0});
+    for (const bool vehicles : {false, true}) {
+        Choice c = people({1});
+        c.vehicles = vehicles;
+        const auto out = plan(s, c);
+        for (const int f : {8, 10, 20, 30, 32}) EXPECT_TRUE(covers(out[f], {100.f + 20 * (f - 10), 300, 300, 120})) << f;
+        EXPECT_FALSE(covers(out[20], 450, 490)) << "the rest of it shows";
+        c.occupants = false;
+        EXPECT_TRUE(plan(s, c)[20].boxes.empty());
+    }
 }
 
 TEST(RedactPlan, ARiderIsCoveredAboveTheCycle) {
