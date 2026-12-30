@@ -29,8 +29,8 @@ zm-redact job.json      # or - to read the job from stdin
    copy. If it is sure of someone who is mostly in the open and not a kept one, they are covered too,
    five seconds either way, and the copy is made and checked again. That is not always a person: a
    detector can see one in a thing that stands there, or in the black shapes. The job fails if it finds
-   someone in many places (more than one for every ten pictures it looks at), because then the plan is
-   wrong, or if it still finds someone in the third copy.
+   someone in many places and on more than a tenth of the pictures, because then the plan is wrong, or
+   if it still finds someone in the third copy.
 
 The copy gets its name only after both checks. If any step fails, the job fails and leaves no copy. The
 same goes when the program is told to stop.
@@ -69,10 +69,10 @@ table counts frames with a person in them, and those where more than 2% of someo
 | | D-FINE S | YOLOX S | YOLO26 n |
 |---|---|---|---|
 | YOLOX X finds someone, score 0.5 or more (5696 frames) | 0 | 1 | 1 |
-| YOLOX X, score 0.3 or more (5854) | 3 | 16 | 34 |
+| YOLOX X, score 0.3 or more (5854) | 2 | 16 | 34 |
 | D-FINE X finds someone, score 0.6 or more (5656) | 0 | 14 | 19 |
-| D-FINE X, score 0.4 or more (6242) | 36 | 111 | 146 |
-| Share of the picture covered, 8 clips with people | 31% | 27% | 24% |
+| D-FINE X, score 0.4 or more (6242) | 41 | 94 | 146 |
+| Share of the picture covered, 8 clips with people | 29% | 27% | 24% |
 
 A person that all of these models miss is not in the table.
 
