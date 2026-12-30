@@ -78,13 +78,17 @@ static inline void zm_frame_analysed(const zm_host_api_t* host, void* host_ctx) 
     if (host && host->frame_analysed) host->frame_analysed(host_ctx);
 }
 
+// zm_frame_hdr_t::flags of a compressed video packet.
+#define ZM_FLAG_KEYFRAME 1u
+#define ZM_FLAG_HIDDEN 2u      // the file says to decode it but not to show it, as others need it
+
 // Frame header prefixed to each media packet/frame
 typedef struct zm_frame_hdr_s {
     uint32_t stream_id;        // Stream identifier (0=first video, 1=second video, etc.)
     uint32_t hw_type;          // 0=CPU, 1=CUDA, 2=VAAPI, 3=VTB
     uint64_t handle;           // CPU: packet data pointer; GPU: surface ID
     uint32_t bytes;            // For CPU: size of packet following this header
-    uint32_t flags;            // Keyframe flag, etc.
+    uint32_t flags;            // ZM_FLAG_KEYFRAME | ZM_FLAG_HIDDEN
     uint64_t pts_usec;         // Presentation timestamp in microseconds
 } zm_frame_hdr_t;
 

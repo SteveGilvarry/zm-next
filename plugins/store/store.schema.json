@@ -85,6 +85,15 @@
       "x-advanced": true,
       "x-unit": "s"
     },
+    "max_gap_secs": {
+      "type": "integer",
+      "title": "Longest pause within a file",
+      "default": 10,
+      "minimum": 1,
+      "description": "When the video stops for longer than this, the next picture starts a new file.",
+      "x-advanced": true,
+      "x-unit": "s"
+    },
     "trigger_types": {
       "type": "array",
       "title": "Events that start a recording",

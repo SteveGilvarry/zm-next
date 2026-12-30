@@ -103,7 +103,7 @@
     "plan": {
       "type": "string",
       "title": "Plan file",
-      "description": "Only for a recording: a file that says what to hide on each picture. A picture it leaves out is hidden whole.",
+      "description": "Only for a recording: a file that says what to hide on each picture. A picture it leaves out is hidden whole. Fixed areas are then always black.",
       "default": "",
       "x-server": true,
       "$comment": "Written by zm-redact. The format is in mask_plan.hpp."

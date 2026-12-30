@@ -537,12 +537,12 @@ model name.
   `continuous`), `root`, `monitor_id`, `stream_filter` (the one stream recorded;
   empty = the largest; triggers from any stream count), `allow_unmasked`
   (false; see **privacy_mask**). Continuous: `max_secs` (300,
-  segment rotation). Event/both: `pre_roll_sec` (5), `post_roll_sec` (10),
+  segment rotation). `max_gap_secs` (10; a longer pause starts a new file). Event/both: `pre_roll_sec` (5), `post_roll_sec` (10),
   `trigger_types` (["motion","detection","audio_event","tracked_detection"]; a forced alarm from the worker's `trigger` command always records),
   `max_buffer_sec` (15). Each clip/segment is a ZM event assigned an id by zm-api
   via the recording_opening → assign_recording → EventClip handshake.
   A clip ends early, and the next starts at the following keyframe, when the
-  camera's time jumps (more than 2 s back or 10 s ahead), its picture size or codec
+  camera's time jumps (more than 2 s back or `max_gap_secs` ahead), its picture size or codec
   changes, or the file can't be written. In the last case the EventClip carries
   `error`, a `recording_failed` event (`path`, `error`, `retry_in_sec`) says that
   nothing is being saved, and recording is tried again every 5 s.
