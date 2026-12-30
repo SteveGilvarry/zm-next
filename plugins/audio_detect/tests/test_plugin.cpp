@@ -174,6 +174,57 @@ TEST(AudioDetectPlugin, AWindowTooShortForOneSpectrumIsLengthened) {
     EXPECT_FALSE(h.published.empty()) << h.logs;
 }
 
+// The loudest_band models with the name of band 22, the loudest at 1 kHz, changed.
+json namedBand22(const std::string& name) {
+    auto cfg = config("ced", "loudest_band_3d.onnx");
+    cfg["labels"] = json::array();
+    for (int i = 0; i < 64; ++i) cfg["labels"].push_back(i == 22 ? name : "band " + std::to_string(i));
+    return cfg;
+}
+
+TEST(AudioDetectPlugin, SilenceIsNotReportedUnlessAskedFor) {
+    for (bool wanted : {false, true}) {
+        Host h;
+        auto cfg = namedBand22("Silence");
+        cfg["conf_threshold"] = 30.0;   // decibels here; only band 22 is this loud
+        if (wanted) cfg["ignore"] = json::array();
+        ASSERT_TRUE(h.start(cfg));
+        h.tone(1000, 16000, 1, 1);
+        ASSERT_EQ(h.published.size(), wanted ? 1u : 0u) << h.logs;
+        if (wanted) EXPECT_EQ(h.published[0]["events"][0]["label"], "Silence");
+    }
+}
+
+TEST(AudioDetectPlugin, AnIgnoredSoundLeavesRoomForTheNextBest) {
+    Host h;
+    auto cfg = namedBand22("Silence");   // top_k is 1
+    ASSERT_TRUE(h.start(cfg));
+    h.tone(1000, 16000, 1, 1);
+    ASSERT_EQ(h.published.size(), 1u) << h.logs;
+    ASSERT_EQ(h.published[0]["events"].size(), 1u);
+    EXPECT_EQ(h.published[0]["events"][0]["label"], "band 21");
+}
+
+TEST(AudioDetectPlugin, WarnsOnceAboutAnIgnoredNameTheModelDoesNotHave) {
+    Host h;
+    auto cfg = config("ced", "loudest_band_3d.onnx");
+    cfg["ignore"] = {"Crying", "Scilence"};
+    ASSERT_TRUE(h.start(cfg));
+    h.tone(1000, 16000, 1, 2);
+    EXPECT_EQ(h.logged("Scilence"), 1) << h.logs;
+    EXPECT_EQ(h.logged("Crying"), 0) << h.logs;
+    for (const auto& e : h.published) EXPECT_NE(e["events"][0]["label"], "Crying");
+}
+
+// Nobody asked for Silence to be ignored, so there is nothing to correct.
+TEST(AudioDetectPlugin, DoesNotWarnThatAModelHasNoSilence) {
+    Host h;
+    ASSERT_TRUE(h.start(namedBand22("a tone")));
+    h.tone(1000, 16000, 1, 1);
+    EXPECT_EQ(h.published.size(), 1u);
+    EXPECT_EQ(h.logged("Silence"), 0) << h.logs;
+}
+
 // Main and sub stream of one camera, both with sound.
 TEST(AudioDetectPlugin, ListensToOneStreamWhenTwoCarrySound) {
     Host h;

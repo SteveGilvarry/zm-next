@@ -314,7 +314,8 @@ optional with the defaults shown. Common keys:
 - **audio_detect** — `model_path`, `codec` ("aac"), `audio_stream_id` (-1=the first with sound),
   `sample_rate` (16000), `window_sec` (1.0), `hop_sec` (0.5),
   `conf_threshold` (0.4), `top_k` (3), `labels` (empty = AudioSet's 527 names if the model has that
-  many outputs). `input_type` is what the ONNX file takes:
+  many outputs), `ignore` (["Silence"]; names never reported, spelled as in `labels`, [] = none).
+  `input_type` is what the ONNX file takes:
   - `waveform` (default): the sound itself. YAMNet, and the CED files its authors publish.
   - `ced`: CED's spectrogram, `[1, 64, frames]`, for a CED file exported without its front end.
   - `efficientat`: EfficientAT's spectrogram, `[1, 1, 128, frames]`. Its own code outputs logits, so
@@ -332,9 +333,9 @@ optional with the defaults shown. Common keys:
   ```
 
   Two seconds tells sounds apart better than one. Above 10.1 seconds the file fails.
-  - CED also names everyday sounds, and `Silence`, `Music` and `Speech` often pass the threshold.
-    Don't record on `audio_event`, which `store` does unless you set `trigger_types`. Use a `sound`
-    rule in `analytics_rules` and record on `analytics`.
+  - In event mode `store` records on every `audio_event` unless you set `trigger_types`. CED also
+    names speech and music. To record only some sounds, use a `sound` rule in `analytics_rules` and
+    record on `analytics`.
   - The names are in `plugins/audio_detect/audioset_labels.hpp`. Useful ones: `Screaming`, `Shout`,
     `Glass`, `Shatter`, `Smash`, `Gunshot`, `Explosion`, `Fire alarm`, `Smoke detector`,
     `Car alarm`, `Siren`, `Dog`, `Baby cry`.

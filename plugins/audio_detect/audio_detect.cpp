@@ -69,6 +69,9 @@ struct AudioDetectCtx {
     float confThreshold = 0.4f;
     int topK = 3;
     std::vector<std::string> labels; // class index -> label; empty -> AudioSet's or class_<id>
+    std::vector<std::string> ignore{"Silence"};  // labels never reported
+    bool ignoreFromConfig = false;
+    std::vector<bool> ignored;       // `ignore` by class index; empty until the class count is known
 
     // Input front-end: "waveform" (YAMNet-style, raw samples) or a log-mel
     // spectrogram, for which `mel` is built in start() and runWindow() feeds
@@ -121,6 +124,24 @@ const char* labelName(const AudioDetectCtx* ctx, int id, size_t numClasses, std:
     }
     scratch = "class_" + std::to_string(id);
     return scratch.c_str();
+}
+
+// Find the classes `ignore` names, once the model's class count is known.
+void resolveIgnored(AudioDetectCtx* ctx, size_t numClasses) {
+    if (!ctx->ignored.empty()) return;
+    ctx->ignored.assign(numClasses, false);
+    for (const auto& name : ctx->ignore) {
+        bool found = false;
+        std::string scratch;
+        for (size_t i = 0; i < numClasses; ++i) {
+            if (name != labelName(ctx, static_cast<int>(i), numClasses, scratch)) continue;
+            ctx->ignored[i] = found = true;
+        }
+        // The default may well name a sound this model doesn't have.
+        if (!found && ctx->ignoreFromConfig)
+            ZM_LOG_WARN("audio_detect: ignore: the model has no sound named '%s'; names must match exactly",
+                        name.c_str());
+    }
 }
 
 void forwardFrame(AudioDetectCtx* ctx, const void* buf, size_t size) {
@@ -371,8 +392,9 @@ void runWindow(AudioDetectCtx* ctx, const zm_frame_hdr_t* hdr) {
         }
         if (numClasses == 0) return;
 
-        auto top = zm::audio::top_k_above_threshold(out, numClasses,
-                                                    ctx->confThreshold, ctx->topK);
+        resolveIgnored(ctx, numClasses);
+        auto top = zm::audio::top_k_above_threshold(out, numClasses, ctx->confThreshold,
+                                                    ctx->topK, ctx->ignored);
         if (!top.empty()) {
             json events = json::array();
             for (const auto& [idx, score] : top) {
@@ -435,6 +457,10 @@ static int audio_detect_start(zm_plugin_t* plugin, zm_host_api_t* host,
             ctx->topK = j.value("top_k", 3);
             if (j.contains("labels") && j["labels"].is_array())
                 ctx->labels = j["labels"].get<std::vector<std::string>>();
+            if (j.contains("ignore") && j["ignore"].is_array()) {
+                ctx->ignore = j["ignore"].get<std::vector<std::string>>();
+                ctx->ignoreFromConfig = true;
+            }
             const auto inputType = j.value("input_type", std::string("waveform"));
             ctx->useLogMel = inputType != "waveform";
             ctx->melCfg.sample_rate = ctx->sampleRate;
@@ -528,6 +554,11 @@ static int audio_detect_start(zm_plugin_t* plugin, zm_host_api_t* host,
             auto tensorInfo = typeInfo.GetTensorTypeAndShapeInfo();
             ctx->inputRank = static_cast<int64_t>(tensorInfo.GetShape().size());
             if (!ctx->useLogMel && ctx->inputRank != 2) ctx->inputRank = 1;
+
+            // A bad name in `ignore` shows now, unless the model leaves its class count open.
+            const auto outShape = ctx->session->GetOutputTypeInfo(0).GetTensorTypeAndShapeInfo().GetShape();
+            if (!outShape.empty() && outShape.back() > 0)
+                resolveIgnored(ctx, static_cast<size_t>(outShape.back()));
 
             ZM_LOG_INFO("audio_detect: loaded model '%s' (input='%s' output='%s' "
                         "rank=%lld sr=%d win=%zu hop=%zu)",

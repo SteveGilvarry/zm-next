@@ -17,9 +17,11 @@ namespace audio {
 
 // Returns the top-k (index, score) pairs above conf_threshold, sorted by score
 // descending. If top_k <= 0 or count == 0 or scores == nullptr, returns empty.
+// Classes marked in `skip` (by index; may be shorter) are left out before the cut.
 inline std::vector<std::pair<int, float>>
 top_k_above_threshold(const float* scores, std::size_t count,
-                      float conf_threshold, int top_k) {
+                      float conf_threshold, int top_k,
+                      const std::vector<bool>& skip = {}) {
     std::vector<std::pair<int, float>> result;
     if (!scores || count == 0 || top_k <= 0) {
         return result;
@@ -28,7 +30,7 @@ top_k_above_threshold(const float* scores, std::size_t count,
     // Collect everything at/above threshold.
     result.reserve(count);
     for (std::size_t i = 0; i < count; ++i) {
-        if (scores[i] >= conf_threshold) {
+        if (scores[i] >= conf_threshold && !(i < skip.size() && skip[i])) {
             result.emplace_back(static_cast<int>(i), scores[i]);
         }
     }

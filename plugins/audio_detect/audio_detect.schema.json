@@ -45,6 +45,17 @@
       "description": "Names of the model's classes, in order. Leave empty for a model with AudioSet's 527 classes.",
       "$comment": "Empty: AudioSet's names (audioset_labels.hpp) if the model has 527 outputs, else class_<index>."
     },
+    "ignore": {
+      "type": "array",
+      "title": "Sounds to ignore",
+      "items": {
+        "type": "string"
+      },
+      "default": [
+        "Silence"
+      ],
+      "description": "Sounds never reported, by name. Empty reports everything the model names."
+    },
     "top_k": {
       "type": "integer",
       "title": "Most sounds per event",
