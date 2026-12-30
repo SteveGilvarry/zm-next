@@ -584,7 +584,9 @@ model name.
   segment rotation). `max_gap_secs` (10; a longer pause starts a new file). Event/both: `pre_roll_sec` (5), `post_roll_sec` (10),
   `trigger_types` (["motion","detection","audio_event","tracked_detection"]; a forced alarm from the worker's `trigger` command always records),
   `max_buffer_sec` (15). Each clip/segment is a ZM event assigned an id by zm-api
-  via the recording_opening → assign_recording → EventClip handshake.
+  via the recording_opening → assign_recording → EventClip handshake. recording_opening
+  carries `pre_roll_sec`, how much of the clip was recorded before that message, so the
+  clip starts that much earlier.
   A clip ends early, and the next starts at the following keyframe, when the
   camera's time jumps (more than 2 s back or `max_gap_secs` ahead), its picture size or codec
   changes, or the file can't be written. In the last case the EventClip carries

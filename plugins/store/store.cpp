@@ -724,9 +724,12 @@ bool open_recording(StoreState* st, uint32_t stream_id, const std::string& cause
 
     // Ask zm-api to allocate the ZM event id + target path.
     if (st->host && st->host->publish_evt) {
+        // The file starts at the first keyframe of the pre-roll, not now.
+        const int64_t before = st->have_start ? st->newest_pts - st->start_ts : 0;
         json req = {{"event", "RecordingOpening"},
                     {"clip_token", st->current_clip_token},
-                    {"trigger", cause}};
+                    {"trigger", cause},
+                    {"pre_roll_sec", std::max<int64_t>(before, 0) / 1e6}};
         st->host->publish_evt(st->host_ctx, req.dump().c_str());
     }
     slog(st, ZM_LOG_INFO, "store: recording_opening token=%s cause=%s",
