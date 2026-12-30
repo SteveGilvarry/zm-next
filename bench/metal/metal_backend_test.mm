@@ -40,7 +40,7 @@ int main(int argc, char** argv) {
     auto be = zm::hw::make_backend("metal");
     if (!be) { fprintf(stderr, "make_backend(\"metal\") returned null\n"); return 1; }
     printf("backend: %s\n", be->name());
-    if (!be->load_model(model, 640)) { fprintf(stderr, "load_model failed\n"); return 1; }
+    if (!be->load_model({model, 640, ""})) { fprintf(stderr, "load_model failed\n"); return 1; }
     printf("model loaded: %s\n", model);
 
     // --- decode a VideoToolbox frame ---

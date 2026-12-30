@@ -42,7 +42,8 @@
 
 #if defined(ZM_WITH_OPENVINO)
 
-#include "detect_postprocess.hpp"   // zm::detect::Box / Letterbox / decode_nms_free / compute_letterbox
+#include "detect_model.hpp"         // zm::detect::identify_model / normalise / decode_output
+#include "detect_postprocess.hpp"   // zm::detect::Box / Letterbox / compute_letterbox
 #include <algorithm>
 #include <cstdlib>                  // getenv (ZM_OV_DEVICE override)
 #include <cstring>
@@ -91,17 +92,17 @@ inline bool is_intel_hw(const AVFrame* f) {
 
 // ── OpenVINO model wrapper ──────────────────────────────────────────────────────
 //
-// One ov::Core per process; one compiled model per (path, net, device). Mirrors the
+// One ov::Core per process; one compiled model per (path, net, format, device). Mirrors the
 // role of zm::detect::InferenceEngine on the CUDA path, but kept private here so we
 // don't entangle the shared ORT engine with the OV runtime.
 class OvModel {
 public:
-    static OvModel& get(const std::string& path, int net) {
+    static OvModel& get(const zm::detect::ModelRef& ref) {
         static std::mutex mtx;
         static std::unique_ptr<OvModel> inst;
         std::lock_guard<std::mutex> lk(mtx);
-        if (!inst || inst->path_ != path || inst->net_ != net)
-            inst = std::unique_ptr<OvModel>(new OvModel(path, net));
+        if (!inst || !(inst->ref_ == ref))
+            inst = std::unique_ptr<OvModel>(new OvModel(ref));
         return *inst;
     }
 
@@ -114,39 +115,60 @@ public:
         // the remote tensor reports matches the model's expected input.
         ov::InferRequest req = compiled_.create_infer_request();
 
-        const ov::Shape in_shape{1, 3, static_cast<size_t>(net_), static_cast<size_t>(net_)};
+        const ov::Shape in_shape{1, 3, static_cast<size_t>(model_.net), static_cast<size_t>(model_.net)};
+        std::vector<float> own;   // the picture as this model wants it
+        if (!model_.norm.identity()) {
+            own.resize(ov::shape_size(in_shape));
+            zm::detect::normalise(model_.norm, chw, model_.net, own.data());
+            chw = own.data();
+        }
         // The host CHW buffer is owned by the caller (thread-local in preprocess()),
         // and we consume it synchronously below, so wrapping it (no copy) is safe.
         ov::Tensor in(ov::element::f32, in_shape, const_cast<float*>(chw));
-        req.set_input_tensor(in);
+        req.set_tensor(model_.image_input, in);
+        int64_t size[2] = {model_.net, model_.net};
+        if (!model_.size_input.empty()) req.set_tensor(model_.size_input, ov::Tensor(ov::element::i64, ov::Shape{1, 2}, size));
 
         req.infer();
 
-        const ov::Tensor out = req.get_output_tensor();
-        // Expect a YOLO26-style NMS-free output [1, num, 6] = (x1,y1,x2,y2,conf,cls).
-        // TODO(intel): confirm the exported model is NMS-free with this exact layout;
-        // some OV-optimized exports transpose to [1,6,num] or keep a raw [1,N,85]
-        // YOLO head that still needs NMS. decode_nms_free assumes [num,6] row-major.
-        const ov::Shape os = out.get_shape();
-        int num = 0;
-        if (os.size() == 3 && os[2] == 6) num = static_cast<int>(os[1]);
-        else if (os.size() == 2 && os[1] == 6) num = static_cast<int>(os[0]);
-        else {
-            // Unknown layout — refuse rather than mis-decode.
-            // TODO(intel): add a transpose/NMS branch here for the model you ship.
-            return {};
+        std::vector<ov::Tensor> tensors;
+        std::vector<zm::detect::OutputView> views;
+        for (const auto& name : model_.outputs) {
+            tensors.push_back(req.get_tensor(name));
+            const ov::Tensor& t = tensors.back();
+            zm::detect::OutputView v;
+            const ov::Shape shape = t.get_shape();
+            v.shape.assign(shape.begin(), shape.end());
+            if (t.get_element_type() == ov::element::f32) v.f = t.data<const float>();
+            if (t.get_element_type() == ov::element::i64) v.i = t.data<const int64_t>();
+            views.push_back(std::move(v));
         }
-        const float* data = out.data<const float>();
-        return zm::detect::decode_nms_free(data, num, lb, conf, allow);
+        return zm::detect::decode_output(model_, views, 0, lb, conf, allow);
     }
 
 private:
-    OvModel(const std::string& path, int net) : path_(path), net_(net) {
+    explicit OvModel(const zm::detect::ModelRef& ref) : ref_(ref) {
         // read_model on the ONNX directly — OpenVINO has a native ONNX front-end, so
         // no separate IR (.xml/.bin) conversion is required.
-        std::shared_ptr<ov::Model> model = core_.read_model(path);
+        std::shared_ptr<ov::Model> model = core_.read_model(ref.path);
         // TODO(intel): if the model has a dynamic input, reshape to {1,3,net,net} here
         // (model->reshape(...)) so the GPU plugin can compile a static-shape kernel.
+        zm::detect::ModelDesc d;
+        const auto describe = [](const ov::Output<ov::Node>& port) {
+            zm::detect::TensorDesc t;
+            t.name = port.get_any_name();
+            const auto type = port.get_element_type();
+            t.type = type == ov::element::f32   ? zm::detect::TensorDesc::Type::Float
+                     : type == ov::element::i64 ? zm::detect::TensorDesc::Type::Int64
+                                                : zm::detect::TensorDesc::Type::Other;
+            const ov::PartialShape shape = port.get_partial_shape();
+            if (shape.rank().is_static())
+                for (const auto& n : shape) t.shape.push_back(n.is_static() ? n.get_length() : 0);
+            return t;
+        };
+        for (const auto& port : model->inputs()) d.inputs.push_back(describe(port));
+        for (const auto& port : model->outputs()) d.outputs.push_back(describe(port));
+        model_ = zm::detect::identify_model(d, ref.net, ref.format);
         ov::AnyMap cfg{
             // FP16 on the iGPU is the sweet spot; OV picks it by default on GPU but
             // we make it explicit. Drop/adjust for NPU or CPU as needed.
@@ -158,8 +180,8 @@ private:
         compiled_ = core_.compile_model(model, ov_device(), cfg);
     }
 
-    std::string path_;
-    int net_;
+    zm::detect::ModelRef ref_;
+    zm::detect::DetectModel model_;
     ov::Core core_;
     ov::CompiledModel compiled_;
 };
@@ -171,11 +193,10 @@ public:
 
     const char* name() const override { return "openvino"; }
 
-    bool load_model(const std::string& path, int net) override {
-        model_ = path; net_ = net;
-        try { OvModel::get(model_, net_); return true; }   // compiles the model up-front
-        catch (const std::exception&) { return false; }
-        catch (...) { return false; }
+    bool load_model(const zm::detect::ModelRef& model) override {
+        model_ = model; net_ = model.net;
+        try { OvModel::get(model_); return true; }   // compiles the model up-front
+        catch (const std::exception& e) { load_error_ = e.what(); return false; }
     }
 
     // av_frame_clone() refs the same VAAPI/QSV surface, so it outlives the decoder's
@@ -320,7 +341,7 @@ public:
         if (!t.ptr) return {};
         // TODO(intel): when preprocess() yields a GPU surface, pass an ov::RemoteTensor
         // here instead of the host CHW pointer (see OvModel::infer TODO).
-        return OvModel::get(model_, net_)
+        return OvModel::get(model_)
             .infer(static_cast<const float*>(t.ptr), t.lb, conf, allow);
     }
 
@@ -429,7 +450,7 @@ private:
         return true;
     }
 
-    std::string model_;
+    zm::detect::ModelRef model_;
     int net_ = 640;
     std::vector<uint8_t> prevGrid_;            // per-instance motion state (host grid)
     int ds_ = 8, thr_ = 25, minCells_ = 0;     // downscale factor, per-cell diff thr, min changed cells

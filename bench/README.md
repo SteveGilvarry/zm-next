@@ -59,3 +59,10 @@ stable single-client pull.
 `bench/models/` (exported `.onnx`) and `bench/clips/` (generated video) are
 git-ignored. Regenerate clips with ffmpeg `testsrc2`; export the model with
 `yolo export model=yolo26n.pt format=onnx nms=True imgsz=640` (output `[1,300,6]`).
+
+## Accuracy and speed of one model
+
+`detect_bench` runs a detector on still pictures on any execution provider. `score_coco.py` scores
+what it found against COCO's labels, and `score_agreement.py` against what several larger models
+agree on. The top of each file shows how to run it. `tools/fetch_detectors.sh` gets the models, and
+the results are under "Detector models" in `docs/Performance.md`.

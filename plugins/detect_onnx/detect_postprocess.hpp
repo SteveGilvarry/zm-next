@@ -4,11 +4,27 @@
 // from the ONNX Runtime session so it can be unit-tested without a model.
 
 #include <cstdint>
+#include <string>
+#include <tuple>
+#include <utility>
 #include <vector>
 #include <algorithm>
 #include <cmath>
+#include <limits>
+#include <optional>
 
 namespace zm::detect {
+
+// The model a detector is asked to run. `format` says how to read it
+// (model_formats() in detect_model.hpp); empty or "auto" works it out from the file.
+struct ModelRef {
+    std::string path;
+    int net = 640;   // width and height of the picture it takes
+    std::string format;
+
+    bool operator==(const ModelRef& o) const { return std::tie(path, net, format) == std::tie(o.path, o.net, o.format); }
+    bool operator<(const ModelRef& o) const { return std::tie(path, net, format) < std::tie(o.path, o.net, o.format); }
+};
 
 // Letterbox mapping: how a (src_w x src_h) image is scaled + padded into a
 // square `net`x`net` network input while preserving aspect ratio.
@@ -95,6 +111,17 @@ inline Box unletterbox_xyxy(float x1, float y1, float x2, float y2, const Letter
     return b;
 }
 
+// Add a net-space xyxy box to `boxes`, unless its class is filtered out or it has no area.
+inline void add_box(std::vector<Box>& boxes, float x1, float y1, float x2, float y2, float conf, int cls,
+                    const Letterbox& lb, const std::vector<int>& allow) {
+    if (!allow.empty() && std::find(allow.begin(), allow.end(), cls) == allow.end()) return;
+    Box b = unletterbox_xyxy(x1, y1, x2, y2, lb);
+    if (!(b.w > 0) || !(b.h > 0)) return;
+    b.confidence = conf;
+    b.class_id = cls;
+    boxes.push_back(b);
+}
+
 // Decode a YOLO26-style NMS-free output tensor [num x 6] = (x1,y1,x2,y2,conf,
 // class_id), already de-duplicated, into source-pixel boxes. Only a confidence
 // threshold (and optional class allow-list) is applied.
@@ -104,16 +131,51 @@ inline std::vector<Box> decode_nms_free(const float* out, int num, const Letterb
     std::vector<Box> boxes;
     for (int i = 0; i < num; ++i) {
         const float* r = out + i * 6;
-        const float conf = r[4];
-        if (conf < conf_thr) continue;
-        const int cls = static_cast<int>(std::lround(r[5]));
-        if (!allow.empty() && std::find(allow.begin(), allow.end(), cls) == allow.end())
-            continue;
-        Box b = unletterbox_xyxy(r[0], r[1], r[2], r[3], lb);
-        if (b.w <= 0 || b.h <= 0) continue;
-        b.confidence = conf;
-        b.class_id = cls;
-        boxes.push_back(b);
+        if (!(r[4] >= conf_thr)) continue;
+        add_box(boxes, r[0], r[1], r[2], r[3], r[4], static_cast<int>(std::lround(r[5])), lb, allow);
+    }
+    return boxes;
+}
+
+// Decode D-FINE's three outputs (also RT-DETR's and DEIM's): labels [num], scores [num]
+// and net-space xyxy boxes [num x 4]. No duplicates to remove.
+inline std::vector<Box> decode_labelled(const int64_t* labels, const float* xyxy, const float* scores, int num,
+                                        const Letterbox& lb, float conf_thr, const std::vector<int>& allow = {}) {
+    std::vector<Box> boxes;
+    for (int i = 0; i < num; ++i) {
+        if (!(scores[i] >= conf_thr)) continue;
+        const float* r = xyxy + i * 4;
+        add_box(boxes, r[0], r[1], r[2], r[3], scores[i], static_cast<int>(labels[i]), lb, allow);
+    }
+    return boxes;
+}
+
+// Decode RF-DETR's raw outputs: boxes [queries x 4] as centre and size in 0..1, and
+// logits [queries x slots]. `class_of` gives each slot's class id, -1 for a slot that
+// is no class. Like RF-DETR itself, a query may yield several classes, and at most
+// `queries` boxes come back.
+inline std::vector<Box> decode_logits(const float* cxcywh, const float* logits, int queries, int slots,
+                                      const std::vector<int>& class_of, const Letterbox& lb, float conf_thr,
+                                      const std::vector<int>& allow = {}) {
+    // Compare logits, so that only the few hits need the exponential.
+    const float inf = std::numeric_limits<float>::infinity();
+    const float least = conf_thr <= 0 ? -inf : conf_thr >= 1 ? inf : std::log(conf_thr / (1 - conf_thr));
+    struct Hit { float logit; int query, slot; };
+    std::vector<Hit> hits;
+    for (int q = 0; q < queries; ++q)
+        for (int s = 0; s < slots; ++s)
+            if (class_of[s] >= 0 && logits[q * slots + s] >= least) hits.push_back({logits[q * slots + s], q, s});
+    if (hits.size() > static_cast<size_t>(queries)) {
+        std::nth_element(hits.begin(), hits.begin() + queries, hits.end(),
+                         [](const Hit& a, const Hit& b) { return a.logit > b.logit; });
+        hits.resize(queries);
+    }
+    std::vector<Box> boxes;
+    const float net = static_cast<float>(lb.net);
+    for (const Hit& h : hits) {
+        const float* r = cxcywh + h.query * 4;
+        add_box(boxes, (r[0] - r[2] / 2) * net, (r[1] - r[3] / 2) * net, (r[0] + r[2] / 2) * net,
+                (r[1] + r[3] / 2) * net, 1 / (1 + std::exp(-h.logit)), class_of[h.slot], lb, allow);
     }
     return boxes;
 }
@@ -136,6 +198,48 @@ inline std::vector<Box> merge_overlapping(std::vector<Box> boxes, float iou_thr 
         if (!dup) keep.push_back(b);
     }
     return keep;
+}
+
+// How many predictions a detector makes with one per cell of the 8, 16 and 32 pixel grids.
+inline int64_t grid_cells(int net) {
+    int64_t n = 0;
+    for (const int stride : {8, 16, 32}) n += static_cast<int64_t>(net / stride) * (net / stride);
+    return n;
+}
+
+// Decode YOLOX's output [cells x columns] = (cx, cy, w, h, objectness, a score per
+// class) and remove duplicates. The usual export leaves the boxes relative to their
+// grid cell; one made with --decode_in_inference has them in net-space pixels, which
+// shows in the average centre: the middle of the picture instead of about half a cell.
+inline std::vector<Box> decode_grid(const float* out, int net, int columns, const Letterbox& lb, float conf_thr,
+                                    const std::vector<int>& allow = {}, float iou_thr = 0.65f) {
+    const int64_t cells = grid_cells(net);
+    double centre = 0;
+    for (int64_t i = 0; i < cells; ++i) centre += out[i * columns];
+    const bool in_pixels = centre / static_cast<double>(cells) > net / 8.0;
+
+    std::vector<Box> boxes;
+    const float* r = out;
+    for (const int stride : {8, 16, 32}) {
+        for (int gy = 0; gy < net / stride; ++gy) {
+            for (int gx = 0; gx < net / stride; ++gx, r += columns) {
+                if (!(r[4] >= conf_thr)) continue;   // the class score is at most 1
+                const float* best = std::max_element(r + 5, r + columns);
+                const float conf = r[4] * *best;
+                if (!(conf >= conf_thr)) continue;
+                float cx = r[0], cy = r[1], w = r[2], h = r[3];
+                if (!in_pixels) {
+                    cx = (cx + static_cast<float>(gx)) * static_cast<float>(stride);
+                    cy = (cy + static_cast<float>(gy)) * static_cast<float>(stride);
+                    w = std::exp(w) * static_cast<float>(stride);
+                    h = std::exp(h) * static_cast<float>(stride);
+                }
+                add_box(boxes, cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2, conf,
+                        static_cast<int>(best - (r + 5)), lb, allow);
+            }
+        }
+    }
+    return merge_overlapping(std::move(boxes), iou_thr);
 }
 
 // Part of a picture that the model looks at on its own.
@@ -203,6 +307,47 @@ inline std::vector<Box> join_tiles(const std::vector<TileBoxes>& looks, int w, i
     std::vector<Box> boxes;
     for (const auto& k : kept) boxes.push_back(k.box);
     return boxes;
+}
+
+// Look at a w x h RGB24 picture and, for n > 1, at n by n parts of it. `infer` runs
+// the model on one letterboxed look (3*net*net floats in 0..1) and gives the boxes in
+// that look's own pixels, or nothing if it failed. `complete` is false if any look did.
+struct TiledBoxes {
+    std::vector<Box> boxes;
+    bool complete = true;
+};
+template <class Infer>
+TiledBoxes detect_tiled(const uint8_t* rgb, int w, int h, int n, int net, std::vector<uint8_t>& part, std::vector<float>& chw,
+                        Infer&& infer) {
+    TiledBoxes out;
+    std::vector<TileBoxes> looks;
+    chw.resize(static_cast<size_t>(3) * net * net);
+    for (const Tile& t : tiles_of(w, h, n)) {
+        const uint8_t* px = rgb;
+        if (t.w != w || t.h != h) {
+            const size_t row = static_cast<size_t>(t.w) * 3;
+            part.resize(row * t.h);
+            for (int y = 0; y < t.h; ++y) {
+                const uint8_t* from = rgb + (static_cast<size_t>(t.y + y) * w + t.x) * 3;
+                std::copy(from, from + row, part.data() + row * y);
+            }
+            px = part.data();
+        }
+        const Letterbox lb = compute_letterbox(t.w, t.h, net);
+        letterbox_rgb_to_chw(px, lb, chw.data());
+        std::optional<std::vector<Box>> found = infer(static_cast<const float*>(chw.data()), lb);
+        if (!found) {
+            out.complete = false;
+            continue;
+        }
+        for (Box& b : *found) {
+            b.x += static_cast<float>(t.x);
+            b.y += static_cast<float>(t.y);
+        }
+        looks.push_back({t, std::move(*found)});
+    }
+    out.boxes = join_tiles(looks, w, h);
+    return out;
 }
 
 } // namespace zm::detect

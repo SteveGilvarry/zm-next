@@ -186,6 +186,18 @@ set_target_properties(zm_infer_remote PROPERTIES
 if(NOT MSVC)
     target_compile_options(zm_infer_remote PRIVATE -Wall -Werror)
 endif()
+# What each detector family wants and gives (no ONNX Runtime, CUDA or model needed).
+add_library(zm_detect_model STATIC detect_model.cpp)
+target_include_directories(zm_detect_model PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(zm_detect_model PRIVATE nlohmann_json::nlohmann_json)
+set_target_properties(zm_detect_model PROPERTIES
+    CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON POSITION_INDEPENDENT_CODE ON
+    CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+if(NOT MSVC)
+    target_compile_options(zm_detect_model PRIVATE -Wall -Werror)
+endif()
+target_link_libraries(detect_onnx PRIVATE zm_detect_model)
+
 target_link_libraries(detect_onnx PRIVATE zm_infer_remote)  # infer_endpoint works on CPU frames too
 
 if(NOT WIN32)
@@ -203,6 +215,22 @@ set_target_properties(test_detect_postprocess PROPERTIES
     CXX_STANDARD_REQUIRED ON
 )
 add_test(NAME DetectOnnxTest COMMAND $<TARGET_FILE:test_detect_postprocess>)
+
+# Every detector family, on small models made for the test (tests/data/make_toy_detectors.py).
+add_executable(test_detect_model tests/test_detect_model.cpp)
+target_link_libraries(test_detect_model PRIVATE zm_detect_model GTest::gtest_main)
+set_target_properties(test_detect_model PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+add_test(NAME DetectModelTest COMMAND $<TARGET_FILE:test_detect_model>)
+
+if(NOT WIN32)
+    add_executable(test_detect_session tests/test_detect_session.cpp)
+    target_include_directories(test_detect_session PRIVATE ${ORT_INCLUDE})
+    target_compile_definitions(test_detect_session PRIVATE TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
+    target_compile_options(test_detect_session PRIVATE -UZMP_WITH_CUDA)
+    target_link_libraries(test_detect_session PRIVATE zm_detect_model GTest::gtest_main ${ORT_LIB})
+    set_target_properties(test_detect_session PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+    add_test(NAME DetectSessionTest COMMAND $<TARGET_FILE:test_detect_session>)
+endif()
 
 # Region boxes, surface lifetime and the GPU fault policy, on a fake backend.
 add_executable(test_detect_run tests/test_detect_run.cpp)
@@ -234,7 +262,7 @@ if(ZM_WITH_CUDA)
     add_executable(test_cuda_sync tests/test_cuda_sync.cpp detect_cuda.cpp detect_cuda.cu detect_engine.cpp)
     target_include_directories(test_cuda_sync PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${ORT_INCLUDE})
     target_compile_definitions(test_cuda_sync PRIVATE TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
-    target_link_libraries(test_cuda_sync PRIVATE GTest::gtest_main CUDA::cudart ${ORT_LIB} Threads::Threads)
+    target_link_libraries(test_cuda_sync PRIVATE zm_detect_model GTest::gtest_main CUDA::cudart ${ORT_LIB} Threads::Threads)
     set_target_properties(test_cuda_sync PROPERTIES
         CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON)
     add_test(NAME DetectCudaSyncTest COMMAND $<TARGET_FILE:test_cuda_sync>)

@@ -32,6 +32,76 @@ Throughput is the same (~1,250 inferences/s at 8 cameras). Per-camera sessions o
 cameras, where the batch linger adds latency. These are threads in one process sharing a CUDA
 context; separate worker processes per camera widen the gap.
 
+### Detector models
+
+2026-12-30, `d375e03`, CUDA box. `tools/fetch_detectors.sh` makes every model below except YOLO26n.
+Every run used one picture at a time and the plugins' own preprocessing, which pads the picture to a
+square. Method: `bench/detect_bench.cpp` with `score_coco.py` and `score_agreement.py`.
+
+**Use D-FINE S on a GPU with `conf_threshold` 0.5, and YOLOX S on a CPU.** Both have Apache-2.0
+code and weights and trained on COCO only (D-FINE's backbone started from ImageNet weights). Pick
+D-FINE N when the CPU can't keep up with YOLOX S.
+
+COCO val2017, all 5000 pictures. AP is COCO's own average over IoU 0.50 to 0.95. In brackets, the AP
+when the picture is stretched to the square, as D-FINE and RF-DETR were trained.
+
+| Model | Licence | AP | Small | Medium | Large | People | Cars |
+|---|---|---|---|---|---|---|---|
+| YOLO26n | AGPL-3.0 | 40.3 (38.3) | 19.8 | 44.2 | 58.3 | 52.9 | 37.3 |
+| D-FINE N | Apache-2.0 | 40.8 (42.8) | 20.1 | 44.8 | 61.5 | 50.9 | 35.3 |
+| D-FINE S | Apache-2.0 | 46.8 (48.5) | 27.0 | 50.4 | 65.7 | 57.8 | 44.5 |
+| RF-DETR Nano | Apache-2.0 | 44.4 (48.0) | 18.9 | 49.0 | 69.9 | 52.2 | 36.6 |
+| RF-DETR Small | Apache-2.0 | 50.1 (52.8) | 26.7 | 55.6 | 72.2 | 58.6 | 45.3 |
+| YOLOX Tiny | Apache-2.0 | 32.8 (32.5) | 13.8 | 35.9 | 49.5 | 45.7 | 29.6 |
+| YOLOX S | Apache-2.0 | 40.4 (38.1) | 22.9 | 44.9 | 54.0 | 54.0 | 40.9 |
+
+The better column for each model is within 0.5 of the AP its authors publish, so the decoding,
+colours and class numbers are right.
+
+Speed is the median time for one picture. CPU memory is the process's peak. The CPU columns use ONNX
+Runtime alone. `zm-infer` is the round trip for one client, with the picture going through shared
+memory. Other jobs were using about half the machine, so expect better on a quiet one.
+
+| Model | Input | CPU, 1 thread | CPU, 4 threads | CPU memory | `zm-infer`, CUDA | GPU memory |
+|---|---|---|---|---|---|---|
+| YOLO26n | 640 | 29 ms | 17 ms | 113 MB | 3.4 ms | 364 MB |
+| D-FINE N | 640 | 56 ms | 26 ms | 126 MB | 4.2 ms | 364 MB |
+| D-FINE S | 640 | 185 ms | 61 ms | 202 MB | 5.0 ms | 444 MB |
+| RF-DETR Nano | 384 | 166 ms | 49 ms | 223 MB | 3.4 ms | 466 MB |
+| RF-DETR Small | 512 | 292 ms | 93 ms | 300 MB | 5.5 ms | 562 MB |
+| YOLOX Tiny | 416 | 28 ms | 11 ms | 92 MB | 2.5 ms | 322 MB |
+| YOLOX S | 640 | 102 ms | 31 ms | 161 MB | 3.5 ms | 410 MB |
+
+`zm-infer` itself takes 0.9 to 1.2 GB of host memory with any of them.
+
+Camera clips: 1700 pictures, one every 3 seconds from 7 recordings. Nobody has labelled them, so an
+object counts as real when three of four large models (YOLO26x, D-FINE X, RF-DETR L, YOLOX X) agree
+on it. That gives 56 sightings of people and 1800 of vehicles. Precision is how much of what a model
+reported was real, recall is how much of what was real it reported, both in percent.
+
+| Model | AP50 people | AP50 vehicles | People at 0.25 | People at 0.5 | Vehicles at 0.25 | Vehicles at 0.5 |
+|---|---|---|---|---|---|---|
+| YOLO26n | 62.5 | 91.8 | 88 / 54 | 100 / 32 | 100 / 68 | 100 / 54 |
+| D-FINE N | 52.5 | 93.3 | 4 / 82 | 36 / 54 | 42 / 95 | 99 / 77 |
+| D-FINE S | 77.4 | 97.1 | 7 / 95 | 81 / 62 | 37 / 98 | 93 / 92 |
+| RF-DETR Nano | 50.4 | 78.3 | 4 / 57 | 100 / 39 | 73 / 73 | 99 / 59 |
+| RF-DETR Small | 69.6 | 86.7 | 15 / 82 | 100 / 46 | 61 / 86 | 97 / 69 |
+| YOLOX Tiny | 33.8 | 66.3 | 17 / 39 | 100 / 29 | 76 / 58 | 100 / 50 |
+| YOLOX S | 74.5 | 94.5 | 85 / 70 | 100 / 54 | 89 / 86 | 99 / 69 |
+
+- **Confidence means something different in each family.** At the default `conf_threshold` of 0.25,
+  D-FINE and RF-DETR report many things that aren't there. Use 0.5 for D-FINE and 0.4 for RF-DETR.
+  YOLO26n and YOLOX S are fine at 0.25; YOLOX Tiny needs 0.5.
+- Most of the wrong people are a few fixed objects seen again in each picture. D-FINE N takes one lamp
+  post for a person in hundreds of pictures, with confidence up to 0.62.
+- The people are few and the vehicles are mostly the same parked cars. Trust COCO for the ranking and
+  the clips for the thresholds.
+- RF-DETR Small is the most accurate, but its paper describes pretraining on Objects365, so it isn't
+  trained on COCO alone. The Apache-2.0 licence covers Nano to Large only; XL and 2XL have another.
+- Stretching the picture would gain D-FINE 2 points and RF-DETR 3 to 4. On the clips it takes RF-DETR
+  Small from 69.6 to 87.3 for people, though two of the four reference models were stretched too. The
+  plugins can't do it yet.
+
 ### Preprocess: NV12 → 640² letterboxed tensor
 
 2026-06-20, `51396ee`, CUDA box. Method: `bench/bench_preprocess.cpp`.

@@ -1,9 +1,9 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "detect_onnx",
-  "description": "Runs a YOLO-style ONNX detection model on decoded frames and publishes detection events, with optional ReID embeddings.",
+  "description": "Runs an ONNX object detection model on decoded frames and publishes detection events, with optional ReID embeddings.",
   "x-plugin-kind": "detect_onnx",
-  "x-plugin-version": "1.0.0",
+  "x-plugin-version": "1.1.0",
   "x-ui": {
     "label": "Object detection on decoded video",
     "group": "detect",
@@ -29,6 +29,22 @@
       "title": "Model",
       "description": "The model that finds the objects.",
       "x-choices": "models"
+    },
+    "model_format": {
+      "type": "string",
+      "title": "Kind of model",
+      "enum": [
+        "auto",
+        "nms_free",
+        "d_fine",
+        "rf_detr",
+        "yolox",
+        "yolox_imagenet"
+      ],
+      "default": "auto",
+      "description": "How to read the model's results. Leave it on auto unless the log says the model could not be recognised.",
+      "$comment": "nms_free: YOLO26 with its end-to-end head. d_fine: also RT-DETR and DEIM exports with labels, boxes and scores. yolox_imagenet: YOLOX 0.1.0 and older, which wants RGB with the ImageNet mean and deviation. See Detector models in docs/Plugin_Config_Reference.md.",
+      "x-advanced": true
     },
     "input_size": {
       "type": "integer",
@@ -286,6 +302,10 @@
     "protocol",
     "control_peer",
     "model_id",
+    "format",
+    "class_id_to_name",
+    "means",
+    "stds",
     "error",
     "net",
     "clients",

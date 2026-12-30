@@ -7,7 +7,7 @@
 // "auto" decodes a small stream on the CPU: a GPU context would cost each camera
 // hundreds of MB to save it a percent or so of one core.
 //
-// Config: model_path, input_size(640), conf_threshold(0.25), roi_motion(false),
+// Config: model_path, model_format("auto"), input_size(640), conf_threshold(0.25), roi_motion(false),
 //         motion{downsample, pixel_threshold, min_cells, luma_jump, max_regions}
 //         (gate tunables, see zm::hw::MotionParams; omitted = backend default),
 //         zones([{name, type, points, units, min_pixel_threshold}], see zone_filter.hpp),
@@ -76,7 +76,7 @@ struct Ctx {
     void* decLib = nullptr; zm_plugin_t dec{}; bool decStarted = false;
     zm_host_api_t decHost{};
     std::unique_ptr<zm::hw::HwBackend> be;
-    std::string model; int net = 640; float conf = 0.25f;
+    std::string model, modelFormat; int net = 640; float conf = 0.25f;
     bool roiMotion = false;
     bool motionEvents = false;   // publish a "motion" event for each frame the gate fires on
     int gpuId = 0;
@@ -367,9 +367,10 @@ void openBackend(Ctx* c, const std::string& hw) {
             ZM_LOG_WARN("decode_detect: the %s backend has no remote inference; using a local session", chosen.c_str());
         }
     }
-    if (!c->be->load_model(c->model, c->net)) {
-        ZM_LOG_ERROR("decode_detect: load_model('%s') failed", c->model.c_str());
-        publishDegraded(c, true, "the model did not load: " + c->model);
+    if (!c->be->load_model({c->model, c->net, c->modelFormat})) {
+        const std::string why = c->be->load_error().empty() ? c->model : c->model + ": " + c->be->load_error();
+        ZM_LOG_ERROR("decode_detect: the model did not load: %s", why.c_str());
+        publishDegraded(c, true, "the model did not load: " + why);
     }
     c->be->set_motion_params(c->motion);
     if (const char* dump = std::getenv("ZM_GATE_DUMP"); dump && *dump) {
@@ -463,6 +464,7 @@ int start(zm_plugin_t* plugin, zm_host_api_t* host, void* host_ctx, const char* 
     try {
         auto j = json::parse(json_cfg ? json_cfg : "{}");
         c->model = j.value("model_path", std::string());
+        c->modelFormat = j.value("model_format", std::string());
         c->net = j.value("input_size", 640);
         c->conf = j.value("conf_threshold", 0.25f);
         c->roiMotion = j.value("roi_motion", false);

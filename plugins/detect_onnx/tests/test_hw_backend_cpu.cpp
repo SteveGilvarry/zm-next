@@ -28,17 +28,18 @@ AVFrame* grey_frame(int w, int h, uint8_t luma) {
 TEST(CpuBackend, NeedsTheSharedDetector) {
     auto be = make_backend("cpu");
     ASSERT_NE(be, nullptr);
-    EXPECT_FALSE(be->load_model("/models/yolo.onnx", 64));
+    EXPECT_FALSE(be->load_model({"/models/yolo.onnx", 64, ""}));
+    EXPECT_NE(be->load_error().find("infer_endpoint"), std::string::npos) << be->load_error();
 }
 
 TEST(CpuBackend, DetectsInARegionThroughTheSharedDetector) {
     const std::string sock = "/tmp/zm_cpu_backend_" + std::to_string(::getpid()) + ".sock";
     std::atomic<int> calls{0};
     zm::infer::InferServer srv({sock, {}, "test", 0, nullptr},
-        [](const std::string&, int, std::string&) { return true; },
-        [&](const std::string&, int net, const float* chw, const zm::detect::Letterbox& lb, float conf, const std::vector<int>&) {
+        [](const zm::detect::ModelRef&, std::string&) { return true; },
+        [&](const zm::detect::ModelRef& model, const float* chw, const zm::detect::Letterbox& lb, float conf, const std::vector<int>&) {
             ++calls;
-            EXPECT_NEAR(chw[static_cast<size_t>(net) * net / 2 + net / 2], 1.0f, 0.01f);
+            EXPECT_NEAR(chw[static_cast<size_t>(model.net) * model.net / 2 + model.net / 2], 1.0f, 0.01f);
             zm::detect::Box b;
             b.w = static_cast<float>(lb.src_w);
             b.h = static_cast<float>(lb.src_h);
@@ -51,7 +52,7 @@ TEST(CpuBackend, DetectsInARegionThroughTheSharedDetector) {
     auto be = make_backend("cpu");
     ASSERT_NE(be, nullptr);
     ASSERT_TRUE(be->set_option("infer_endpoint", sock));
-    ASSERT_TRUE(be->load_model("/models/yolo.onnx", 64));
+    ASSERT_TRUE(be->load_model({"/models/yolo.onnx", 64, ""}));
 
     AVFrame* f = grey_frame(640, 360, 235);
     HeldSurface held(*be, reinterpret_cast<uint64_t>(f));

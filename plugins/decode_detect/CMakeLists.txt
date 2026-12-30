@@ -42,7 +42,7 @@ target_include_directories(decode_detect PRIVATE
 target_compile_definitions(decode_detect PRIVATE ZM_WITH_CPU_BACKEND)
 target_link_directories(decode_detect PRIVATE ${ZM_FFMPEG_LIBDIRS})
 target_link_libraries(decode_detect PRIVATE
-    zmcore nlohmann_json::nlohmann_json zm_infer_remote ${DD_ORT_LIB} ${ZM_FFMPEG_LIBS} ${CMAKE_DL_LIBS})
+    zmcore nlohmann_json::nlohmann_json zm_infer_remote zm_detect_model ${DD_ORT_LIB} ${ZM_FFMPEG_LIBS} ${CMAKE_DL_LIBS})
 
 # ── CUDA backend (Linux/NVIDIA) ──────────────────────────────────────────────
 if(ZM_WITH_CUDA)
