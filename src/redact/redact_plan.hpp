@@ -47,7 +47,8 @@ inline float distance(const Box& a, const Box& b) {
     return std::hypot(a.x + a.w / 2 - b.x - b.w / 2, a.y + a.h / 2 - b.y - b.h / 2);
 }
 
-enum class Kind { Person, Vehicle, Face, Plate };
+// A cycle is anything people ride on rather than in.
+enum class Kind { Person, Vehicle, Cycle, Face, Plate };
 
 // One box a detector found. `track` is the tracker's id, 0 for a box it has not
 // joined to others.
@@ -72,12 +73,17 @@ struct Scan {
 };
 
 struct Rules {
-    double extend = 2.0;         // seconds covered before a track's first box and after its last
-    double extend_brief = 0.5;   // the same for something seen only a few times
+    // Seconds covered before a track's first box and after its last. Someone who
+    // is lost at the picture's edge has left. Anywhere else they are probably
+    // still there: behind something, or too small to find.
+    double extend = 5.0;
+    double extend_edge = 2.0;
+    double extend_brief = 0.5;   // for something seen only a few times
+    double extend_moving = 1.5;  // no longer than this does it go on at the same speed
     double bridge = 4.0;         // gaps up to this long are filled
     double bridge_still = 60.0;  // and up to this long where it is found again in the same place
-    double jitter = 0.15;        // each box also covers where it was this long before and after
-    float pad = 0.12f;           // of the box, on every side
+    double jitter = 0.4;        // each box also covers where it was this long before and after
+    float pad = 0.15f;           // of the box, on every side
     float pad_least = 0.004f;    // of the picture's height
     double number_gap = 0.7;     // a track not seen for this long gets a new number
     double number_least = 0.4;   // a shorter track gets none
@@ -100,6 +106,9 @@ struct Choice {
     bool people = false, faces = false, plates = false, vehicles = false;
     // No plate detector ran: hide the whole vehicle instead of its plate.
     bool plates_by_vehicle = false;
+    // People in and on vehicles. Detectors rarely see a driver, so with people or
+    // faces covered, the windows of a vehicle that moves are covered too.
+    bool occupants = true;
     std::set<int> keep;        // track numbers left visible
 };
 
@@ -115,7 +124,7 @@ inline std::vector<Track> number_tracks(Scan& scan, const Rules& rules) {
         Look& l = scan.looks[i];
         l.number = 0;
         l.owner = l.track;
-        if (l.kind != Kind::Person && l.kind != Kind::Vehicle) continue;
+        if (l.kind == Kind::Face || l.kind == Kind::Plate) continue;
         by_frame[l.frame].push_back(i);
         if (l.track > 0) by_id[{l.kind, l.track}].push_back(i);
     }
@@ -260,6 +269,19 @@ inline Box head_of(const Box& b) {
     return head;
 }
 
+// Where the people of a vehicle are: behind the windows, or on top of a cycle.
+inline Box occupants_of(const Box& b, Kind kind) {
+    if (kind == Kind::Cycle) return {b.x, b.y - b.h, b.w, 2 * b.h};
+    return {b.x, b.y, b.w, 0.65f * b.h};
+}
+
+// Whether it goes anywhere: half its own width or more.
+inline bool moves(const Chain& c) {
+    for (const auto& a : c.at)
+        if (distance(a.box, c.at.front().box) > 0.5f * std::max(a.box.w, c.at.front().box.w)) return true;
+    return false;
+}
+
 }  // namespace detail
 
 // What to cover on each frame. number_tracks() has run on `scan`.
@@ -271,11 +293,13 @@ inline std::vector<Cover> plan_cover(const Scan& scan, const Choice& choice, con
 
     const bool body = choice.people, head = choice.faces && !choice.people;
     const bool whole_vehicle = choice.vehicles || (choice.plates && choice.plates_by_vehicle);
+    const bool occupants = choice.occupants && (choice.people || choice.faces);
     const auto wanted = [&](Kind k) {
         switch (k) {
             case Kind::Person:  return body || head;
             case Kind::Face:    return choice.people || choice.faces;
-            case Kind::Vehicle: return whole_vehicle;
+            case Kind::Vehicle:
+            case Kind::Cycle:   return whole_vehicle || occupants;
             default:            return choice.plates;
         }
     };
@@ -290,7 +314,8 @@ inline std::vector<Cover> plan_cover(const Scan& scan, const Choice& choice, con
         const Kind owner = l.kind == Kind::Face ? Kind::Person : l.kind == Kind::Plate ? Kind::Vehicle : l.kind;
         bool mine = false;
         for (const Look* o : by_frame[l.frame]) {
-            if (o->kind != owner || o == &l || (o->owner == 0 && !part)) continue;
+            const bool ride = owner == Kind::Vehicle && o->kind == Kind::Cycle;
+            if ((o->kind != owner && !ride) || o == &l || (o->owner == 0 && !part)) continue;
             // A second box on the kept person, or the kept person's own face.
             const bool on = part ? overlap(o->box, l.box) > 0.5f * l.box.area() : iou(o->box, l.box) > 0.7f;
             if (!on) continue;
@@ -300,7 +325,7 @@ inline std::vector<Cover> plan_cover(const Scan& scan, const Choice& choice, con
         return mine;
     };
 
-    for (const Kind kind : {Kind::Person, Kind::Vehicle, Kind::Face, Kind::Plate}) {
+    for (const Kind kind : {Kind::Person, Kind::Vehicle, Kind::Cycle, Kind::Face, Kind::Plate}) {
         if (!wanted(kind)) continue;
         std::vector<Chain> chains;
         std::map<int, Chain> tracked;
@@ -325,8 +350,14 @@ inline std::vector<Cover> plan_cover(const Scan& scan, const Choice& choice, con
         for (auto& [id, c] : tracked) chains.push_back(std::move(c));
         for (auto& c : detail::join_loose(scan, loose)) chains.push_back(std::move(c));
 
+        const bool ride = kind == Kind::Vehicle || kind == Kind::Cycle;
+        if (ride && !whole_vehicle)
+            chains.erase(std::remove_if(chains.begin(), chains.end(), [](const Chain& c) { return !detail::moves(c); }), chains.end());
+
         const auto put = [&](int frame, Box b) {
             if (kind == Kind::Person && head) b = detail::head_of(b);
+            if (ride && !whole_vehicle) b = detail::occupants_of(b, kind);
+            else if (kind == Kind::Cycle && occupants) b = hull(b, detail::occupants_of(b, kind));
             const float least = rules.pad_least * static_cast<float>(scan.height);
             const float px = std::max(least, b.w * rules.pad), py = std::max(least, b.h * rules.pad);
             const float x0 = std::max(0.f, std::floor(b.x - px)), y0 = std::max(0.f, std::floor(b.y - py));
@@ -356,17 +387,21 @@ inline std::vector<Cover> plan_cover(const Scan& scan, const Choice& choice, con
             }
             // Before the first look and after the last. Where it was, and where
             // it would be had it moved on as it did.
-            const double reach = c.brief ? rules.extend_brief : rules.extend;
             for (const bool at_end : {false, true}) {
                 const auto& ref = at_end ? c.at.back() : c.at.front();
                 if (ref.keep) continue;
+                const float near = 0.01f * static_cast<float>(scan.width);
+                const bool edge = ref.box.x < near || ref.box.y < near || ref.box.right() > static_cast<float>(scan.width) - near ||
+                                  ref.box.bottom() > static_cast<float>(scan.height) - near;
+                const double reach = c.brief ? rules.extend_brief : edge ? rules.extend_edge : rules.extend;
                 const auto [vx, vy] = detail::speed(scan, c, at_end);
                 for (int f = ref.frame + (at_end ? 1 : -1); f >= 0 && f < frames; f += at_end ? 1 : -1) {
                     const auto dt = static_cast<float>(std::abs(scan.seconds(ref.frame, f)));
                     if (dt > reach) break;
+                    const float on = std::min(dt, static_cast<float>(rules.extend_moving));
                     Box moved = ref.box;
-                    moved.x += vx * dt;
-                    moved.y += vy * dt;
+                    moved.x += vx * on;
+                    moved.y += vy * on;
                     put(f, hull(ref.box, moved));
                 }
             }

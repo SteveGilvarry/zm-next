@@ -51,16 +51,16 @@ std::vector<Cover> plan(Scan& s, const Choice& c) {
 }  // namespace
 
 TEST(RedactPlan, CoversBeforeTheFirstBoxAndAfterTheLast) {
-    Scan s = empty_scan(100);
-    walk(s, 1, 40, 60, 400, 300, 10);
+    Scan s = empty_scan(150);
+    walk(s, 1, 60, 80, 400, 300, 10);
     const auto out = plan(s, people());
-    for (const int f : {25, 39, 40, 50, 60, 61, 75}) {
+    for (const int f : {46, 59, 60, 70, 80, 81, 94}) {
         // Where they are if they walk at the same speed throughout.
-        EXPECT_TRUE(covers(out[f], {400.f + 10 * (f - 40), 300, 80, 200})) << f;
+        EXPECT_TRUE(covers(out[f], {400.f + 10 * (f - 60), 300, 80, 200})) << f;
         EXPECT_FALSE(covers(out[f], 500, 900)) << f;
     }
-    EXPECT_TRUE(out[10].boxes.empty());
-    EXPECT_TRUE(out[90].boxes.empty());
+    EXPECT_TRUE(out[5].boxes.empty());
+    EXPECT_TRUE(out[135].boxes.empty());
 }
 
 TEST(RedactPlan, FillsAGapInATrack) {
@@ -187,7 +187,7 @@ TEST(RedactPlan, TheFirstBoxesBelongToTheTrackTheyLeadInto) {
     walk(s, 1, 32, 50, 100, 300, 0);
     in_order(s);
     const auto out = plan(s, people());
-    EXPECT_TRUE(covers(out[11], {100, 300, 80, 200})) << "two seconds before the first box";
+    EXPECT_TRUE(covers(out[11], {100, 300, 80, 200})) << "before the first box";
     const auto kept = plan(s, people({1}));
     for (const int f : {20, 30, 31, 35, 45, 55}) EXPECT_FALSE(covers(kept[f], 140, 400)) << f;
 }
@@ -242,6 +242,39 @@ TEST(RedactPlan, PlatesHideTheVehicleWhenNoPlateModelRan) {
     EXPECT_TRUE(plan(s, c)[15].boxes.empty());
     c.plates_by_vehicle = true;
     EXPECT_TRUE(covers(plan(s, c)[15], {100, 300, 80, 200}));
+}
+
+// Nobody detects the driver behind the glass.
+TEST(RedactPlan, PeopleInAMovingVehicleAreCoveredByItsWindows) {
+    Scan s = empty_scan(60);
+    for (int f = 10; f <= 30; ++f) s.looks.push_back({f, Kind::Vehicle, 1, {100.f + 20 * (f - 10), 300, 300, 200}, 0.8f, 0});
+    for (int f = 0; f < 60; ++f) s.looks.push_back({f, Kind::Vehicle, 2, {100, 700, 300, 200}, 0.8f, 0});
+    in_order(s);
+    const auto out = plan(s, people());
+    EXPECT_TRUE(covers(out[20], {300, 300, 300, 120}));
+    EXPECT_FALSE(covers(out[20], 450, 490)) << "the wheels show";
+    EXPECT_FALSE(covers(out[20], 250, 750)) << "a parked car shows";
+    Choice c = people();
+    c.occupants = false;
+    EXPECT_TRUE(plan(s, c)[20].boxes.empty());
+    EXPECT_FALSE(covers(plan(s, people({2}))[20], 450, 350)) << "the kept vehicle shows";
+}
+
+TEST(RedactPlan, ARiderIsCoveredAboveTheCycle) {
+    Scan s = empty_scan(40);
+    walk(s, 1, 0, 39, 100, 300, 20, Kind::Cycle);
+    EXPECT_TRUE(covers(plan(s, people())[20], {500, 110, 80, 390}));
+}
+
+TEST(RedactPlan, SomeoneLostInTheMiddleIsCoveredLongerThanAtTheEdge) {
+    Scan s = empty_scan(100);
+    walk(s, 1, 0, 20, 500, 300, 0);
+    walk(s, 2, 0, 20, 0, 700, 0);
+    in_order(s);
+    const auto out = plan(s, people());
+    EXPECT_TRUE(covers(out[65], {500, 300, 80, 200}));
+    EXPECT_TRUE(covers(out[38], {0, 700, 80, 200}));
+    EXPECT_FALSE(covers(out[45], 40, 800));
 }
 
 TEST(RedactPlan, PreviewShowsEveryTrack) {

@@ -117,6 +117,7 @@ Job read_job(std::istream& in) {
     }
     const auto keep = j.value("keep", std::vector<int>());
     job.choice.keep = {keep.begin(), keep.end()};
+    job.choice.occupants = j.value("occupants", true);
     job.style = j.value("style", job.style);
     if (job.style != "solid" && job.style != "pixelate") fail("style must be solid or pixelate");
     job.sound = j.value("sound", false);
@@ -228,8 +229,8 @@ struct Scanned {
 
 const std::map<std::string, Kind> kLabels = {
     {"person", Kind::Person},   {"car", Kind::Vehicle},  {"truck", Kind::Vehicle}, {"bus", Kind::Vehicle},
-    {"motorcycle", Kind::Vehicle}, {"motorbike", Kind::Vehicle}, {"bicycle", Kind::Vehicle}, {"train", Kind::Vehicle},
-    {"boat", Kind::Vehicle}};
+    {"train", Kind::Vehicle},   {"boat", Kind::Vehicle}, {"motorcycle", Kind::Cycle}, {"motorbike", Kind::Cycle},
+    {"bicycle", Kind::Cycle}};
 
 // The detectors a job needs. Faces also count when people are covered: a face
 // can show where no body was found.
@@ -374,7 +375,7 @@ Scanned load_scan(const std::string& file) {
         if (ok.size() != s.scan.times.size()) fail("the preview's scan is damaged; make a new preview");
     for (const auto& l : j.at("looks")) {
         const int frame = l.at(0), kind = l.at(1);
-        if (frame < 0 || frame >= static_cast<int>(s.scan.times.size()) || kind < 0 || kind > 3)
+        if (frame < 0 || frame >= static_cast<int>(s.scan.times.size()) || kind < 0 || kind > static_cast<int>(Kind::Plate))
             fail("the preview's scan is damaged; make a new preview");
         s.scan.looks.push_back({frame, static_cast<Kind>(kind), l.at(2), {l.at(3), l.at(4), l.at(5), l.at(6)}, l.at(7), 0});
     }
@@ -397,7 +398,7 @@ json preview(const Job& job, Scan& scan, const std::vector<Track>& tracks, Repor
     if (chosen.empty()) chosen.push_back({static_cast<int>(scan.times.size() / 2), {}});
     std::map<int, std::vector<const Look*>> on;
     for (const auto& l : scan.looks)
-        if (l.kind == Kind::Person || l.kind == Kind::Vehicle) on[l.frame].push_back(&l);
+        if (l.kind != Kind::Face && l.kind != Kind::Plate) on[l.frame].push_back(&l);
 
     json frames = json::array();
     std::map<int, std::vector<std::string>> shown;
@@ -445,7 +446,7 @@ json preview(const Job& job, Scan& scan, const std::vector<Track>& tracks, Repor
 
     json list = json::array();
     for (const auto& t : tracks)
-        list.push_back({{"number", t.number}, {"kind", t.kind == Kind::Person ? "person" : "vehicle"},
+        list.push_back({{"number", t.number}, {"kind", t.kind == Kind::Person ? "person" : t.kind == Kind::Cycle ? "cycle" : "vehicle"},
                         {"from_seconds", scan.seconds(0, t.first)}, {"to_seconds", scan.seconds(0, t.last)},
                         {"frames", shown[t.number]}});
     return {{"frames", frames}, {"tracks", list}};
@@ -658,6 +659,7 @@ json run(const Job& job, Report& report) {
     result["frames_covered_in_part"] = some;
     result["frames_covered_whole"] = whole;
     result["plates_covered_by"] = !choice.plates ? json() : json(choice.plates_by_vehicle ? "vehicle" : "plate");
+    result["occupants_covered"] = choice.occupants && (choice.people || choice.faces);
     result["sound"] = job.sound && rec.sound;
     return result;
 }
