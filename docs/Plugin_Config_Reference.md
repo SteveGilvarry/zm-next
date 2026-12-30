@@ -189,7 +189,14 @@ optional with the defaults shown. Common keys:
 ## Pre-filter / motion
 - **motion_gate** — `downscale` (4), `pixel_threshold` (20),
   `min_changed_pixels` (50), `cooldown_frames` (15), `gate` (true),
-  `frame_width`/`frame_height`, `stream_filter`.
+  `frame_width`/`frame_height`, `stream_filter`. In front of a detector, also set:
+  - `background_seconds` (0 = off; 2 suits most cameras): also compare each picture with an average
+    of about the last this many seconds. Against the picture before alone, someone small or slow
+    never opens the gate.
+  - `probe_interval` (0 = never; seconds): let a picture through this long after the last one, though
+    nothing moved. Use it with the detector's `still_after`, or a parked car is reported each time.
+  - `motion_events` (true): false publishes no `motion` events, so movement alone raises no alarm and
+    starts no recording.
 - **zones** — zone definitions (ZoneMinder-format: `coords`, `type`,
   thresholds, ...).
 - **motion_pixel_diff** — `frame_width`/`frame_height`, `out_width`/`out_height`,

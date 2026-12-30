@@ -3,7 +3,7 @@
   "title": "motion_gate",
   "description": "Passes decoded frames on only while something moves, and publishes motion events.",
   "x-plugin-kind": "motion_gate",
-  "x-plugin-version": "1.0.0",
+  "x-plugin-version": "1.1.0",
   "x-ui": {
     "label": "Motion gate",
     "group": "motion",
@@ -32,6 +32,31 @@
       "default": true,
       "description": "Turn off to let every picture through and only report motion.",
       "$comment": "false passes every frame on and only publishes motion events."
+    },
+    "motion_events": {
+      "type": "boolean",
+      "title": "Motion alone raises the alarm",
+      "default": true,
+      "description": "Turn off when an object detector below decides, so that movement alone raises no alarm and starts no recording.",
+      "$comment": "false publishes no motion events. The gate itself works as before."
+    },
+    "probe_interval": {
+      "type": "number",
+      "title": "Time between checks when nothing moves",
+      "default": 0,
+      "minimum": 0,
+      "description": "While nothing moves, still let one picture through this often, so that something the gate missed is found. 0 never does.",
+      "x-unit": "s",
+      "$comment": "Seconds without a passed frame after which one is passed anyway. Use it with detect_onnx's still_after, or a parked car is reported at each of these frames."
+    },
+    "background_seconds": {
+      "type": "number",
+      "title": "Also compare with the last",
+      "default": 0,
+      "minimum": 0,
+      "description": "Compare each picture with an average of the last seconds as well as the one before. Notices small and slow things. 0 only uses the one before.",
+      "x-unit": "s",
+      "$comment": "Time constant of a running average. A frame moves when it differs enough from the frame before or from the average. The gate stays open for a second or two times this long after something stopped or left."
     },
     "pixel_threshold": {
       "type": "integer",
