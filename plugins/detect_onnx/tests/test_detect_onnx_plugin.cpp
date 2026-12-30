@@ -6,8 +6,14 @@
 #include <gtest/gtest.h>
 
 #include <cstring>
+#include <filesystem>
 #include <map>
 #include <set>
+#include <thread>
+
+#if defined(__linux__)
+#include <sys/resource.h>
+#endif
 
 using nlohmann::json;
 
@@ -158,3 +164,31 @@ TEST(DetectOnnxPlugin, MarksWhatStaysPutInLooksFarApart) {
     for (const auto& o : events[2]["detections"]) EXPECT_FALSE(o.contains("still"));
     for (const auto& o : events.back()["detections"]) EXPECT_TRUE(o.value("still", false)) << o;
 }
+
+#if defined(__linux__)
+// How many of this process's threads have each nice value.
+std::map<int, int> niceness() {
+    std::map<int, int> out;
+    for (const auto& task : std::filesystem::directory_iterator("/proc/self/task"))
+        ++out[getpriority(PRIO_PROCESS, static_cast<id_t>(std::stoi(task.path().filename().string())))];
+    return out;
+}
+
+TEST(DetectOnnxPlugin, LowPriorityCoversTheModelsOwnThreads) {
+    const int normal = getpriority(PRIO_PROCESS, 0);
+    if (normal >= 19) GTEST_SKIP() << "the test itself runs at the lowest priority";
+    for (const bool low : {false, true}) {
+        Detector d;
+        ASSERT_TRUE(d.start({{"threads", 3}, {"low_priority", low}}));   // two threads besides the caller's
+        std::map<int, int> seen;
+        std::thread([&] {   // stands in for the stage's own thread
+            d.picture(0);
+            seen = niceness();
+        }).join();
+        EXPECT_EQ(seen[19], low ? 3 : 0);
+        EXPECT_EQ(seen[normal], low ? 1 : 4);
+        EXPECT_EQ(d.detections().size(), 1u);
+        EXPECT_EQ(getpriority(PRIO_PROCESS, 0), normal);
+    }
+}
+#endif

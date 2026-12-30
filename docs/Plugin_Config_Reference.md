@@ -293,6 +293,9 @@ the log says which kind was found.
   `class_filter`, `class_names` (COCO-80), `frame_width`/`frame_height`, `ep`,
   `stream_filter`. `tiles` (1): 2 also looks at four overlapping parts of the picture, which finds
   smaller objects and takes five times as long (host memory frames only). `threads` (1) per look.
+  `low_priority` (false) lets recording, encoding and live view go first when the processor is busy:
+  the detector then looks at fewer pictures. It covers the stage's thread and those of ONNX Runtime
+  and OpenVINO.
   `max_fps` (0 = every picture; the most pictures looked at each second, per stream; the others are
   passed on and cost no inference), `still_after` (0 = off; as in `decode_detect`, whose default is
   30) and `zones`, which take the same list and mean the same as in `decode_detect`, except that:

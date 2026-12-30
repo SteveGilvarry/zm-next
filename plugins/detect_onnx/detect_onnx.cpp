@@ -9,6 +9,7 @@
 #include "detect_session.hpp"
 #include "detect_cuda.hpp"   // CUDA zero-copy path (only active when ZM_WITH_CUDA)
 #include "infer_remote.hpp"  // RemoteInferClient: inference on the per-GPU zm-infer daemon
+#include "../common/thread_priority.hpp"
 #include "../common/ort_path.hpp"  // Ort::Session path type (wchar_t on Windows)
 #include "../decode_detect/pace.hpp"
 #include "../decode_detect/still_objects.hpp"
@@ -34,6 +35,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 #include <cstdint>
@@ -130,6 +132,8 @@ struct DetectOnnxCtx {
     double stillAfter = 0;              // 0 = mark nothing
     struct Stream { zm::gate::Pace pace; zm::gate::StillObjects still; };
     std::map<uint32_t, Stream> streams;
+    bool lowPriority = false;           // let recording go first when the processor is busy
+    bool lowered = false;               // the thread that runs on_frame is
 
     // ROI motion cascade (CUDA/GPU surface path only).
     bool roiMotion = false;            // gate inference on motion + detect per-region crops
@@ -227,6 +231,7 @@ static void read_config(DetectOnnxCtx* ctx, const char* json_cfg) {
             ctx->threads = std::max(0, j.value("threads", 1));
             ctx->maxFps = j.value("max_fps", 0.0);
             ctx->stillAfter = j.value("still_after", 0.0);
+            ctx->lowPriority = j.value("low_priority", false);
             ctx->tiles = std::clamp(j.value("tiles", 1), 1, 4);
             if (j.contains("class_filter") && j["class_filter"].is_array())
                 ctx->classFilter = j["class_filter"].get<std::vector<int>>();
@@ -428,7 +433,15 @@ static int detect_onnx_start(zm_plugin_t* plugin, zm_host_api_t* host, void* hos
     ctx->hostCtx = host_ctx;
     zm_plugin_set_log_context(host, host_ctx);
     read_config(ctx, json_cfg);
-    open_models(ctx);
+    if (ctx->lowPriority) {
+        // The threads the model runtime starts inherit the priority of the one that opens the model.
+        std::thread([ctx] {
+            zm::lower_thread_priority();
+            open_models(ctx);
+        }).join();
+    } else {
+        open_models(ctx);
+    }
 
     plugin->instance = ctx;
     return 0;
@@ -622,6 +635,10 @@ static void publishBoxes(DetectOnnxCtx* ctx, const zm_frame_hdr_t* hdr,
 
 static void detect_onnx_on_frame(zm_plugin_t* plugin, const void* buf, size_t size) {
     auto* ctx = static_cast<DetectOnnxCtx*>(plugin->instance);
+    if (ctx && ctx->lowPriority && !ctx->lowered) {
+        ctx->lowered = true;   // this stage's own thread, the same one every time
+        if (!zm::lower_thread_priority()) ZM_LOG_WARN("detect_onnx: cannot lower this thread's priority");
+    }
     if (!ctx || !buf || size < sizeof(zm_frame_hdr_t)) {
         forwardFrame(ctx, buf, size);
         return;

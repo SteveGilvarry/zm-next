@@ -165,6 +165,14 @@
       "description": "Processor threads for each look. 0 lets the model runtime choose.",
       "x-advanced": true
     },
+    "low_priority": {
+      "type": "boolean",
+      "title": "Let recording go first",
+      "default": false,
+      "description": "When the processor is too busy for everything, look at fewer pictures and keep the recording whole.",
+      "x-advanced": true,
+      "$comment": "Runs this stage's thread and the threads of ONNX Runtime and OpenVINO at the lowest normal priority (nice 19 on Linux, QOS_CLASS_UTILITY on macOS)."
+    },
     "frame_width": {
       "type": "integer",
       "title": "Frame width",
