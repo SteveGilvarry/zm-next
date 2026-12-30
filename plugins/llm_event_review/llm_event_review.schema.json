@@ -1,9 +1,9 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "llm_event_review",
-  "description": "Sends frames or multi-frame montages of tracked objects to an OpenAI-compatible vision LLM when trigger events fire, and publishes the captions and per-track summaries as reasoning events.",
+  "description": "Sends frames or multi-frame montages of tracked objects to a vision model, on a local server unless the provider names a company, when trigger events fire. Publishes the captions and per-track summaries, each with a rating, as reasoning events.",
   "x-plugin-kind": "llm_event_review",
-  "x-plugin-version": "1.0.0",
+  "x-plugin-version": "1.1.0",
   "x-ui": {
     "label": "Alert review by an AI model",
     "group": "understand",
@@ -28,30 +28,68 @@
   "properties": {
     "provider": {
       "type": "string",
-      "title": "Provider",
-      "description": "Leave this at local. Any server that speaks the OpenAI chat API works.",
+      "title": "Who runs the model",
+      "enum": [
+        "local",
+        "openai",
+        "anthropic",
+        "gemini",
+        "openrouter",
+        "huggingface",
+        "together",
+        "fireworks",
+        "deepinfra",
+        "custom"
+      ],
       "default": "local",
-      "x-advanced": true,
-      "$comment": "Provider name; every value currently uses the OpenAI-compatible backend, and names other than local or openai log a warning."
+      "description": "Local keeps pictures on your own server. Any other choice sends pictures from this camera to that company. OpenRouter and Hugging Face send them on to whichever company they pick to run the model.",
+      "$comment": "Presets are in plugins/common/vision_format.hpp and docs/Plugin_Config_Reference.md. custom is any server that speaks the OpenAI chat format, with its address set. In a file pipeline an unknown name is treated as local, with a warning."
     },
     "server_url": {
       "type": "string",
       "title": "Server address",
-      "description": "Address of a server that speaks the OpenAI chat API.",
-      "default": "http://localhost:8080/v1/chat/completions"
+      "default": "",
+      "x-auto": "",
+      "description": "Leave empty for the usual address. For local that is port 8080 on this computer. Custom needs one here, and pictures go to whatever address is given.",
+      "$comment": "Empty: the provider's own address; local is http://localhost:8080/v1/chat/completions. For the OpenAI chat format a base address ending in /v1 also works. Named companies need https unless the host is this machine."
     },
     "model": {
       "type": "string",
       "title": "Model name",
-      "description": "The model to ask for on that server.",
-      "default": "Qwen/Qwen3-VL-8B-Instruct-FP8"
+      "default": "Qwen/Qwen3-VL-8B-Instruct-FP8",
+      "description": "The model to ask for. For anyone but local, type the name of one of their models that accepts pictures. Your account there pays for it.",
+      "$comment": "The default is for local only; another provider with no model, or with this one, reports an error and sends nothing."
     },
     "api_key": {
       "type": "string",
       "title": "API key",
-      "description": "Leave empty if the server doesn't need one.",
+      "description": "The key from your account with that company. Leave empty for a local server that doesn't need one.",
       "default": "",
       "x-secret": true
+    },
+    "api_key_file": {
+      "type": "string",
+      "title": "API key file",
+      "description": "File on the server that holds the key, read once at start.",
+      "default": "",
+      "x-server": true,
+      "$comment": "Used when api_key is empty. x-server because it names a file on the server; a client that could set it could send any file to any address."
+    },
+    "api_key_env": {
+      "type": "string",
+      "title": "API key variable",
+      "description": "Name of the environment variable that holds the key, read once at start.",
+      "default": "",
+      "x-server": true,
+      "$comment": "Used when api_key and api_key_file are empty. x-server for the same reason as api_key_file. No variable is read unless it is named here."
+    },
+    "allow_data_collection": {
+      "type": "boolean",
+      "title": "Allow companies that keep pictures",
+      "default": false,
+      "x-advanced": true,
+      "description": "Only for OpenRouter. Off means it may only use companies that say they don't keep pictures or train on them. Free models often need this on, because they may keep what you send.",
+      "$comment": "Off sends provider.data_collection=deny and provider.zdr=true. Hugging Face has no such request setting: turn hosts off in the account's settings, or name one after the model as in Org/Model:host."
     },
     "frame_width": {
       "type": "integer",
@@ -78,6 +116,13 @@
       "default": "You are a security camera analyst. Describe the security event in this image in one sentence, noting anything unusual.",
       "$comment": "Prompt used for a single-frame review; [label], [reason] and [trigger_reason] are substituted."
     },
+    "normal_activity": {
+      "type": "string",
+      "title": "What is normal here",
+      "default": "",
+      "description": "In your own words, what usually happens at this camera, such as: the neighbours walk past, deliveries come before noon. The model uses it to rate each event normal, unusual or urgent.",
+      "$comment": "Added to the prompt. The rating is published as rating on the reasoning event, for ranking and labels only; every review is published whatever its rating."
+    },
     "max_pixels": {
       "type": "integer",
       "title": "Largest picture sent",
@@ -95,7 +140,8 @@
       "default": 30,
       "minimum": 0,
       "x-advanced": true,
-      "x-unit": "s"
+      "x-unit": "s",
+      "$comment": "For one request. A busy server or a rate limit is retried up to twice within 60 s, on the plugin's own thread."
     },
     "enable_thinking": {
       "type": "boolean",
@@ -103,7 +149,7 @@
       "description": "Better answers from models that can reason, but slower.",
       "default": false,
       "x-advanced": true,
-      "$comment": "Sets chat_template_kwargs.enable_thinking on requests; false keeps reasoning models in caption mode."
+      "$comment": "Local: chat_template_kwargs.enable_thinking. Others: false asks for the least reasoning the company offers, true leaves the model's own setting."
     },
     "montage": {
       "type": "boolean",
@@ -277,16 +323,17 @@
   "x-not-config": [
     "bbox",
     "caption_count",
-    "chat_template_kwargs",
     "cropped",
+    "description",
     "detections",
     "frame_count",
     "inference_time_ms",
     "label",
-    "max_tokens",
-    "messages",
     "mode",
+    "normal",
+    "path_x_right_y_down",
     "pts_usec",
+    "rating",
     "reason",
     "span_sec",
     "stream_id",
