@@ -252,7 +252,7 @@ void scan_with(const Job& job, const Recording& rec, const std::set<std::string>
     json stages = json::array();
     if (kinds.count("detect_onnx")) {
         json cfg = sized(job.objects);
-        if (!cfg.contains("conf_threshold")) cfg["conf_threshold"] = 0.15;
+        if (!cfg.contains("conf_threshold")) cfg["conf_threshold"] = 0.1;
         if (!cfg.contains("threads")) cfg["threads"] = job.threads;
         // A picture much larger than the model's input hides distant people.
         if (!cfg.contains("tiles")) cfg["tiles"] = std::max(w, h) > 2 * cfg.value("input_size", 640) ? 2 : 1;

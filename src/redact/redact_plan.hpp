@@ -78,8 +78,9 @@ struct Rules {
     // still there: behind something, or too small to find.
     double extend = 5.0;
     double extend_edge = 2.0;
-    double extend_brief = 0.5;   // for something seen only a few times
+    double extend_brief = 2.0;   // for something seen only a few times
     double extend_moving = 1.5;  // no longer than this does it go on at the same speed
+    float spread = 0.2f;         // a person can turn: this share of their height wider each second, on both sides
     double bridge = 4.0;         // gaps up to this long are filled
     double bridge_still = 60.0;  // and up to this long where it is found again in the same place
     double jitter = 0.4;        // each box also covers where it was this long before and after
@@ -402,7 +403,13 @@ inline std::vector<Cover> plan_cover(const Scan& scan, const Choice& choice, con
                     Box moved = ref.box;
                     moved.x += vx * on;
                     moved.y += vy * on;
-                    put(f, hull(ref.box, moved));
+                    moved = hull(ref.box, moved);
+                    if (kind == Kind::Person || kind == Kind::Face) {
+                        const float wider = rules.spread * dt * ref.box.h;
+                        moved.x -= wider;
+                        moved.w += 2 * wider;
+                    }
+                    put(f, moved);
                 }
             }
         }

@@ -88,11 +88,11 @@ TEST(RedactPlan, SomeoneSittingStillStaysCoveredThroughALongGap) {
 }
 
 TEST(RedactPlan, OneWeakLookIsCovered) {
-    Scan s = empty_scan(30);
-    s.looks.push_back({15, Kind::Person, 0, {400, 400, 40, 100}, 0.12f, 0});
+    Scan s = empty_scan(60);
+    s.looks.push_back({30, Kind::Person, 0, {400, 400, 40, 100}, 0.12f, 0});
     const auto out = plan(s, people());
-    for (const int f : {11, 15, 19}) EXPECT_TRUE(covers(out[f], {400, 400, 40, 100})) << f;
-    EXPECT_TRUE(out[25].boxes.empty());
+    for (const int f : {11, 30, 49}) EXPECT_TRUE(covers(out[f], {400, 400, 40, 100})) << f;
+    EXPECT_TRUE(out[55].boxes.empty());
 }
 
 TEST(RedactPlan, BoxesArePadded) {
@@ -275,6 +275,15 @@ TEST(RedactPlan, SomeoneLostInTheMiddleIsCoveredLongerThanAtTheEdge) {
     EXPECT_TRUE(covers(out[65], {500, 300, 80, 200}));
     EXPECT_TRUE(covers(out[38], {0, 700, 80, 200}));
     EXPECT_FALSE(covers(out[45], 40, 800));
+}
+
+// They were last seen standing. A second later they can be a step to either side.
+TEST(RedactPlan, TheCoverWidensAfterTheLastBox) {
+    Scan s = empty_scan(60);
+    walk(s, 1, 0, 20, 500, 300, 0);
+    const auto out = plan(s, people());
+    EXPECT_TRUE(covers(out[35], {440, 300, 200, 200}));
+    EXPECT_FALSE(covers(out[21], 470, 400));
 }
 
 TEST(RedactPlan, PreviewShowsEveryTrack) {

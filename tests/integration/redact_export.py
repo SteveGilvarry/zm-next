@@ -64,7 +64,7 @@ with tempfile.TemporaryDirectory() as tmp:
     tmp = pathlib.Path(tmp)
     clip = tmp / "event.mp4"
     # Four dark seconds, then four bright ones, with B-frames and sound, and a name that must not get out.
-    ffmpeg("-f", "lavfi", "-i", f"color=c=0x202020:s={SIZE}x{SIZE}:r={FPS}:d=4",
+    ffmpeg("-f", "lavfi", "-i", f"color=c=0x141414:s={SIZE}x{SIZE}:r={FPS}:d=4",
            "-f", "lavfi", "-i", f"color=c=0xc0c0c0:s={SIZE}x{SIZE}:r={FPS}:d=4",
            "-f", "lavfi", "-i", "sine=d=8", "-filter_complex", "[0][1]concat=n=2:v=1[v]", "-map", "[v]", "-map", "2",
            "-c:v", "libx264", "-bf", "2", "-pix_fmt", "yuv420p", "-c:a", "aac",
