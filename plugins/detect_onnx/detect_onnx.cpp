@@ -631,7 +631,7 @@ static void publishBoxes(DetectOnnxCtx* ctx, const zm_frame_hdr_t* hdr,
     auto& stream = streamOf(ctx, hdr->stream_id);
     const double now = static_cast<double>(hdr->pts_usec) / 1e6;
     const auto still = stream.still.seen(now, places, labels);
-    const auto tentative = stream.confirm.tentative(now, places, labels, static_cast<float>(std::max(fw, fh)) / static_cast<float>(ctx->net), still, parts);
+    const auto tentative = stream.confirm.tentative(now, places, labels, static_cast<float>(std::max(fw, fh)) / static_cast<float>(ctx->net), still, parts, static_cast<float>(std::min(fw, fh)));
     if (boxes.empty()) return;
     const bool doReid = ctx->reid && rgb && fw > 0 && fh > 0;
     json detections = json::array();

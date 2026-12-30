@@ -99,8 +99,8 @@
       "default": 1,
       "minimum": 1,
       "maximum": 10,
-      "description": "An object must be found in this many pictures before it raises an alarm or starts a recording. It must also move, unless it is a person who stays for 3 seconds. 1 counts everything at once.",
-      "$comment": "Looks in which an object must have been found, each near where it was in the one before. It must also have moved, both sides of it or its top and bottom. A person also counts without that, once found in half of the looks for 3 seconds; when that happens in one place again and again and nobody was seen to move there, only the first counts. Until then its detections are marked tentative, and raise no alarm and start no recording. The boxes are published at once either way. With roi_motion, the same part of the picture is looked at again when the movement stops before that."
+      "description": "An object must be found in this many pictures before it raises an alarm or starts a recording. It must also move, unless it is a person who stays for 3 seconds. Very small things never count. 1 counts everything at once.",
+      "$comment": "Looks in which an object must have been found, each near where it was in the one before. It must also have moved, both sides of it or its top and bottom. A person also counts without that, once found in half of the looks for 3 seconds; when that happens in one place again and again and nobody was seen to move there, only the first counts. Something whose longer side is under 1/36 of the picture's shorter one (30 pixels in 1080p) never counts. Until then its detections are marked tentative, and raise no alarm and start no recording. The boxes are published at once either way. With roi_motion, the same part of the picture is looked at again when the movement stops before that."
     },
     "motion": {
       "type": "object",

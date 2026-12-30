@@ -360,7 +360,7 @@ static void detect_seg_on_frame(zm_plugin_t* plugin, const void* buf, size_t siz
         }
         auto& confirm = ctx->confirm.try_emplace(hdr->stream_id, ctx->confirmLooks).first->second;
         const auto tentative = confirm.tentative(static_cast<double>(hdr->pts_usec) / 1e6, places, labels,
-                                                 static_cast<float>(std::max(w, h)) / static_cast<float>(ctx->net));
+                                                 static_cast<float>(std::max(w, h)) / static_cast<float>(ctx->net), {}, {}, static_cast<float>(std::min(w, h)));
 
         if (objs.empty()) {
             forwardFrame(ctx, buf, size);

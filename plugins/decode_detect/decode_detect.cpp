@@ -146,7 +146,7 @@ void publish(Ctx* c, const zm_frame_hdr_t* hdr, const std::vector<zm::hw::Detect
     const double now = static_cast<double>(hdr->pts_usec) / 1e6;
     const auto boxes = tunerBoxes(dets);
     const auto still = dets.empty() ? std::vector<bool>() : c->still.seen(now, boxes, labels);
-    const auto tentative = c->confirm.tentative(now, boxes, labels, static_cast<float>(std::max(w, h)) / static_cast<float>(c->net), still, parts);
+    const auto tentative = c->confirm.tentative(now, boxes, labels, static_cast<float>(std::max(w, h)) / static_cast<float>(c->net), still, parts, static_cast<float>(std::min(w, h)));
     if (dets.empty() || !c->host || !c->host->publish_evt) return;
     json arr = json::array();
     for (size_t i = 0; i < dets.size(); ++i) {

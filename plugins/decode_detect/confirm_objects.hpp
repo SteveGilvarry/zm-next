@@ -5,7 +5,8 @@
 // same place whenever something else moves. So an object counts once it has been found
 // in a few looks at the picture and has moved. A person also counts without moving, once
 // they have been there for a few seconds: missing somebody is worse than a false alarm.
-// Until then the detections are marked `tentative` and raise no alarm.
+// Until then the detections are marked `tentative` and raise no alarm. Something very
+// small in the picture never counts: up close, the detector takes a post for a person.
 //
 // Header-only and free of backend types so it can be unit tested on any machine.
 #pragma once
@@ -33,9 +34,10 @@ public:
     // them don't count yet. Give it the looks that found nothing too. `pixel`: the size
     // of one pixel of the detector's input, in the units of the boxes. `still[i]`:
     // boxes[i] raises no alarm anyway, so nobody has to look again for it. `parts`: the
-    // parts of the picture this look was at; none = all of it.
+    // parts of the picture this look was at; none = all of it. `side`: the picture's
+    // shorter side, to know what is very small in it; 0 = nothing is.
     std::vector<bool> tentative(double t, const std::vector<Box>& boxes, const std::vector<std::string>& kinds,
-                                float pixel, const std::vector<bool>& still = {}, const std::vector<Box>& parts = {}) {
+                                float pixel, const std::vector<bool>& still = {}, const std::vector<Box>& parts = {}, float side = 0) {
         std::vector<bool> out(boxes.size(), false);
         if (!on()) return out;
         if (t < now_) {   // a looping file, or the camera reconnected
@@ -73,6 +75,7 @@ public:
             o.last = t;
             o.missed = 0;
             o.still = i < still.size() && still[i];
+            o.small = std::max(o.box.w, o.box.h) < kSmall * side;
             if (const Box* p = part_of(o.box, parts)) o.part = *p;
             o.moved = o.moved || is_away(o.home, o.box, pixel);
             ++o.looks;
@@ -82,7 +85,7 @@ public:
             o.home.w += share * (o.box.w - o.home.w);
             o.home.h += share * (o.box.h - o.home.h);
             const bool had_its_turn = stood_there(o);
-            if (o.found >= looks_ && !o.sure)
+            if (o.found >= looks_ && !o.sure && !o.small)
                 o.sure = o.moved ? 3 * o.found >= o.looks
                                  : o.kind == "person" && t - o.first >= kStands && 2 * o.found >= o.looks && !had_its_turn;
             out[i] = !o.sure;
@@ -121,6 +124,7 @@ private:
         int missed = 0;       // looks since
         bool moved = false;
         bool still = false;
+        bool small = false;   // when last seen
         bool sure = false;    // it counts
     };
     // Somebody counted here for standing there, and was never seen to move.
@@ -132,11 +136,12 @@ private:
     static constexpr int kMisses = 5;           // looks in a row without it that end it; see forget_ too
     static constexpr double kStands = 3;        // seconds until somebody who stands there counts; the pre-roll is 5
     static constexpr double kAsks = 5;          // seconds after which nobody looks again just for them
+    static constexpr float kSmall = 1.0f / 36;  // of `side`: 30 pixels in 1080p
     static constexpr float kSamePlace = 0.6f;   // overlap
     static constexpr double kStoodFor = 3600;   // seconds without a find there that forget the place
 
     bool unsure(const Thing& o) const {
-        return !o.sure && !o.still && (o.found < looks_ || (o.kind == "person" && now_ - o.first < kAsks));
+        return !o.sure && !o.still && !o.small && (o.found < looks_ || (o.kind == "person" && now_ - o.first < kAsks));
     }
     // What the detector takes for a person and isn't one never moves. When it comes and
     // goes, one alarm for it is enough. Somebody who walks up to the same place moves.
