@@ -52,12 +52,13 @@ public:
     // For a pipeline that works through a recording instead of a camera. Stages
     // wait for each other and drop nothing, and stopAll() works off every frame,
     // parents before children, so what a stage sends as it stops still arrives.
-    // `checked` gets the pipeline index of each stage that says it has checked a
-    // frame (zm_frame_analysed) and that frame's header, on the stage's thread.
-    // Call before startAll().
-    using Checked = std::function<void(size_t stage, const zm_frame_hdr_t& frame)>;
-    void setOffline(Checked checked) {
+    // `seen` gets the pipeline index of a stage and the header of each frame it
+    // takes, `checked` those it says it has checked (zm_frame_analysed). Both run
+    // on the stage's thread. Call before startAll().
+    using Watch = std::function<void(size_t stage, const zm_frame_hdr_t& frame)>;
+    void setOffline(Watch seen = {}, Watch checked = {}) {
         offline_ = true;
+        seen_ = std::move(seen);
         checked_ = std::move(checked);
     }
 
@@ -89,7 +90,7 @@ private:
     std::unique_ptr<class CaptureThread> captureThread_;
     WorkerLink* link_ = nullptr;  // not owned
     bool offline_ = false;
-    Checked checked_;
+    Watch seen_, checked_;
     std::vector<std::string> failed_;
     std::string nameOf(size_t i) const;       // "store" for .../store/store.so
     bool feedsRecorder(size_t i) const;       // is a recorder, or has one downstream

@@ -52,13 +52,16 @@ public:
 
     // Where this stage's analysed pictures are counted. Call before start().
     void setRates(FrameRates* rates) { rates_ = rates; }
-    // Told the header of the frame a stage was on when it said it had checked it.
-    // Call before start().
-    using Analysed = std::function<void(const zm_frame_hdr_t&)>;
-    void setAnalysed(Analysed told) { told_ = std::move(told); }
+    // `seen` gets the header of every frame this stage takes from its queue, and
+    // `checked` of those it says it has checked. Call before start().
+    using Told = std::function<void(const zm_frame_hdr_t&)>;
+    void setWatch(Told seen, Told checked) {
+        seen_ = std::move(seen);
+        checked_ = std::move(checked);
+    }
     void countAnalysed() {
         if (rates_) rates_->analysed(this);
-        if (told_) told_(current_);
+        if (checked_) checked_(current_);
     }
 
     // For work on a recording, where a missed frame is worse than a slow one: a
@@ -109,7 +112,7 @@ private:
     WorkerLink* link_ = nullptr;
     uint32_t link_stream_ = 0;
     FrameRates* rates_ = nullptr;
-    Analysed told_;
+    Told seen_, checked_;
     zm_frame_hdr_t current_{};      // the frame on_frame has; this stage's thread only
     bool lossless_ = false;
     bool finishing_ = false;        // leave once the queue is empty

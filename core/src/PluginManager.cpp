@@ -179,9 +179,13 @@ bool PluginManager::startAll(std::string* error) {
         runners_[i] = std::make_unique<StageRunner>(&pipeline_[i].plugin, static_cast<size_t>(depth));
         runners_[i]->setName(nameOf(i));
         if (link_) runners_[i]->setRates(&link_->frameRates());
-        if (offline_) runners_[i]->setLossless();
-        if (offline_ && checked_)
-            runners_[i]->setAnalysed([this, i](const zm_frame_hdr_t& hdr) { checked_(i, hdr); });
+        if (offline_) {
+            runners_[i]->setLossless();
+            const auto told = [i](const Watch& w) {
+                return w ? StageRunner::Told([&w, i](const zm_frame_hdr_t& hdr) { w(i, hdr); }) : StageRunner::Told();
+            };
+            runners_[i]->setWatch(told(seen_), told(checked_));
+        }
     }
     // Resolve a node's downstream child runners from the tree topology.
     auto childRunnersOf = [&](size_t i) {

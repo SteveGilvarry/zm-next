@@ -178,6 +178,7 @@ void StageRunner::run() {
         }
         if (lossless_) room_.notify_all();
         if (item.data.size() >= sizeof(current_)) std::memcpy(&current_, item.data.data(), sizeof(current_));
+        if (seen_) seen_(current_);
         if (plugin_ && plugin_->on_frame) {
             try {
                 plugin_->on_frame(plugin_, item.data.data(), item.data.size());
