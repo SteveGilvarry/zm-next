@@ -58,14 +58,14 @@ GridMotion::Params movers() {
     q.per_mover = true;
     return q;
 }
-// In how many of `looks` a person `height` pixels high, walking across a grey picture at 1.4 m/s,
-// opens the gate, looked at five times a second.
-int walk(int w, int h, int height, int looks, const GridMotion::Params& q) {
+// In how many of `looks` a person `height` pixels high, going across a grey picture, opens the
+// gate. A walk, looked at five times a second, unless told otherwise.
+int walk(int w, int h, int height, int looks, const GridMotion::Params& q, float kmh = 5, float per_second = 5) {
     GridMotion g;
     int opened = 0;
     for (int i = 0; i <= looks; ++i) {
         Picture p(w, h, 100);
-        p.fill(w / 4 + static_cast<int>(static_cast<float>(i) * static_cast<float>(height) * 1.4f / 1.75f / 5), h / 2, height / 3, height, 40);
+        p.fill(40 + static_cast<int>(static_cast<float>(i * height) * kmh / 3.6f / 1.75f / per_second), h / 2, height / 3, height, 40);
         opened += !step(g, p, q).empty();
     }
     return opened;
@@ -77,6 +77,16 @@ TEST(GridMotion, SomebodyWhoWalksAloneOpensTheGateAtAnyPictureSize) {
         for (int share : {11, 20})   // of the height: 100 and 54 pixels in 1080p
             EXPECT_GE(walk(w, h, h / share, 10, movers()), 7) << w << "x" << h << ", 1/" << share;
     EXPECT_EQ(walk(1920, 1080, 98, 10, {}), 0) << "the one box can do it too now";
+}
+
+// Between two looks they go many times their own width.
+TEST(GridMotion, SomebodyFastOrSeldomLookedAtOpensTheGateToo) {
+    struct Case { int w, h, height; float kmh, per_second; };
+    for (const Case& c : {Case{1920, 1080, 96, 5, 1}, {1920, 1080, 54, 5, 1}, {1920, 1080, 100, 10, 1}, {1920, 1080, 100, 10, 2},
+                          {1920, 1080, 100, 25, 5}, {1920, 1080, 100, 25, 2}, {640, 360, 33, 5, 1}, {3840, 2160, 150, 5, 1},
+                          {3840, 2160, 220, 5, 1}, {3840, 2160, 220, 20, 5}, {3840, 2160, 220, 20, 2}})
+        EXPECT_GE(walk(c.w, c.h, c.height, 8, movers(), c.kmh, c.per_second), 7)
+            << c.height << " pixels in " << c.h << " lines, " << c.kmh << " km/h, " << c.per_second << " looks a second";
 }
 
 TEST(GridMotion, OneRegionPerMover) {
@@ -113,6 +123,17 @@ TEST(GridMotion, SomethingInOnePictureOnlyDoesNotCountWhenItGoes) {
     step(g, p, movers());
     for (int i = 0; i < 6; ++i) {
         p.fill(400, 400, 32, 32, i % 2 ? 100 : 220);
+        EXPECT_TRUE(step(g, p, movers()).empty()) << i;
+    }
+}
+
+// Two groups as small as noise makes them, 100 pixels apart.
+TEST(GridMotion, SpecksFurtherApartAreNotAMover) {
+    GridMotion g;
+    Picture p(1920, 1080);
+    step(g, p, movers());
+    for (int i = 0; i < 10; ++i) {
+        p.fill(400 + 100 * i, 400, 24, 16, 220);
         EXPECT_TRUE(step(g, p, movers()).empty()) << i;
     }
 }

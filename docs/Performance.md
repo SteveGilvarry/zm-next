@@ -244,8 +244,9 @@ repo.
 
 Until now the gate opened when 1/400 of the picture changed at once. A person 100 pixels high in 1080p
 who walks alone changes less than that. Now each group of touching cells that changed is looked at for itself. A
-group counts from 2 cells (3 in 1080p, 4 in 4K) when there was one next to it in the look before, or at once when
-it is as large as the old limit. In both cases some of it must differ from the two pictures before, so a flash in a
+group counts from 2 cells (3 in 1080p, 4 in 4K) when there was one near it in the look before, or at once when
+it is as large as the old limit. Near is 4 cells for a group as small as noise makes them, and 6 more for each cell
+that the smaller of the two is longer than 3. In both cases some of it must differ from the two pictures before, so a flash in a
 single picture doesn't count twice. Cells are 8 pixels in 1080p and 3 in 640x360.
 
 **Pictures.** The films are those of [False alarms](#false-alarms-and-confirm_looks): 71 visits cut out of two busy MEVA
@@ -305,6 +306,19 @@ of their size, recorded, when the limit held for people as well / with no limit 
 With no limit for people D-FINE S had 4 false events and YOLOX S 5 in those runs. Now it is 2 and 2: what the detector takes for a very small person
 stands still. The rule costs somebody very small who only stands there, and up to twice the inferences on a clip with
 such things in it (dawn, YOLOX S: 306 instead of 137).
+
+**At fewer looks a second** more has changed since the last one, on a quiet camera too. How often the gate opened, in
+percent of the looks, before / now, and how many of the 35 people in "day" opened it:
+
+| Looks a second | Dawn | Dawn, noise added | Night | People now |
+|---|---|---|---|---|
+| 5 | 16 / 7 | 50 / 9 | 19 / 7 | 34 |
+| 2 | 41 / 18 | 97 / 46 | 98 / 33 | 34 |
+| 1 | 45 / 25 | 100 / 77 | 99 / 36 | 34 |
+
+With a distance of 4 cells for all groups the numbers of the quiet clips are the same or up to 2 lower. But then a person
+100 pixels high in 1080p was missed walking at 1 look a second and running at 5. A runner at 1 look a second, or at 2 in
+4K, is still seen in some of the looks only.
 
 **`persist_frames` 3** is not needed with this gate. It halves the inferences on the quiet clips, but D-FINE S then recorded 28
 of the 35 people instead of 34 clean, 25 instead of 29 day and 22 instead of 25 far, the middle one 0.4 to 0.6 s later.

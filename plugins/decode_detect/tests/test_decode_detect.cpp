@@ -23,7 +23,8 @@ using nlohmann::json;
 namespace {
 
 // A grey picture; from frame `moves_at` on, a bright block jumps on in it, or just sits there.
-std::vector<std::vector<uint8_t>> clip(int w, int h, int frames, int moves_at, bool jumps = true, int block = 96) {
+// `step` > 0: it goes on by that many pixels instead.
+std::vector<std::vector<uint8_t>> clip(int w, int h, int frames, int moves_at, bool jumps = true, int block = 96, int step = 0) {
     std::vector<std::vector<uint8_t>> out;
     AVCodecContext* c = avcodec_alloc_context3(avcodec_find_encoder(AV_CODEC_ID_MPEG4));
     c->width = w;
@@ -43,7 +44,7 @@ std::vector<std::vector<uint8_t>> clip(int w, int h, int frames, int moves_at, b
         av_frame_make_writable(f);
         for (int p = 0; p < 3; ++p) memset(f->data[p], p ? 128 : 60, static_cast<size_t>(f->linesize[p]) * (p ? h / 2 : h));
         if (n >= moves_at)
-            for (int y = 96; y < 192; ++y) memset(f->data[0] + y * f->linesize[0] + (jumps ? 96 + n * block * 5 / 3 % 480 : 256), 230, static_cast<size_t>(block));
+            for (int y = 96; y < 192; ++y) memset(f->data[0] + y * f->linesize[0] + (step ? 40 + n * step : jumps ? 96 + n * block * 5 / 3 % 480 : 256), 230, static_cast<size_t>(block));
         f->pts = n;
         avcodec_send_frame(c, f);
         while (avcodec_receive_packet(c, pkt) == 0) {
@@ -189,6 +190,15 @@ TEST_F(DecodeDetect, SeesASmallMoverOnItsOwn) {
     ASSERT_EQ(dets.size(), 7u) << host.log;   // it counts from the second change on
     EXPECT_EQ(infers, 7);
     EXPECT_LT(dets[0]["detections"][0]["bbox"][2], 400);
+}
+
+// The same at a picture a second: they walk 76 pixels meanwhile.
+TEST_F(DecodeDetect, SeesASmallMoverAtOnePictureASecond) {
+    start({{"hw", "cpu"}, {"infer_endpoint", sock}, {"roi_motion", true}, {"max_fps", nullptr}});
+    metadata(0, 1920, 1080, 1);
+    const auto video = clip(1920, 1080, 20, 0, true, 32, 76);
+    for (size_t i = 0; i < video.size(); ++i) feed(0, video[i], 1000000 * i);
+    EXPECT_GE(host.of("detection").size(), 18u) << host.log;
 }
 
 // Somebody chose how much of the whole picture must change.
