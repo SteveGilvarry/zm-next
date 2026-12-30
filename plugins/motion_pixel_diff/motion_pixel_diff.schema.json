@@ -3,7 +3,7 @@
   "title": "motion_pixel_diff",
   "description": "Detects motion in grayscale frames by differencing each frame against a running background model and publishes motion events.",
   "x-plugin-kind": "motion_pixel_diff",
-  "x-plugin-version": "1.0.0",
+  "x-plugin-version": "1.0.1",
   "x-ui": {
     "label": "Motion by pixel difference",
     "group": "motion",

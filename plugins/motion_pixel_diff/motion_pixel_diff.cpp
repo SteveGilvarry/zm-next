@@ -227,7 +227,7 @@ std::vector<uint8_t> PixelDifferenceDetector::generateMotionMap(const uint8_t* f
     for (; i + VL <= frameSize; i += VL) {
         batch_t frame_vec = batch_t::load_unaligned(frame + i);
         batch_t bg_vec = batch_t::load_unaligned(bg + i);
-        batch_t diff = xsimd::abs(frame_vec - bg_vec);
+        batch_t diff = xsimd::max(frame_vec, bg_vec) - xsimd::min(frame_vec, bg_vec);   // no sign to lose
         auto mask = xsimd::gt(diff, threshold_vec);
         
         // Store motion map
