@@ -3,7 +3,7 @@
   "title": "audio_detect",
   "description": "Decodes the camera's sound and runs an ONNX sound classification model on it, publishing audio events.",
   "x-plugin-kind": "audio_detect",
-  "x-plugin-version": "1.0.0",
+  "x-plugin-version": "1.1.0",
   "x-ui": {
     "label": "Sound detection",
     "group": "detect",

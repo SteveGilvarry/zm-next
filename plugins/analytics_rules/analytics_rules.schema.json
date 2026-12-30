@@ -3,7 +3,7 @@
   "title": "analytics_rules",
   "description": "Evaluates intrusion, line-crossing, loitering, fall and sound rules against tracked detections, pose and audio events and publishes analytics events.",
   "x-plugin-kind": "analytics_rules",
-  "x-plugin-version": "1.0.0",
+  "x-plugin-version": "1.1.0",
   "x-ui": {
     "label": "Rules",
     "group": "understand",
