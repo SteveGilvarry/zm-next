@@ -244,6 +244,42 @@ TEST(ConfirmObjects, AFastCrossingCounts) {
     EXPECT_EQ(w.look({person(340)}), Marks({false}));
 }
 
+// How far they go between two looks depends on the time between them.
+TEST(ConfirmObjects, SomethingFastCountsAtFewLooksASecond) {
+    struct Case { const char* what; double per_second, kmh; };
+    for (const Case& c : {Case{"person", 1, 10}, {"person", 2, 20}, {"car", 1, 30}, {"car", 2, 50}, {"car", 3, 80}}) {
+        ConfirmObjects confirm(3);
+        Watch w{confirm, 0, 1 / c.per_second};
+        const bool one = std::string(c.what) == "person";
+        const float step = static_cast<float>(c.kmh / 3.6 / c.per_second * (one ? kPersonH / 1.75 : 300 / 4.5));
+        w.look({one ? person(0) : car(0)});
+        w.look({one ? person(step) : car(step)});
+        EXPECT_EQ(w.look({one ? person(2 * step) : car(2 * step)}), Marks({false})) << c.what << " " << c.kmh << " km/h, " << c.per_second << " a second";
+    }
+}
+
+// The gate was shut for a while. That doesn't make the car two places on the same one.
+TEST(ConfirmObjects, APauseDoesntLinkWhatIsFarApart) {
+    ConfirmObjects confirm(2);
+    Watch w{confirm};
+    for (int i = 0; i < 20; ++i) {
+        for (int j = 0; j < 3; ++j) w.look({});
+        EXPECT_EQ(w.look({car(i % 2 ? 100 : 800)}), Marks({true})) << i;
+        w.t += 5;
+    }
+}
+
+// Two wrong finds at one look a second, of a post and of something next to it.
+TEST(ConfirmObjects, SomethingFarAwayOfAnotherSizeIsSomethingElse) {
+    ConfirmObjects confirm(2);
+    Watch w{confirm, 0, 1};
+    for (int i = 0; i < 20; ++i) {
+        EXPECT_EQ(w.look({{0, 0.4f, 972, 195, 8, 20}}, {"person"}), Marks({true})) << i;
+        EXPECT_EQ(w.look({{0, 0.4f, 1005, 199, 11, 39}}, {"person"}), Marks({true})) << i;
+        for (int j = 0; j < 6; ++j) w.look({});
+    }
+}
+
 TEST(ConfirmObjects, ACarThatComesIntoThePictureCounts) {
     ConfirmObjects confirm(3);
     Watch w{confirm};

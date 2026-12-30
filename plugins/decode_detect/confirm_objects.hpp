@@ -47,11 +47,16 @@ public:
                                 float pixel, const std::vector<bool>& still = {}, const std::vector<Box>& parts = {}, float side = 0) {
         std::vector<bool> out(boxes.size(), false);
         if (!on()) return out;
+        const double before = clock_.now();
         if (!clock_.tick(t)) {   // a looping file, or the camera reconnected
             forget([](const Thing&) { return true; });
             for (Stood& s : stood_) s.last = clock_.now();
         }
         t = clock_.now();
+        // The gate was shut before some looks. The time between looks is that of the others.
+        const double gap = t - before, usual = std::min(gap, gap_);
+        gap_ = gap;
+        const float reach = std::clamp(kSpeed * static_cast<float>(usual), kReach, kFarthest);
         forget([&](const Thing& o) { return t - o.last > forget_; });
         stood_.erase(std::remove_if(stood_.begin(), stood_.end(), [t](const Stood& s) { return t - s.last > kStoodFor; }), stood_.end());
 
@@ -59,7 +64,7 @@ public:
         std::vector<std::tuple<float, size_t, size_t>> pairs;
         for (size_t i = 0; i < boxes.size(); ++i)
             for (size_t k = 0; k < things_.size(); ++k)
-                if (const float d = apart(things_[k].box, boxes[i]); d <= kReach && things_[k].kind == same_thing(kinds[i]))
+                if (const float d = apart(things_[k].box, boxes[i]); d <= reach && things_[k].kind == same_thing(kinds[i]))
                     pairs.emplace_back(d, i, k);
         std::sort(pairs.begin(), pairs.end());
         std::vector<Thing*> found(boxes.size(), nullptr);
@@ -139,6 +144,9 @@ private:
     struct Stood { Box home; double last; };
 
     static constexpr float kReach = 1.5f;       // how far it can go between looks, in its own sizes
+    static constexpr float kSpeed = 5;          // or this far in a second
+    static constexpr float kFarthest = 3;       // but no further
+    static constexpr float kGrows = 0.5f;       // when it went further than kReach
     static constexpr float kAwayPixels = 2;     // an edge has moved when it went this far
     static constexpr float kAwayShare = 0.05f;  // and this share of the object's size
     static constexpr int kMisses = 5;           // looks in a row without it that end it; see forget_ too
@@ -188,16 +196,20 @@ private:
     }
 
     // How far apart in place or size, in sizes of the smaller one. Two looks a second at
-    // someone running find boxes that don't touch.
+    // someone running find boxes that don't touch. Far away, only something of about the same
+    // size is the same thing.
     static float apart(const Box& a, const Box& b) {
         const float size = std::min(std::max(a.w, a.h), std::max(b.w, b.h));
         const float dx = a.x + a.w / 2 - b.x - b.w / 2, dy = a.y + a.h / 2 - b.y - b.h / 2;
-        return size > 0 ? std::max({std::hypot(dx, dy), std::abs(a.w - b.w), std::abs(a.h - b.h)}) / size : 1e9f;
+        const float gone = std::hypot(dx, dy), grown = std::max(std::abs(a.w - b.w), std::abs(a.h - b.h));
+        const float most = gone > kReach * size ? kGrows : kReach;
+        return size > 0 && grown <= most * size ? std::max(gone, grown) / size : 1e9f;
     }
 
     int looks_;
     double forget_;   // seconds without it that end it in any case
     LookClock clock_;
+    double gap_ = 1e18;   // between the last two looks
     std::vector<Thing> things_;
     std::vector<Stood> stood_;
 };
