@@ -57,6 +57,20 @@ TEST(StoreFaults, LongGapStartsANewSegment) {
     EXPECT_LT(saved[1]["duration"].get<double>(), 3.0);
 }
 
+// A recording made on motion has such pauses, and a copy of it is one file.
+TEST(StoreFaults, LongGapStaysInOneSegmentWhenAllowed) {
+    const Clip clip = encode_clip(96, 64, 48);
+    TempRoot root("allowed-gap");
+    auto cfg = continuous(root, 300);
+    cfg["max_gap_secs"] = 200;
+    StoreNode store(cfg);
+    store.event(metadata(0, clip));
+    for (int n = 0; n < 48; ++n) store.packet(0, clip.packets[n], n * kFrame);
+    for (int n = 0; n < 48; ++n) store.packet(0, clip.packets[n], 120000000 + n * kFrame);
+    store.stop();
+    ASSERT_EQ(store.named("EventClip").size(), 1u);
+}
+
 TEST(StoreFaults, RecordsBFramesWithTheirOwnTimestamps) {
     const Clip clip = encode_clip(96, 64, 48, /*b_frames=*/2);
     ASSERT_EQ(clip.packets.size(), 48u);
