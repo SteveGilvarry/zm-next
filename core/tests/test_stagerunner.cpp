@@ -76,6 +76,44 @@ TEST(StageRunnerTest, ForwardsToChildStage) {
     EXPECT_EQ(childRunner.processed(), 1u);
 }
 
+// Offline, a missed frame is worse than a slow one.
+TEST(StageRunnerTest, LosslessStageWaitsAndLosesNothing) {
+    zm_plugin_t p{};
+    std::atomic<int> seen{0};
+    p.instance = &seen;
+    p.on_frame = [](zm_plugin_t* self, const void*, size_t) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        ++*static_cast<std::atomic<int>*>(self->instance);
+    };
+    StageRunner r(&p, /*max_depth=*/2);
+    r.setLossless();
+    r.start();
+    auto f = frame();
+    for (int i = 0; i < 100; ++i) r.deliver(f.data(), f.size());
+    r.finish();   // works off the queue before it stops
+    EXPECT_EQ(seen, 100);
+    EXPECT_EQ(r.dropped(), 0u);
+}
+
+TEST(StageRunnerTest, StoppingALosslessStageReleasesTheCaller) {
+    zm_plugin_t p{};
+    p.on_frame = slow_on_frame;
+    StageRunner r(&p, /*max_depth=*/1);
+    r.setLossless();
+    r.start();
+    std::atomic<bool> done{false};
+    std::thread caller([&] {
+        auto f = frame();
+        for (int i = 0; i < 1000; ++i) r.deliver(f.data(), f.size());
+        done = true;
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    r.stop();
+    for (int i = 0; i < 400 && !done; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    EXPECT_TRUE(done);
+    caller.join();
+}
+
 // A stage held at its first frame until released, then recording what it gets.
 namespace {
 struct Held {

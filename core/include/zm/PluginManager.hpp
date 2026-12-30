@@ -1,6 +1,7 @@
 #pragma once
 
 
+#include <functional>
 #include <vector>
 #include <string>
 #include "zm_plugin.h"
@@ -48,6 +49,18 @@ public:
     // Must be set before startAll().
     void setWorkerLink(WorkerLink* link) { link_ = link; }
 
+    // For a pipeline that works through a recording instead of a camera. Stages
+    // wait for each other and drop nothing, and stopAll() works off every frame,
+    // parents before children, so what a stage sends as it stops still arrives.
+    // `checked` gets the pipeline index of each stage that says it has checked a
+    // frame (zm_frame_analysed) and that frame's header, on the stage's thread.
+    // Call before startAll().
+    using Checked = std::function<void(size_t stage, const zm_frame_hdr_t& frame)>;
+    void setOffline(Checked checked) {
+        offline_ = true;
+        checked_ = std::move(checked);
+    }
+
     // Start all plugins. False, with `error` naming the plugin, when recording
     // can't work: the input or a recorder (ZM_PLUGIN_STORE) didn't start, or a
     // stage between them. Call stopAll() then. Any other stage that didn't start
@@ -75,6 +88,8 @@ private:
     std::vector<PluginInstance> pipeline_;
     std::unique_ptr<class CaptureThread> captureThread_;
     WorkerLink* link_ = nullptr;  // not owned
+    bool offline_ = false;
+    Checked checked_;
     std::vector<std::string> failed_;
     std::string nameOf(size_t i) const;       // "store" for .../store/store.so
     bool feedsRecorder(size_t i) const;       // is a recorder, or has one downstream

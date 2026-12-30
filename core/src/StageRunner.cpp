@@ -30,7 +30,19 @@ void StageRunner::stop() {
         if (!running_.exchange(false)) return;
     }
     cv_.notify_all();
+    room_.notify_all();
     if (thread_.joinable()) thread_.join();
+}
+
+void StageRunner::finish() {
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!running_.load()) return;
+        finishing_ = true;
+    }
+    cv_.notify_all();
+    if (thread_.joinable()) thread_.join();
+    running_.store(false);
 }
 
 void StageRunner::deliver(const void* buf, size_t size) {
@@ -46,8 +58,11 @@ void StageRunner::deliver(const void* buf, size_t size) {
         item.keyframe = (hdr.flags & 1u) != 0;
     }
     {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (!makeRoom(item, size)) {
+        std::unique_lock<std::mutex> lock(mutex_);
+        if (lossless_) {
+            room_.wait(lock, [&] { return !isFull(item.kind, size) || !running_.load(); });
+            if (!running_.load()) return;
+        } else if (!makeRoom(item, size)) {
             dropped_.fetch_add(1, std::memory_order_relaxed);
             warnBehind();
             return;
@@ -153,13 +168,16 @@ void StageRunner::run() {
         Item item;
         {
             std::unique_lock<std::mutex> lock(mutex_);
-            cv_.wait(lock, [this] { return !queue_.empty() || !running_.load(); });
+            cv_.wait(lock, [this] { return !queue_.empty() || finishing_ || !running_.load(); });
             if (!running_.load()) break;  // drop any remaining backlog on shutdown
+            if (queue_.empty()) break;    // finish(): all worked off
             item = std::move(queue_.front());
             queue_.pop_front();
             --queued_[item.kind];
             if (item.kind == Video) videoBytes_ -= item.data.size();
         }
+        if (lossless_) room_.notify_all();
+        if (item.data.size() >= sizeof(current_)) std::memcpy(&current_, item.data.data(), sizeof(current_));
         if (plugin_ && plugin_->on_frame) {
             try {
                 plugin_->on_frame(plugin_, item.data.data(), item.data.size());
