@@ -28,10 +28,10 @@ jobs:
         run: ctest --test-dir build --output-on-failure -j4
 
   linux:
-    # Debian 13 because its FFmpeg is 7.1; Ubuntu 24.04 ships 6.1, below the
-    # libavformat>=61 the build requires. Release build, since -Werror with
-    # optimisation catches glibc warn_unused_result errors a Debug build hides.
-    # ONNX Runtime is Debian's package (1.21).
+    # Debian 13, whose FFmpeg is 7.1; the job "FFmpeg" below covers the other
+    # releases. Release build, since -Werror with optimisation catches glibc
+    # warn_unused_result errors a Debug build hides. ONNX Runtime is Debian's
+    # package (1.21).
     name: Linux CPU (Release)
     runs-on: ubuntu-24.04
     container: debian:trixie
@@ -48,6 +48,64 @@ jobs:
       - uses: actions/checkout@v4
       - name: Configure
         run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DONNXRUNTIME_ROOT=/usr
+      - name: Build
+        run: cmake --build build -j"$(nproc)"
+      - name: Test
+        run: ctest --test-dir build --output-on-failure -j4
+
+  ffmpeg:
+    # The same build and tests against the other FFmpeg releases that supported
+    # systems ship, oldest to newest, so a release that breaks the build is seen
+    # here and not on a client's server. Debian 13's 7.1 is the job above. On
+    # Fedora the FFmpeg is RPM Fusion's, the full build ZoneMinder itself uses
+    # there; Fedora's own has no H.264 or H.265 software decoder.
+    name: FFmpeg ${{ matrix.ffmpeg }} (${{ matrix.image }})
+    runs-on: ubuntu-24.04
+    container: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { image: "ubuntu:24.04", ffmpeg: "6.1", avcodec: 60 }
+          - { image: "ubuntu:26.04", ffmpeg: 8, avcodec: 62 }
+          - { image: "fedora:45", ffmpeg: 9, avcodec: 63 }
+    steps:
+      - name: Install dependencies (Ubuntu)
+        if: startsWith(matrix.image, 'ubuntu')
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config git ca-certificates curl python3 ffmpeg \
+            libavformat-dev libavcodec-dev libavutil-dev libavfilter-dev \
+            libswscale-dev libswresample-dev \
+            libxsimd-dev nlohmann-json3-dev libboost-dev libmosquitto-dev \
+            libcurl4-openssl-dev
+          # Ubuntu packages ONNX Runtime from 26.04 on; before that, Microsoft's release.
+          if apt-get install -y --no-install-recommends libonnxruntime-dev; then
+            echo "ONNXRUNTIME_ROOT=/usr" >> "$GITHUB_ENV"
+          else
+            curl -fsSL https://github.com/microsoft/onnxruntime/releases/download/v1.24.1/onnxruntime-linux-x64-1.24.1.tgz -o /tmp/ort.tgz
+            mkdir -p /opt/onnxruntime && tar -xzf /tmp/ort.tgz -C /opt/onnxruntime --strip-components=1
+            echo "ONNXRUNTIME_ROOT=/opt/onnxruntime" >> "$GITHUB_ENV"
+            echo "LD_LIBRARY_PATH=/opt/onnxruntime/lib" >> "$GITHUB_ENV"
+          fi
+      - name: Install dependencies (Fedora)
+        if: startsWith(matrix.image, 'fedora')
+        run: |
+          dnf -y install "https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$(rpm -E %fedora).noarch.rpm"
+          dnf -y install --allowerasing \
+            gcc-c++ make cmake pkgconf-pkg-config git python3 ffmpeg ffmpeg-devel \
+            xsimd-devel json-devel boost-devel mosquitto-devel libcurl-devel onnxruntime-devel
+          echo "ONNXRUNTIME_ROOT=/usr" >> "$GITHUB_ENV"
+      - uses: actions/checkout@v4
+      # If the image moves to another FFmpeg, say so; don't test the wrong one quietly.
+      - name: Check the FFmpeg under test
+        run: |
+          have="$(pkg-config --modversion libavcodec)"
+          echo "libavcodec $have"
+          [ "${have%%.*}" = "${{ matrix.avcodec }}" ] || { echo "::error::expected libavcodec ${{ matrix.avcodec }} (FFmpeg ${{ matrix.ffmpeg }}), found $have"; exit 1; }
+      - name: Configure
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DONNXRUNTIME_ROOT="$ONNXRUNTIME_ROOT"
       - name: Build
         run: cmake --build build -j"$(nproc)"
       - name: Test
@@ -133,5 +191,48 @@ jobs:
         with:
           name: zm-next-windows-x64
           path: ${{ runner.temp }}\zm-next
+          if-no-files-found: error
+          retention-days: 14
+
+  packages:
+    # zm-next's Linux packages (packaging/linux), one set per system, each built
+    # on that system against its own FFmpeg (RPM Fusion's on Rocky and Fedora,
+    # as ZoneMinder uses). Then installed on a clean copy of the same system and
+    # used there: a worker runs a pipeline, a third-party plugin is built with
+    # the dev kit, packaged, installed and removed, and the package manager
+    # refuses a plugin for another plugin ABI. The systems are those zm-api's
+    # packages are tested on (its packaging/e2e/distros.sh), less Ubuntu 22.04,
+    # whose FFmpeg is 4.4. ubuntu-24.04-cuda is the NVIDIA build. A runner has
+    # no GPU, so there the packages are built, installed and checked, and the
+    # GPU paths themselves are not run.
+    name: Packages (${{ matrix.system }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: debian-13, image: "debian:13" }
+          - { system: ubuntu-24.04, image: "ubuntu:24.04" }
+          - { system: ubuntu-24.04-cuda, image: "ubuntu:24.04", cuda: 1 }
+          - { system: ubuntu-26.04, image: "ubuntu:26.04" }
+          - { system: rocky-9, image: "rockylinux/rockylinux:9" }
+          - { system: rocky-10, image: "rockylinux/rockylinux:10" }
+          - { system: fedora-45, image: "fedora:45" }
+          - { system: opensuse-tumbleweed, image: "opensuse/tumbleweed:latest" }
+          - { system: arch, image: "archlinux:latest" }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build packages
+        run: |
+          mkdir dist
+          docker run --rm -e CUDA=${{ matrix.cuda || 0 }} -v "$PWD":/src:ro -v "$PWD/dist":/out "${{ matrix.image }}" /src/packaging/linux/build-packages.sh
+      - name: Install and use them
+        run: |
+          docker run --rm -v "$PWD":/src:ro -v "$PWD/dist/${{ matrix.system }}":/pkgs:ro "${{ matrix.image }}" /src/packaging/linux/test-packages.sh
+      - name: Upload packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: zm-next-${{ matrix.system }}-amd64
+          path: dist/${{ matrix.system }}/
           if-no-files-found: error
           retention-days: 14

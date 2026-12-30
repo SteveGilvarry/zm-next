@@ -38,8 +38,11 @@ public:
     // Load and dlopen a plugin at given path (legacy, for tests)
     bool loadPlugin(const std::string& path);
 
-    // Load a pipeline: vector of PluginConfig (path, config, ...)
-    bool loadPipeline(const std::vector<PluginConfig>& pipeline);
+    // Load a pipeline: vector of PluginConfig (path, config, ...). False, with
+    // `error` saying which library and why, when one can't be opened, has no
+    // zm_plugin_init, or was built for another ZM_PLUGIN_ABI_VERSION. The
+    // manager then holds no pipeline.
+    bool loadPipeline(const std::vector<PluginConfig>& pipeline, std::string* error = nullptr);
 
     // Optional worker link that the CaptureThread taps compressed media into.
     // Must be set before startAll().

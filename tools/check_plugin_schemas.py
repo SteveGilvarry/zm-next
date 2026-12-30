@@ -21,10 +21,17 @@ the build makes needs a schema, bar the two in NO_SCHEMA. And the example
 pipelines must be ones `configure` would accept.
 docs/Worker_Control_Protocol.md explains the keywords.
 
+A plugin kept outside the zm-next tree is checked on its own with --plugin:
+its schema against its source, and what an editor needs. That is the only mode
+of the copy in the plugin dev kit. Which events other plugins publish isn't
+known there, so the names in x-events "in" are not checked.
+
 Usage:
   tools/check_plugin_schemas.py              check every plugin with a schema (exit 1 on drift)
   tools/check_plugin_schemas.py --dump KIND  print each key the source reads, with file:line
   tools/check_plugin_schemas.py --kinds A,B  check only these
+  check_plugin_schemas.py --plugin DIR       check the one plugin whose source and
+                                             <kind>.schema.json are in DIR
 """
 
 from __future__ import annotations
@@ -49,25 +56,43 @@ CHOICES = {"models", "classes"}
 PIXELS = {"rgb24", "gray", "yuv420p"}
 
 
-def plugin_sources(kind: str) -> list[pathlib.Path]:
-    base = PLUGINS / kind
-    return sorted(
-        p for p in base.rglob("*")
-        if p.suffix in SOURCE_SUFFIXES and "tests" not in p.relative_to(base).parts
-    )
+def shown(path: pathlib.Path) -> str:
+    """A path as short as it can be said: from the zm-next tree, or from here."""
+    for base in (ROOT, pathlib.Path.cwd()):
+        try:
+            return str(path.resolve().relative_to(base.resolve()))
+        except ValueError:
+            pass
+    return str(path)
 
 
-def source_keys(kind: str) -> dict[str, list[str]]:
+def plugin_sources(base: pathlib.Path) -> list[pathlib.Path]:
+    """The plugin's own source under `base`: not its tests, and not a build
+    tree inside the folder, which can hold fetched libraries."""
+    found = []
+    for path in sorted(base.rglob("*")):
+        if path.suffix not in SOURCE_SUFFIXES or not path.is_file():
+            continue
+        inside = path.relative_to(base).parts[:-1]
+        if "tests" in inside or ".git" in inside:
+            continue
+        if any((base.joinpath(*inside[:n]) / "CMakeCache.txt").is_file() for n in range(1, len(inside) + 1)):
+            continue
+        found.append(path)
+    return found
+
+
+def source_keys(kind: str, base: pathlib.Path | None = None) -> dict[str, list[str]]:
     """key -> ["file:line  text", ...]"""
     found: dict[str, list[str]] = {}
-    for path in plugin_sources(kind):
+    for path in plugin_sources(base or PLUGINS / kind):
         for lineno, line in enumerate(path.read_text(errors="replace").splitlines(), 1):
             stripped = line.strip()
             if stripped.startswith("//") or stripped.startswith("*"):
                 continue
             for m in KEY_RE.finditer(line):
                 found.setdefault(m.group(1), []).append(
-                    f"{path.relative_to(ROOT)}:{lineno}  {stripped[:110]}"
+                    f"{shown(path)}:{lineno}  {stripped[:110]}"
                 )
     return found
 
@@ -88,12 +113,13 @@ def schema_properties(node) -> set[str]:
     return names
 
 
-def check(kind: str) -> list[str]:
-    schema_path = PLUGINS / kind / f"{kind}.schema.json"
+def check(kind: str, base: pathlib.Path | None = None) -> list[str]:
+    base = base or PLUGINS / kind
+    schema_path = base / f"{kind}.schema.json"
     try:
         schema = json.loads(schema_path.read_text())
     except json.JSONDecodeError as e:
-        return [f"{schema_path.relative_to(ROOT)}: invalid JSON: {e}"]
+        return [f"{shown(schema_path)}: invalid JSON: {e}"]
     problems = []
     if schema.get("x-plugin-kind") != kind:
         problems.append(f"{kind}: x-plugin-kind is {schema.get('x-plugin-kind')!r}, expected {kind!r}")
@@ -101,7 +127,7 @@ def check(kind: str) -> list[str]:
         problems.append(f"{kind}: x-plugin-version (string) is required")
     props = schema_properties(schema)
     not_config = set(schema.get("x-not-config") or [])
-    keys = source_keys(kind)
+    keys = source_keys(kind, base)
     for name in sorted(props - set(keys)):
         problems.append(f"{kind}: schema property '{name}' is never read by the source")
     for name in sorted(set(keys) - props - not_config):
@@ -198,13 +224,73 @@ def check_template(path: pathlib.Path, schemas: dict[str, dict]) -> list[str]:
     return problems
 
 
+def check_plugin_json(plugins_dir: pathlib.Path, kind: str, zm_next_version: str) -> list[str]:
+    """The plugin.json a build wrote for `kind` (cmake/ZmPlugin.cmake)."""
+    path = plugins_dir / kind / "plugin.json"
+    if not path.is_file():
+        return [f"{kind}: plugin.json is missing from {path.parent}"]
+    try:
+        meta = json.loads(path.read_text())
+    except json.JSONDecodeError as e:
+        return [f"{kind}: plugin.json is not valid JSON ({e})"]
+    problems = []
+    if meta.get("kind") != kind:
+        problems.append(f"{kind}: plugin.json kind is {meta.get('kind')!r}")
+    if type(meta.get("plugin_abi")) is not int:
+        problems.append(f"{kind}: plugin.json plugin_abi must be a whole number")
+    schema_path = PLUGINS / kind / f"{kind}.schema.json"
+    want = zm_next_version
+    if schema_path.is_file():
+        try:
+            want = json.loads(schema_path.read_text()).get("x-plugin-version")
+        except json.JSONDecodeError:
+            want = None   # check() reported it
+    if want is not None and meta.get("version") != want:
+        problems.append(f"{kind}: plugin.json version is {meta.get('version')!r}, expected {want!r}")
+    for needed in meta.get("requires", []):
+        if not (plugins_dir / needed / "plugin.json").is_file():
+            problems.append(f"{kind}: plugin.json requires {needed!r}, which this build doesn't have")
+    return problems
+
+
+def check_plugin_dir(base: pathlib.Path) -> int:
+    """One plugin outside the zm-next tree."""
+    if not base.is_dir():
+        print(f"{base}: not a folder")
+        return 2
+    schemas = sorted(p for p in base.glob("*.schema.json"))
+    if len(schemas) != 1:
+        print(f"{base}: expected one <kind>.schema.json, found {len(schemas)}")
+        return 2
+    kind = schemas[0].name[: -len(".schema.json")]
+    problems = check(kind, base)
+    try:
+        problems += check_for_editor(kind, json.loads(schemas[0].read_text()))
+    except json.JSONDecodeError:
+        pass   # check() reported it
+    for p in problems:
+        print(p)
+    print(f"checked {kind}: {'OK' if not problems else f'{len(problems)} problem(s)'}")
+    return 1 if problems else 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--dump", metavar="KIND")
     ap.add_argument("--kinds")
     ap.add_argument("--manifest", type=pathlib.Path, help="also check the manifest.json a build wrote")
     ap.add_argument("--version", help="the zm-next version that manifest should give")
+    ap.add_argument("--plugins-dir", type=pathlib.Path,
+                    help="with --manifest: the build's plugins directory, to check each plugin.json")
+    ap.add_argument("--plugin", type=pathlib.Path, metavar="DIR",
+                    help="check the one plugin in DIR, a folder outside the zm-next tree")
     args = ap.parse_args()
+
+    if args.plugin:
+        return check_plugin_dir(args.plugin.resolve())
+    if not PLUGINS.is_dir():
+        print("this copy checks one plugin at a time: give --plugin DIR")
+        return 2
 
     if args.dump:
         for key, uses in sorted(source_keys(args.dump).items()):
@@ -235,6 +321,13 @@ def main() -> int:
             problems.append(f"manifest.json: version is {manifest.get('version')!r}, expected {args.version!r}")
         if not manifest.get("plugins"):
             problems.append("manifest.json: lists no plugins")
+        if args.plugins_dir:
+            # The manifest names every registered kind; one that builds nothing on
+            # this platform (decode_detect on Windows) has no library and no plugin.json.
+            for entry in manifest.get("plugins", []):
+                folder = args.plugins_dir / entry["kind"]
+                if any((folder / (entry["kind"] + ext)).is_file() for ext in (".so", ".dylib", ".dll")):
+                    problems += check_plugin_json(args.plugins_dir, entry["kind"], args.version)
     for p in problems:
         print(p)
     print(f"checked {len(kinds)} plugin schema(s): {'OK' if not problems else f'{len(problems)} problem(s)'}")
