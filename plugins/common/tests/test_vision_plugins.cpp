@@ -28,6 +28,7 @@ struct Loaded {
     std::mutex m;
     std::vector<json> published;
     std::string log;
+    int warnings = 0;
     int forwarded = 0;
 
     static Loaded* self(void* hc) { return static_cast<Loaded*>(hc); }
@@ -39,8 +40,9 @@ struct Loaded {
         auto init = (void (*)(zm_plugin_t*))zm_dlsym(handle, "zm_plugin_init");
         if (!init) return false;
         init(&plugin);
-        host.log = [](void* hc, zm_log_level_t, const char* msg) {
+        host.log = [](void* hc, zm_log_level_t level, const char* msg) {
             std::lock_guard<std::mutex> lk(self(hc)->m);
+            if (level >= ZM_LOG_WARN) ++self(hc)->warnings;
             self(hc)->log += std::string(msg) + "\n";
         };
         host.publish_evt = [](void* hc, const char* ev) {
@@ -172,6 +174,23 @@ TEST(VisionPlugins, AStalledServerBlocksNeitherCaptureNorStop) {
         EXPECT_LT(slowest, 0.25) << kind;
         EXPECT_EQ(p.forwarded, 101) << kind;
         EXPECT_LT(p.stop(), 3.0) << kind;
+    }
+}
+
+TEST(VisionPlugins, AWrongKeyIsLoggedOnce) {
+    for (const std::string kind : {"describe_vlm", "llm_event_review"}) {
+        FakeVisionServer server({{401, R"({"error":{"code":"invalid_api_key"}})"}});
+        Loaded p;
+        ASSERT_TRUE(p.load(kind, {{"provider", "openai"}, {"server_url", server.url()}, {"interval_sec", 0.02},
+                                  {"debounce_sec", 0}}));
+        p.frame(1);
+        for (int n = 0; n < 20; ++n) {
+            p.alert(1);
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        EXPECT_LT(p.stop(), 3.0);
+        EXPECT_EQ(server.seen().size(), 1u) << kind;
+        EXPECT_EQ(p.warnings, 1) << kind << "\n" << p.log;
     }
 }
 

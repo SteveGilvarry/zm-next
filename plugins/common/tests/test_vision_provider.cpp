@@ -21,16 +21,19 @@ namespace {
 const std::string kKey = "sk-test-0123456789abcdef";
 const std::string kGood = R"({"description":"A person walks in.","rating":"unusual"})";
 
-// Everything the client logs in a test.
+// Everything the client logs in a test, and how many of the lines are warnings.
 std::string g_log;
+int g_warnings = 0;
 std::mutex g_log_mutex;
 
 class VisionProvider : public ::testing::Test {
 protected:
     void SetUp() override {
         g_log.clear();
-        host_.log = [](void*, zm_log_level_t, const char* m) {
+        g_warnings = 0;
+        host_.log = [](void*, zm_log_level_t level, const char* m) {
             std::lock_guard<std::mutex> lk(g_log_mutex);
+            if (level >= ZM_LOG_WARN) ++g_warnings;
             g_log += std::string(m) + "\n";
         };
         zm_plugin_set_log_context(&host_, this);
@@ -337,9 +340,67 @@ TEST_F(VisionProvider, DefaultsStayOnThisMachine) {
     EXPECT_EQ(p->address(), "http://localhost:8080/v1/chat/completions");
     EXPECT_EQ(p->provider_id(), "local");
     EXPECT_EQ(p->model(), "local-default");
-    // A name from a newer version, or a typo, must not pick a company.
-    s.provider = "somebody";
-    EXPECT_EQ(make_provider(s)->address(), "http://localhost:8080/v1/chat/completions");
+}
+
+// Not local either: that would send the pictures and the key somewhere the person didn't choose.
+TEST_F(VisionProvider, RefusesAProviderItDoesntKnow) {
+    FakeVisionServer server({{200, FakeVisionServer::openai(kGood)}});
+    const auto p = make_provider(settings("OpenAI", server.url()));
+    EXPECT_EQ(p->problem(), "unknown provider 'OpenAI', use one of: local, openai, anthropic, gemini, openrouter, "
+                            "huggingface, together, fireworks, deepinfra, custom");
+    EXPECT_EQ(p->ask(request(), 0s).error, p->problem());
+    EXPECT_TRUE(server.seen().empty());
+}
+
+TEST_F(VisionProvider, CustomMayRunTheModelThatIsTheLocalDefault) {
+    FakeVisionServer server({{200, FakeVisionServer::openai(kGood)}});
+    Settings s = settings("custom", server.url());
+    s.model = s.local_model;
+    EXPECT_TRUE(make_provider(s)->ask(request(), 0s).ok());
+}
+
+// "openai" used to mean any server that speaks the OpenAI format.
+TEST_F(VisionProvider, TellsAPersonWithTheirOwnServerWhichProviderToUse) {
+    const std::string hint = "for a server of your own use local or custom";
+    EXPECT_NE(make_provider(settings("openai", "http://192.0.2.1:8080/v1"))->problem().find(hint), std::string::npos);
+    Settings s = settings("openai", "http://localhost:8080/v1");
+    s.model.clear();
+    EXPECT_NE(make_provider(s)->problem().find(hint), std::string::npos);
+    s.server_url.clear();
+    EXPECT_EQ(make_provider(s)->problem().find(hint), std::string::npos);
+}
+
+TEST_F(VisionProvider, WarnsAboutSendingPicturesWithoutEncryption) {
+    for (const std::string provider : {"local", "custom"}) {
+        for (const std::string key : {"", "sk-test-0123456789abcdef"}) {
+            g_log.clear();
+            Settings s = settings(provider, "http://192.0.2.1:8080/v1");
+            s.api_key = key;
+            EXPECT_EQ(make_provider(s)->problem(), "");
+            EXPECT_NE(g_log.find("without encryption"), std::string::npos) << provider << key;
+        }
+    }
+    g_log.clear();
+    make_provider(settings("custom", "http://127.0.0.1:8080/v1"));
+    make_provider(settings("custom", "https://192.0.2.1/v1"));
+    EXPECT_EQ(g_log, "");
+}
+
+TEST_F(VisionProvider, LogsTheSameTroubleOnceUntilItHasWorkedAgain) {
+    const Script limit{429, "{}", "Retry-After: 1\r\n"};
+    const Script good{200, FakeVisionServer::openai(kGood)};
+    FakeVisionServer server({limit, limit, good, limit});
+    const auto p = make_provider(settings("custom", server.url()));
+    const auto wait = [] { std::this_thread::sleep_for(1100ms); };
+    for (int i = 0; i < 5; ++i) EXPECT_TRUE(p->ask(request(), 0s).logged);
+    wait();
+    EXPECT_TRUE(p->ask(request(), 0s).logged);
+    EXPECT_EQ(server.seen().size(), 2u);
+    EXPECT_EQ(g_warnings, 1) << g_log;
+    wait();
+    EXPECT_TRUE(p->ask(request(), 0s).ok());
+    p->ask(request(), 0s);
+    EXPECT_EQ(g_warnings, 2) << g_log;
 }
 
 TEST_F(VisionProvider, AddressesLoseTheirPasswordsAndGainThePath) {

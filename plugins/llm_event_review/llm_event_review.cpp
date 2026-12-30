@@ -581,7 +581,10 @@ Review ask(State* s, zm::vision::Request req, int trackId) {
     const auto answer = s->visionProvider->ask(req, kMaxRetryWait);
     Review r;
     if (!answer.ok()) {
-        ZM_LOG_WARN("llm_event_review: no review for track %d: %s", trackId, answer.error.c_str());
+        if (answer.logged)
+            ZM_LOG_DEBUG("llm_event_review: no review for track %d: %s", trackId, answer.error.c_str());
+        else
+            ZM_LOG_WARN("llm_event_review: no review for track %d: %s", trackId, answer.error.c_str());
     } else if (answer.data.is_object()) {
         r.text = answer.data.value("description", std::string());
         r.rating = answer.data.value("rating", std::string());
