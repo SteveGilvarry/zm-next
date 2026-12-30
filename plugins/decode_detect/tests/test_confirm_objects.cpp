@@ -319,24 +319,26 @@ TEST(ConfirmObjects, WorksWithALookEveryTwentySeconds) {
 
 // A post, a lamp or a parked car far away, looked at closely because something moved
 // next to it. In 1080p.
-TEST(ConfirmObjects, WhatIsVerySmallInThePictureNeverCounts) {
+TEST(ConfirmObjects, WhatIsVerySmallAndJustStandsThereNeverCounts) {
     ConfirmObjects confirm(3);
     const Box post{0, 0.6f, 972, 194, 8, 22};
     for (int i = 0; i < 50; ++i) {
-        const Box light{2, 0.6f, 500.0f + 10 * i, 210, 26, 14};
-        EXPECT_EQ(confirm.tentative(i * 0.2, {post, light}, {"person", "car"}, kPixel, {}, {}, 1080), Marks({true, true})) << i;
-        EXPECT_FALSE(confirm.wants_another_look()) << i;
+        const Box car{2, 0.6f, 500.0f + 10 * i, 210, 26, 14};   // not even when it moves
+        EXPECT_EQ(confirm.tentative(i * 0.2, {post, car}, {"person", "car"}, kPixel, {}, {}, 1080), Marks({true, true})) << i;
     }
+    EXPECT_FALSE(confirm.wants_another_look());
 }
 
-TEST(ConfirmObjects, SomebodySmallCountsOnceTheyAreNearer) {
+// At the end of a long drive: 1/60 of the height.
+TEST(ConfirmObjects, SomebodyVerySmallCountsOnceTheyMove) {
     ConfirmObjects confirm(3);
     Marks last;
-    for (int i = 0; i < 20; ++i) {
-        const float h = 20.0f + i;
-        last = confirm.tentative(i * 0.2, {{0, 0.6f, 500.0f + 5 * i, 300 - h, h / 3, h}}, {"person"}, kPixel, {}, {}, 1080);
-        EXPECT_EQ(last, Marks({h < 30})) << h;
+    for (int i = 0; i < 20; ++i) {   // standing there
+        last = confirm.tentative(i * 0.2, {{0, 0.6f, 500, 300, 7, 18}}, {"person"}, kPixel, {}, {}, 1080);
+        EXPECT_EQ(last, Marks({true})) << i;
     }
+    for (int i = 0; i < 6; ++i) last = confirm.tentative(4 + i * 0.2, {{0, 0.6f, 503.0f + 3 * i, 300, 7, 18}}, {"person"}, kPixel, {}, {}, 1080);
+    EXPECT_EQ(last, Marks({false}));
 }
 
 TEST(ConfirmObjects, SomebodyATwentiethOfThePictureHighCounts) {

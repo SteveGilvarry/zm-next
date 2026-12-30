@@ -288,8 +288,23 @@ twice the inferences** and 60% more processor time. `"motion": {"max_regions": 3
 no false event before. Now it has one, at dawn: a car with its lights on that does drive past, 34 pixels wide.
 
 The detector now looks closely at small things, and takes some for people: a tree trunk 22 pixels high, a red bush.
-That is why nothing smaller than 1/36 of the picture counts with `confirm_looks`. Without that rule there were 12 events
-instead of 3 in the sixteen runs without people. The limit was chosen on these clips.
+That is why nothing smaller than 1/36 of the picture counts with `confirm_looks`, except a person who has moved. It is
+the longer side of the box against the shorter side of the picture: 30 pixels in 1080p and 60 in 4K. Without the limit
+there were 12 events instead of 4 in the sixteen runs without people. It was chosen on these clips.
+
+A person at the end of a long drive can be smaller than that. In the same films with the 35 people at a third and a quarter
+of their size, recorded, when the limit held for people as well / with no limit for them / now:
+
+| Middle person, height | D-FINE S | YOLOX S |
+|---|---|---|
+| 1080p, 32 pixels | 11 / 19 / 19 | 11 / 21 / 21 |
+| 1080p, 24 pixels | 8 / 14 / 14 | 8 / 14 / 14 |
+| 4K, 65 pixels | 13 / 22 / 22 | 14 / 23 / 23 |
+| 4K, 49 pixels | 8 / 19 / 19 | 8 / 24 / 23 |
+
+With no limit for people D-FINE S had 4 false events and YOLOX S 5 in those runs. Now it is 2 and 2: what the detector takes for a very small person
+stands still. The rule costs somebody very small who only stands there, and up to twice the inferences on a clip with
+such things in it (dawn, YOLOX S: 306 instead of 137).
 
 **`persist_frames` 3** is not needed with this gate. It halves the inferences on the quiet clips, but D-FINE S then recorded 28
 of the 35 people instead of 34 clean, 25 instead of 29 day and 22 instead of 25 far, the middle one 0.4 to 0.6 s later.

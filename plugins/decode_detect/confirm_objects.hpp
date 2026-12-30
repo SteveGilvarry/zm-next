@@ -6,7 +6,8 @@
 // in a few looks at the picture and has moved. A person also counts without moving, once
 // they have been there for a few seconds: missing somebody is worse than a false alarm.
 // Until then the detections are marked `tentative` and raise no alarm. Something very
-// small in the picture never counts: up close, the detector takes a post for a person.
+// small in the picture never counts, except a person who has moved: up close, the
+// detector takes a post for one.
 //
 // Header-only and free of backend types so it can be unit tested on any machine.
 #pragma once
@@ -85,7 +86,7 @@ public:
             o.home.w += share * (o.box.w - o.home.w);
             o.home.h += share * (o.box.h - o.home.h);
             const bool had_its_turn = stood_there(o);
-            if (o.found >= looks_ && !o.sure && !o.small)
+            if (o.found >= looks_ && !o.sure && (!o.small || (o.kind == "person" && o.moved)))
                 o.sure = o.moved ? 3 * o.found >= o.looks
                                  : o.kind == "person" && t - o.first >= kStands && 2 * o.found >= o.looks && !had_its_turn;
             out[i] = !o.sure;
@@ -141,7 +142,7 @@ private:
     static constexpr double kStoodFor = 3600;   // seconds without a find there that forget the place
 
     bool unsure(const Thing& o) const {
-        return !o.sure && !o.still && !o.small && (o.found < looks_ || (o.kind == "person" && now_ - o.first < kAsks));
+        return !o.sure && !o.still && (!o.small || o.kind == "person") && (o.found < looks_ || (o.kind == "person" && now_ - o.first < kAsks));
     }
     // What the detector takes for a person and isn't one never moves. When it comes and
     // goes, one alarm for it is enough. Somebody who walks up to the same place moves.

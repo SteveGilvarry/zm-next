@@ -144,7 +144,7 @@ optional with the defaults shown. Common keys:
   `confirm_looks` (1 = everything counts at once; in how many pictures an object must be found, each
   near where it was in the one before, and move, before it counts; a person who stays counts after 3 s
   without moving; something whose longer side is under 1/36 of the picture's shorter one, 30 pixels in
-  1080p, never counts; until then its detections carry
+  1080p and 60 in 4K, never counts, except a person who has moved; until then its detections carry
   `"tentative": true` and are treated like still ones; when the movement stops before that, the same
   place is looked at again; 3 is a good value, see
   [Performance](Performance.md#false-alarms-and-confirm_looks)), `motion` (gate tunables, every key optional, the same for
