@@ -114,7 +114,7 @@ flowchart TB
 | **Detect** | `detect_onnx` (YOLO26, D-FINE, RF-DETR or YOLOX + optional OSNet **ReID** embeddings, shared cross-camera batched engine; zero-copy GPU detection is `decode_detect`), `detect_openvocab`, `detect_pose`, `detect_seg` |
 | **Recognize** | `recognize_face` (detector + embedder gallery), `lpr` (licence plates: one record per vehicle, from many views) |
 | **Audio** | `audio_detect` (windowed audio-event classification; raw-waveform *or* log-mel front-end — YAMNet / PANNs / CED / EfficientAT) |
-| **Track / Analyze / Understand** | `tracker` (**OC-SORT**: Kalman + ByteTrack two-stage, appearance-gated ReID), `analytics_rules` (intrusion / line-cross / loiter / pose-based fall), `vehicle_speed` (speed of each passing vehicle, from a calibrated road), `alert_policy` (collapse per-frame detections into per-object alerts), `describe_vlm` (scene description via a VLM server), `llm_event_review` (LLM montage review + track-close narrator) |
+| **Track / Analyze / Understand** | `tracker` (**OC-SORT**: Kalman + ByteTrack two-stage, appearance-gated ReID), `analytics_rules` (intrusion / line-cross / loiter / pose-based fall / sound near a person), `vehicle_speed` (speed of each passing vehicle, from a calibrated road), `alert_policy` (collapse per-frame detections into per-object alerts), `describe_vlm` (scene description via a VLM server), `llm_event_review` (LLM montage review + track-close narrator) |
 | **Output** | `output_mqtt`, `output_webhook` (live video goes over the worker socket to zm-api, which serves WebRTC / HLS / MSE) |
 | **Store / Export** | `store` (`mode` = continuous keyframe-aligned rotation / event pre-roll+post-roll / both), `store_snapshot`, `review_export` (motion-synopsis tubes + plate refs for the renderer) |
 | **Utility** | `overlay`, `privacy_mask` (static polygons + dynamic person/face/plate masking), `hello` (reference plugin) |
@@ -166,7 +166,7 @@ sudo apt install ./dist/ubuntu-24.04/zm-next_*.deb ./dist/ubuntu-24.04/zm-next-p
 | Package | What is in it |
 |---|---|
 | `zm-next` | `zm-core`, the plugins that need no ONNX Runtime, and a drop-in that points zm-api at `/usr/lib/zm-next/zm-core` |
-| `zm-next-plugins-ai` | The detectors and ONNX Runtime. Models are not included. |
+| `zm-next-plugins-ai` | The detectors and ONNX Runtime. Models are not included. `/usr/share/zm-next/fetch_ced.py` downloads the sound one. |
 | `zm-next-dev` (`zm-next-devel` as an rpm) | The plugin dev kit ([sdk/README.md](sdk/README.md)) |
 
 FFmpeg is not in the packages. They use the one ZoneMinder uses on that system, 6.1 or later: the

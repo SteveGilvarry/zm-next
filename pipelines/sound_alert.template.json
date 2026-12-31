@@ -1,0 +1,82 @@
+{
+  "name": "sound_alert",
+  "root": true,
+  "comment": "Alarm when a scream, breaking glass or a gunshot is heard with a person in the zone, and record it. Fill in the camera URL (the camera must send sound) and both model paths; tools/fetch_ced.py downloads the sound model. Set polygon to the zone in pixels of the detector's stream, or remove it for the whole picture. The recording starts on analytics, not on audio_event, so a sound with nobody in the zone does not record.",
+  "plugins": [
+    {
+      "id": "capture",
+      "kind": "capture_rtsp_multi",
+      "cfg": {
+        "streams": [
+          {
+            "stream_id": 0,
+            "url": "rtsp://USER:PASS@CAMERA:554/Streaming/Channels/101",
+            "transport": "tcp"
+          }
+        ]
+      },
+      "children": [
+        {
+          "id": "listen",
+          "kind": "audio_detect",
+          "cfg": {
+            "model_path": "/path/to/ced-mini.onnx",
+            "window_sec": 2.0,
+            "hop_sec": 1.0,
+            "conf_threshold": 0.3
+          },
+          "queue_depth": 64
+        },
+        {
+          "id": "detect",
+          "kind": "decode_detect",
+          "cfg": {
+            "model_path": "/path/to/detector.onnx",
+            "hw": "auto",
+            "input_size": 640,
+            "conf_threshold": 0.4,
+            "class_filter": [0]
+          },
+          "queue_depth": 8,
+          "children": [
+            {
+              "id": "tracker",
+              "kind": "tracker",
+              "cfg": {},
+              "children": [
+                {
+                  "id": "rules",
+                  "kind": "analytics_rules",
+                  "cfg": {
+                    "rules": [
+                      {
+                        "name": "alarm_sound_near_person",
+                        "type": "sound",
+                        "sounds": ["Screaming", "Glass", "Shatter", "Gunshot"],
+                        "classes": ["person"],
+                        "polygon": [[0, 0], [1920, 0], [1920, 1080], [0, 1080]],
+                        "seconds": 5
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "id": "record",
+          "kind": "store",
+          "cfg": {
+            "mode": "event",
+            "root": "/data/events",
+            "trigger_types": ["analytics"],
+            "pre_roll_sec": 5,
+            "post_roll_sec": 10
+          },
+          "queue_depth": 120
+        }
+      ]
+    }
+  ]
+}

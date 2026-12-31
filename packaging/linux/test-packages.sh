@@ -21,6 +21,7 @@
 #   * every binary finds all its libraries and every function it calls in them;
 #     FFmpeg is the system's and ONNX Runtime comes from /usr/lib/zm-next/lib
 #   * zm-core lists every packaged plugin and rejects none
+#   * the script that downloads the sound model is there and starts
 #   * a worker takes a pipeline over its socket: file -> decode -> motion + detect
 #   * with the dev kit, the template plugin builds and packages; its package
 #     installs, the plugin is listed as third_party, runs, and is gone when removed
@@ -255,6 +256,10 @@ configure() {   # <pipeline json> [limit, default 10]
     cat "$dump"
 }
 CLIP="$SRC/packaging/windows/smoke.mp4"   # 128x96, 2 s
+
+step "the sound model's download script"
+check 'owns "$AI" | grep -qx /usr/share/zm-next/fetch_ced.py' "$AI has it"
+check '/usr/share/zm-next/fetch_ced.py --help > /dev/null' "and it starts"
 
 step "a worker runs a pipeline"
 out="$(configure "{\"name\":\"t\",\"root\":true,\"plugins\":[{\"id\":\"in\",\"kind\":\"capture_file\",\"cfg\":{\"path\":\"$CLIP\"},

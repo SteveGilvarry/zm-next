@@ -155,6 +155,7 @@ bool StreamManager::setup_stream(uint32_t stream_id) {
     
     auto state = std::make_unique<StreamState>();
     state->stream_id = stream_id;
+    state->timeline = zm::capture::PtsTimeline(epoch_us_);
     state->start_time = std::chrono::steady_clock::now();
     
     stream_states_[stream_id] = std::move(state);
@@ -435,7 +436,7 @@ bool StreamManager::connect_stream(StreamState* state, const StreamConfig& confi
         return false;
     }
     
-    state->timeline.on_reconnect(playing_since);
+    state->timeline.on_connect(playing_since);
     allow(state, config.read_timeout_ms);
 
     const std::string shown_url = zm::capture::redact(config.url);
@@ -595,7 +596,7 @@ void StreamManager::process_and_publish_frame(StreamState* state, const StreamCo
     hdr.bytes = state->packet->size;
     hdr.flags = (state->packet->flags & AV_PKT_FLAG_KEY) ? 1 : 0;
     
-    // Camera timestamp (DTS if there is no PTS) onto the stream's own timeline
+    // Camera timestamp (DTS if there is no PTS) onto the time all streams share
     AVStream* stream = state->fmt_ctx->streams[state->video_stream_index];
     const int64_t raw = state->packet->pts != AV_NOPTS_VALUE ? state->packet->pts : state->packet->dts;
     hdr.pts_usec = static_cast<uint64_t>(
