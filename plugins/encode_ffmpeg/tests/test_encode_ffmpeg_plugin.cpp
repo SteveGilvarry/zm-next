@@ -9,6 +9,7 @@
 #include <cstring>
 
 extern "C" {
+#include <libavcodec/avcodec.h>
 #include <libavutil/mem.h>
 }
 
@@ -61,9 +62,15 @@ using Times = std::vector<int64_t>;
 using Names = std::vector<std::string>;
 const json kWithSound = {{"output_stream_id", kOut}, {"output_audio", true}};
 
+// Without libx264 FFmpeg offers another encoder, and that can be one for a graphics card
+// that takes no pictures from memory. The Windows build in CI has only such ones.
+#define NEEDS_X264() \
+    if (!avcodec_find_encoder_by_name("libx264")) GTEST_SKIP() << "FFmpeg has no libx264 here"
+
 }  // namespace
 
 TEST(EncodeFfmpeg, SendsTheSoundWithTheNewStream) {
+    NEEDS_X264();
     Encoder e;
     ASSERT_TRUE(e.start(kWithSound));
     e.codec(0, 8000);
@@ -82,6 +89,7 @@ TEST(EncodeFfmpeg, SendsTheSoundWithTheNewStream) {
 }
 
 TEST(EncodeFfmpeg, ChangesNothingUnlessAsked) {
+    NEEDS_X264();
     for (const json& cfg : {json{{"output_stream_id", kOut}}, json{{"output_audio", true}}, json::object()}) {
         Encoder e;
         ASSERT_TRUE(e.start(cfg));
@@ -97,6 +105,7 @@ TEST(EncodeFfmpeg, ChangesNothingUnlessAsked) {
 
 // A camera's main and sub stream carry the same sound.
 TEST(EncodeFfmpeg, TakesOnlyTheEncodedStreamsSound) {
+    NEEDS_X264();
     Encoder e;
     ASSERT_TRUE(e.start(kWithSound));
     e.codec(0, 8000);
@@ -111,6 +120,7 @@ TEST(EncodeFfmpeg, TakesOnlyTheEncodedStreamsSound) {
 }
 
 TEST(EncodeFfmpeg, AnnouncesSoundThatIsKnownLate) {
+    NEEDS_X264();
     Encoder e;
     ASSERT_TRUE(e.start(kWithSound));
     e.picture(0, 0);
@@ -121,6 +131,7 @@ TEST(EncodeFfmpeg, AnnouncesSoundThatIsKnownLate) {
 }
 
 TEST(EncodeFfmpeg, FollowsTheSoundThroughAReconnect) {
+    NEEDS_X264();
     Encoder e;
     ASSERT_TRUE(e.start(kWithSound));
     e.codec(0, 8000);
@@ -141,6 +152,7 @@ TEST(EncodeFfmpeg, FollowsTheSoundThroughAReconnect) {
 }
 
 TEST(EncodeFfmpeg, IgnoresOddEvents) {
+    NEEDS_X264();
     Encoder e;
     ASSERT_TRUE(e.start(kWithSound));
     e.cb(e.user, "not json");
@@ -156,6 +168,7 @@ TEST(EncodeFfmpeg, IgnoresOddEvents) {
 // Nobody below knows the pictures that aren't encoded, so without this a recording is
 // just missing.
 TEST(EncodeFfmpeg, SaysOnceThatTheEncoderDoesNotStart) {
+    NEEDS_X264();
     Encoder e;
     ASSERT_TRUE(e.start({{"output_stream_id", kOut}}));
     av_max_alloc(64);   // no memory for it
@@ -176,6 +189,7 @@ TEST(EncodeFfmpeg, SaysOnceThatTheEncoderDoesNotStart) {
 
 // A hardware encoder can lose its session at any time.
 TEST(EncodeFfmpeg, StartsTheEncoderAgainWhenItStopsWorking) {
+    NEEDS_X264();
     Encoder e;
     ASSERT_TRUE(e.start({{"output_stream_id", kOut}, {"gop", 1000}}));
     for (int i = 0; i < 10; ++i) e.picture(0, i * 40);
