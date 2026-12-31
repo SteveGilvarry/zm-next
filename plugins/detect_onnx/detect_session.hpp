@@ -90,8 +90,9 @@ inline void one_picture_at_a_time(Ort::Env& env, const ORTCHAR_T* path, Ort::Ses
         const auto info = type.GetTensorTypeAndShapeInfo();
         const auto shape = info.GetShape();
         if (shape.empty() || shape[0] > 0) continue;
-        const char* name = info.GetSymbolicDimensions()[0];
-        if (name && *name) Ort::ThrowOnError(Ort::GetApi().AddFreeDimensionOverrideByName(so, name, 1));
+        std::vector<const char*> names(shape.size());
+        info.GetSymbolicDimensions(names.data(), names.size());
+        if (names[0] && *names[0]) Ort::ThrowOnError(Ort::GetApi().AddFreeDimensionOverrideByName(so, names[0], 1));
     }
 }
 
