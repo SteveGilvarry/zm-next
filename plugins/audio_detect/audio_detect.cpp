@@ -1,7 +1,8 @@
 // audio_detect: ONNX audio-event classifier plugin (ONNX Runtime C++ API).
 //
 // Classifies the audio stream into events (glass break, scream, dog bark,
-// alarm, gunshot, ...) using a YAMNet-style ONNX waveform classifier.
+// alarm, gunshot, ...) using an ONNX classifier that takes the waveform (YAMNet
+// and the published CED files) or its log-mel spectrogram (CED, EfficientAT).
 //
 // Receives COMPRESSED AUDIO frames (hw_type == ZM_FRAME_COMPRESSED) on the
 // configured `audio_stream_id`, decodes them with FFmpeg, resamples to mono
@@ -17,16 +18,20 @@
 // is expected and correct.
 
 #include "audio_topk.hpp"
+#include "audioset_labels.hpp"
 #include "logmel.hpp"
 
 #include <onnxruntime_cxx_api.h>
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdint>
 #include <cstring>
+#include <iterator>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -63,11 +68,15 @@ struct AudioDetectCtx {
     double hopSec = 0.5;
     float confThreshold = 0.4f;
     int topK = 3;
-    std::vector<std::string> labels; // class index -> label; empty -> class_<id>
+    std::vector<std::string> labels; // class index -> label; empty -> AudioSet's or class_<id>
+    std::vector<std::string> ignore{"Silence"};  // labels never reported
+    bool ignoreFromConfig = false;
+    std::vector<bool> ignored;       // `ignore` by class index; empty until the class count is known
 
-    // Input front-end: "waveform" (YAMNet-style, raw samples) or "logmel"
-    // (CED / EfficientAT — a log-mel spectrogram). For logmel, `mel` is built in
-    // start() from the mel_* config and runWindow() feeds [.., n_mels, n_frames].
+    // Input front-end: "waveform" (YAMNet-style, raw samples) or a log-mel
+    // spectrogram, for which `mel` is built in start() and runWindow() feeds
+    // [.., n_mels, n_frames]. "ced" and "efficientat" use those models' fixed
+    // settings, "logmel" the mel_* config.
     bool useLogMel = false;
     zm::audio::MelConfig melCfg;
     std::unique_ptr<zm::audio::MelExtractor> mel;
@@ -86,6 +95,9 @@ struct AudioDetectCtx {
     SwrContext* swr = nullptr;
     AVPacket* pkt = nullptr;
     AVFrame* frame = nullptr;
+    uint32_t streamId = 0;      // the one stream codecCtx decodes
+    uint64_t lastHeardUsec = 0; // pts of its last packet
+    bool warnedStream = false;
     int swrInRate = 0;          // last configured input rate (re-init on change)
     AVSampleFormat swrInFmt = AV_SAMPLE_FMT_NONE;
     int swrInChannels = 0;
@@ -96,7 +108,7 @@ struct AudioDetectCtx {
     std::unique_ptr<Ort::Session> session;
     std::string inputName;
     std::string outputName;
-    int64_t inputRank = 0;      // 1 -> [N], 2 -> [1, N]
+    int64_t inputRank = 0;      // waveform: 1 -> [N], 2 -> [1, N]; log-mel: see runWindow()
 
     // Rolling mono float PCM buffer at sampleRate.
     std::vector<float> samples;
@@ -104,12 +116,33 @@ struct AudioDetectCtx {
     bool warnedRun = false;
 };
 
-const char* labelName(const AudioDetectCtx* ctx, int id, std::string& scratch) {
+const char* labelName(const AudioDetectCtx* ctx, int id, size_t numClasses, std::string& scratch) {
     if (id >= 0 && id < static_cast<int>(ctx->labels.size())) {
         return ctx->labels[id].c_str();
     }
+    if (ctx->labels.empty() && numClasses == std::size(zm::audio::kAudioSetLabels)) {
+        return zm::audio::kAudioSetLabels[id];
+    }
     scratch = "class_" + std::to_string(id);
     return scratch.c_str();
+}
+
+// Find the classes `ignore` names, once the model's class count is known.
+void resolveIgnored(AudioDetectCtx* ctx, size_t numClasses) {
+    if (!ctx->ignored.empty()) return;
+    ctx->ignored.assign(numClasses, false);
+    for (const auto& name : ctx->ignore) {
+        bool found = false;
+        std::string scratch;
+        for (size_t i = 0; i < numClasses; ++i) {
+            if (name != labelName(ctx, static_cast<int>(i), numClasses, scratch)) continue;
+            ctx->ignored[i] = found = true;
+        }
+        // The default may well name a sound this model doesn't have.
+        if (!found && ctx->ignoreFromConfig)
+            ZM_LOG_WARN("audio_detect: ignore: the model has no sound named '%s'; names must match exactly",
+                        name.c_str());
+    }
 }
 
 void forwardFrame(AudioDetectCtx* ctx, const void* buf, size_t size) {
@@ -132,13 +165,20 @@ const AVCodec* findAudioDecoder(const std::string& name) {
     return nullptr;
 }
 
+// What the capture announced about one stream's sound.
+struct AudioStream {
+    int codec_id = AV_CODEC_ID_NONE;
+    int sample_rate = 0;               // 0 = not given
+    int channels = 0;
+    std::vector<uint8_t> extradata;    // decoder config, e.g. AAC AudioSpecificConfig
+};
+
 // Auto-detect state shared with the host event callback. Leaked on stop so an
 // in-flight callback is always safe.
 struct AudioMeta {
-    std::atomic<int> codec_id{(int)AV_CODEC_ID_NONE};
     std::atomic<bool> running{true};
-    std::mutex extradataMu;            // guards extradata (cb thread vs on_frame)
-    std::vector<uint8_t> extradata;    // decoder config, e.g. AAC AudioSpecificConfig
+    std::mutex mu;                          // guards streams (cb thread vs on_frame)
+    std::map<uint32_t, AudioStream> streams;  // by stream_id
 };
 
 // Host event callback: learn the audio codec id from the capture plugin's audio
@@ -150,7 +190,10 @@ static void audio_meta_cb(void* user, const char* json_event) {
         auto j = json::parse(json_event);
         if (j.value("event", std::string()) != "StreamMetadata") return;
         if (j.value("media", std::string()) != "audio") return;
-        m->codec_id.store(j.value("codec_id", (int)AV_CODEC_ID_NONE));
+        AudioStream info;
+        info.codec_id = j.value("codec_id", (int)AV_CODEC_ID_NONE);
+        info.sample_rate = j.value("sample_rate", 0);
+        info.channels = j.value("channels", 0);
         // Capture base64-encodes the codec extradata (AAC AudioSpecificConfig,
         // etc.) in the metadata event. Without it, AAC-over-RTSP packets carry no
         // in-band config and the decoder yields no frames.
@@ -158,44 +201,75 @@ static void audio_meta_cb(void* user, const char* json_event) {
         if (!ed.empty()) {
             std::vector<uint8_t> raw(ed.size());  // base64 decodes to <= input length
             int n = av_base64_decode(raw.data(), ed.c_str(), static_cast<int>(raw.size()));
-            if (n > 0) {
-                std::lock_guard<std::mutex> lk(m->extradataMu);
-                m->extradata.assign(raw.begin(), raw.begin() + n);
-            }
+            if (n > 0) info.extradata.assign(raw.begin(), raw.begin() + n);
         }
+        std::lock_guard<std::mutex> lk(m->mu);
+        m->streams[j.value("stream_id", 0u)] = std::move(info);
     } catch (...) {
         // ignore malformed events
     }
 }
 
-// Lazily create the audio decoder, preferring the auto-detected codec id, else
-// the configured fallback. Returns true once a decoder is open.
-static bool ensureAudioDecoder(AudioDetectCtx* ctx) {
-    if (ctx->codecCtx) return true;
-    const AVCodec* dec = nullptr;
-    if (ctx->autoCodec && ctx->meta) {
-        auto cid = (enum AVCodecID)ctx->meta->codec_id.load();
-        if (cid != AV_CODEC_ID_NONE) dec = avcodec_find_decoder(cid);
+// How long the stream in use may send nothing before another may take its place.
+constexpr uint64_t kQuietUsec = 30000000;
+
+static void closeAudioDecoder(AudioDetectCtx* ctx) {
+    if (ctx->swr) swr_free(&ctx->swr);
+    if (ctx->codecCtx) avcodec_free_context(&ctx->codecCtx);
+    ctx->samples.clear();
+}
+
+// Lazily create the audio decoder for a frame's stream, preferring the auto-detected
+// codec id, else the configured fallback. Returns true once a decoder is open for
+// that stream. The first stream to get one keeps it while it sends sound: two streams,
+// such as a camera's main and sub stream, are the same sound twice and must not share
+// a window.
+static bool ensureAudioDecoder(AudioDetectCtx* ctx, const zm_frame_hdr_t* hdr) {
+    const uint32_t stream_id = hdr->stream_id;
+    if (ctx->codecCtx) {
+        if (stream_id == ctx->streamId) {
+            ctx->lastHeardUsec = hdr->pts_usec;
+            return true;
+        }
+        if (hdr->pts_usec <= ctx->lastHeardUsec + kQuietUsec) {
+            if (!ctx->warnedStream) {
+                ZM_LOG_INFO("audio_detect: streams %u and %u both carry sound; using %u only "
+                            "(audio_stream_id chooses another)", ctx->streamId, stream_id, ctx->streamId);
+                ctx->warnedStream = true;
+            }
+            return false;
+        }
+        ZM_LOG_INFO("audio_detect: stream %u has sent no sound for %d s; moving to stream %u",
+                    ctx->streamId, static_cast<int>(kQuietUsec / 1000000), stream_id);
+        closeAudioDecoder(ctx);
     }
+    AudioStream info;
+    if (ctx->meta) {
+        std::lock_guard<std::mutex> lk(ctx->meta->mu);
+        if (auto it = ctx->meta->streams.find(stream_id); it != ctx->meta->streams.end()) info = it->second;
+    }
+    const AVCodec* dec = nullptr;
+    if (ctx->autoCodec && info.codec_id != AV_CODEC_ID_NONE)
+        dec = avcodec_find_decoder(static_cast<AVCodecID>(info.codec_id));
     if (!dec) dec = findAudioDecoder(ctx->codec);  // fallback to configured codec
     if (!dec) return false;                        // no metadata yet, no fallback
 
     ctx->avCodec = dec;
     ctx->codecCtx = avcodec_alloc_context3(dec);
     if (!ctx->codecCtx) return false;
-    ctx->codecCtx->sample_rate = ctx->sampleRate;
+    // G.711 and PCM packets don't say their own rate or channel count, and those
+    // decoders won't open without the channels.
+    ctx->codecCtx->sample_rate = info.sample_rate > 0 ? info.sample_rate : ctx->sampleRate;
+    av_channel_layout_default(&ctx->codecCtx->ch_layout, info.channels > 0 ? info.channels : 1);
     // Apply the codec config (extradata) the capture plugin forwarded — required
     // for AAC/RTSP where the AudioSpecificConfig is out-of-band (in the SDP).
-    if (ctx->meta) {
-        std::lock_guard<std::mutex> lk(ctx->meta->extradataMu);
-        if (!ctx->meta->extradata.empty()) {
-            const auto& ed = ctx->meta->extradata;
-            ctx->codecCtx->extradata = static_cast<uint8_t*>(
-                av_mallocz(ed.size() + AV_INPUT_BUFFER_PADDING_SIZE));
-            if (ctx->codecCtx->extradata) {
-                std::memcpy(ctx->codecCtx->extradata, ed.data(), ed.size());
-                ctx->codecCtx->extradata_size = static_cast<int>(ed.size());
-            }
+    if (!info.extradata.empty()) {
+        const auto& ed = info.extradata;
+        ctx->codecCtx->extradata = static_cast<uint8_t*>(
+            av_mallocz(ed.size() + AV_INPUT_BUFFER_PADDING_SIZE));
+        if (ctx->codecCtx->extradata) {
+            std::memcpy(ctx->codecCtx->extradata, ed.data(), ed.size());
+            ctx->codecCtx->extradata_size = static_cast<int>(ed.size());
         }
     }
     if (avcodec_open2(ctx->codecCtx, dec, nullptr) < 0) {
@@ -203,13 +277,10 @@ static bool ensureAudioDecoder(AudioDetectCtx* ctx) {
         ctx->codecCtx = nullptr;
         return false;
     }
+    ctx->streamId = stream_id;
+    ctx->lastHeardUsec = hdr->pts_usec;
     ZM_LOG_INFO("audio_detect: decoder ready codec=%s (%s)",
                 dec->name ? dec->name : "?", ctx->autoCodec ? "auto" : "configured");
-    if (ctx->host && ctx->host->unsubscribe_evt && ctx->metaSub) {
-        ctx->host->unsubscribe_evt(ctx->hostCtx, ctx->metaSub);
-        ctx->metaSub = nullptr;
-        if (ctx->meta) ctx->meta->running.store(false);
-    }
     return true;
 }
 
@@ -337,14 +408,15 @@ void runWindow(AudioDetectCtx* ctx, const zm_frame_hdr_t* hdr) {
         }
         if (numClasses == 0) return;
 
-        auto top = zm::audio::top_k_above_threshold(out, numClasses,
-                                                    ctx->confThreshold, ctx->topK);
+        resolveIgnored(ctx, numClasses);
+        auto top = zm::audio::top_k_above_threshold(out, numClasses, ctx->confThreshold,
+                                                    ctx->topK, ctx->ignored);
         if (!top.empty()) {
             json events = json::array();
             for (const auto& [idx, score] : top) {
                 std::string scratch;
                 json e;
-                e["label"] = labelName(ctx, idx, scratch);
+                e["label"] = labelName(ctx, idx, numClasses, scratch);
                 e["confidence"] = score;
                 events.push_back(std::move(e));
             }
@@ -394,13 +466,20 @@ static int audio_detect_start(zm_plugin_t* plugin, zm_host_api_t* host,
             }
             ctx->modelPath = j.value("model_path", std::string());
             ctx->sampleRate = j.value("sample_rate", 16000);
+            if (ctx->sampleRate <= 0) ctx->sampleRate = 16000;
             ctx->windowSec = j.value("window_sec", 1.0);
             ctx->hopSec = j.value("hop_sec", 0.5);
             ctx->confThreshold = j.value("conf_threshold", 0.4f);
             ctx->topK = j.value("top_k", 3);
             if (j.contains("labels") && j["labels"].is_array())
                 ctx->labels = j["labels"].get<std::vector<std::string>>();
-            ctx->useLogMel = (j.value("input_type", std::string("waveform")) == "logmel");
+            if (j.contains("ignore") && j["ignore"].is_array()) {
+                ctx->ignore = j["ignore"].get<std::vector<std::string>>();
+                ctx->ignoreFromConfig = true;
+            }
+            const auto inputType = j.value("input_type", std::string("waveform"));
+            ctx->useLogMel = inputType != "waveform";
+            ctx->melCfg.sample_rate = ctx->sampleRate;
             ctx->melCfg.n_fft = j.value("n_fft", 512);
             ctx->melCfg.hop_length = j.value("hop_length", 160);
             ctx->melCfg.n_mels = j.value("n_mels", 64);
@@ -409,12 +488,27 @@ static int audio_detect_start(zm_plugin_t* plugin, zm_host_api_t* host,
             ctx->melCfg.log_offset = j.value("mel_log_offset", 1e-6f);
             ctx->melCfg.log10 = j.value("mel_log10", false);
             ctx->melCfg.slaney = j.value("mel_slaney", false);
+            // These models fix every setting above, the sample rate included.
+            if (inputType == "ced") {
+                ctx->melCfg = zm::audio::ced_config();
+            } else if (inputType == "efficientat") {
+                ctx->melCfg = zm::audio::efficientat_config();
+                // Trained on 10 s clips. On 1 to 3 s it gives wrong labels at confidence 1.0.
+                if (ctx->windowSec < 10.0) {
+                    ZM_LOG_WARN("audio_detect: EfficientAT needs 10 s of sound; using window_sec 10, not %g",
+                                ctx->windowSec);
+                    ctx->windowSec = 10.0;
+                }
+            } else if (inputType != "waveform" && inputType != "logmel") {
+                ZM_LOG_ERROR("audio_detect: unknown input_type '%s'; using waveform", inputType.c_str());
+                ctx->useLogMel = false;
+            }
+            if (ctx->useLogMel) ctx->sampleRate = ctx->melCfg.sample_rate;
         } catch (const std::exception& e) {
             ZM_LOG_ERROR("audio_detect: failed to parse config: %s", e.what());
         }
     }
 
-    if (ctx->sampleRate <= 0) ctx->sampleRate = 16000;
     if (ctx->windowSec <= 0.0) ctx->windowSec = 1.0;
     if (ctx->hopSec <= 0.0) ctx->hopSec = ctx->windowSec;
     ctx->windowSamples =
@@ -422,9 +516,8 @@ static int audio_detect_start(zm_plugin_t* plugin, zm_host_api_t* host,
     ctx->hopSamples = static_cast<size_t>(ctx->hopSec * ctx->sampleRate);
     if (ctx->windowSamples == 0) ctx->windowSamples = 1;
 
-    // Build the log-mel front-end (CED/EfficientAT). Uses the model's sample rate.
+    // Build the log-mel front-end.
     if (ctx->useLogMel) {
-        ctx->melCfg.sample_rate = ctx->sampleRate;
         ctx->mel = std::make_unique<zm::audio::MelExtractor>(ctx->melCfg);
         if (!ctx->mel->valid()) {
             ZM_LOG_ERROR("audio_detect: invalid log-mel config (n_fft must be power of 2); "
@@ -435,6 +528,8 @@ static int audio_detect_start(zm_plugin_t* plugin, zm_host_api_t* host,
             ZM_LOG_INFO("audio_detect: log-mel front-end (n_fft=%d hop=%d n_mels=%d sr=%d)",
                         ctx->melCfg.n_fft, ctx->melCfg.hop_length, ctx->melCfg.n_mels,
                         ctx->sampleRate);
+            // A shorter window gives no spectrum, and its sound would pile up.
+            ctx->windowSamples = std::max(ctx->windowSamples, static_cast<size_t>(ctx->melCfg.n_fft));
         }
     }
 
@@ -470,11 +565,16 @@ static int audio_detect_start(zm_plugin_t* plugin, zm_host_api_t* host,
             ctx->inputName = inName.get();
             ctx->outputName = outName.get();
 
-            // Determine input rank ([N] vs [1, N]) from the model.
+            // Determine input rank from the model.
             auto typeInfo = ctx->session->GetInputTypeInfo(0);
             auto tensorInfo = typeInfo.GetTensorTypeAndShapeInfo();
             ctx->inputRank = static_cast<int64_t>(tensorInfo.GetShape().size());
-            if (ctx->inputRank != 2) ctx->inputRank = 1;
+            if (!ctx->useLogMel && ctx->inputRank != 2) ctx->inputRank = 1;
+
+            // A bad name in `ignore` shows now, unless the model leaves its class count open.
+            const auto outShape = ctx->session->GetOutputTypeInfo(0).GetTensorTypeAndShapeInfo().GetShape();
+            if (!outShape.empty() && outShape.back() > 0)
+                resolveIgnored(ctx, static_cast<size_t>(outShape.back()));
 
             ZM_LOG_INFO("audio_detect: loaded model '%s' (input='%s' output='%s' "
                         "rank=%lld sr=%d win=%zu hop=%zu)",
@@ -504,13 +604,11 @@ static void audio_detect_stop(zm_plugin_t* plugin) {
     if (ctx->host && ctx->host->unsubscribe_evt && ctx->metaSub)
         ctx->host->unsubscribe_evt(ctx->hostCtx, ctx->metaSub);
     if (ctx->meta) ctx->meta->running.store(false);
-    if (ctx->swr) swr_free(&ctx->swr);
-    if (ctx->codecCtx) avcodec_free_context(&ctx->codecCtx);
+    closeAudioDecoder(ctx);
     if (ctx->frame) av_frame_free(&ctx->frame);
     if (ctx->pkt) av_packet_free(&ctx->pkt);
     ctx->session.reset();
     ctx->env.reset();
-    ctx->samples.clear();
     delete ctx;
     plugin->instance = nullptr;
 }
@@ -535,7 +633,7 @@ static void audio_detect_on_frame(zm_plugin_t* plugin, const void* buf, size_t s
         return;
     }
     // Create the decoder on first audio frame (codec auto-detected by now).
-    if (!ensureAudioDecoder(ctx)) {
+    if (!ensureAudioDecoder(ctx, hdr)) {
         forwardFrame(ctx, buf, size);
         return;
     }

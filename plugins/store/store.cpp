@@ -975,8 +975,8 @@ void drive_event(StoreState* st, const zm_frame_hdr_t* hdr) {
 // Follow the video's clock. When it jumps, the open clip ends there: its length
 // is then the time that was recorded, and rotation keeps working. Caller holds mtx.
 void follow_timeline(StoreState* st, int64_t pts) {
+    const int64_t step = pts - st->newest_pts;
     if (st->have_newest) {
-        const int64_t step = pts - st->newest_pts;
         if (step >= -kMaxStepBackUsec && step <= st->max_gap_usec) {
             st->newest_pts = std::max(st->newest_pts, pts);
             return;
@@ -984,9 +984,11 @@ void follow_timeline(StoreState* st, int64_t pts) {
         slog(st, ZM_LOG_WARN, "store: video time jumped by %.1f s; starting a new clip", step / 1e6);
         if (st->recording) cut_clip(st);
         st->buffer.clear();
-        st->last_trigger_usec += step;   // the post-roll that is left still applies
-        st->retry_at += step;
     }
+    // The post-roll that is left still applies, also for a trigger that came before
+    // the first picture and was noted at 0.
+    st->last_trigger_usec += step;
+    st->retry_at += step;
     st->have_newest = true;
     st->newest_pts = pts;
 }

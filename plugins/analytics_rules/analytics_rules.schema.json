@@ -1,18 +1,19 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "analytics_rules",
-  "description": "Evaluates intrusion, line-crossing, loitering and fall rules against tracked detections and pose events and publishes analytics events.",
+  "description": "Evaluates intrusion, line-crossing, loitering, fall and sound rules against tracked detections, pose and audio events and publishes analytics events.",
   "x-plugin-kind": "analytics_rules",
-  "x-plugin-version": "1.0.0",
+  "x-plugin-version": "1.1.0",
   "x-ui": {
     "label": "Rules",
     "group": "understand",
-    "summary": "Raises an event when someone enters an area, crosses a line, loiters or falls."
+    "summary": "Raises an event when someone enters an area, crosses a line, loiters or falls, or when a sound is heard near them."
   },
   "x-events": {
     "in": [
       "tracked_detection",
-      "pose"
+      "pose",
+      "audio_event"
     ],
     "out": [
       "analytics"
@@ -43,18 +44,19 @@
           "type": {
             "type": "string",
             "title": "Kind of rule",
-            "description": "intrusion: someone is in the area. linecross: someone crosses the line. loiter: someone stays in the area. fall: someone falls and stays down.",
+            "description": "intrusion: someone is in the area. linecross: someone crosses the line. loiter: someone stays in the area. fall: someone falls and stays down. sound: a sound is heard with someone in the area.",
             "enum": [
               "intrusion",
               "linecross",
               "loiter",
-              "fall"
+              "fall",
+              "sound"
             ]
           },
           "polygon": {
             "type": "array",
             "title": "Area",
-            "description": "At least three corners, in pixels of the picture. Needed for intrusion and loiter, optional for fall.",
+            "description": "At least three corners, in pixels of the picture. Needed for intrusion and loiter, optional for fall and sound.",
             "items": {
               "type": "array",
               "description": "An [x, y] point.",
@@ -63,7 +65,7 @@
                 "description": "Coordinate in pixels."
               }
             },
-            "$comment": "Zone as at least three [x, y] points in frame pixels; required for intrusion and loiter, optional for fall."
+            "$comment": "Zone as at least three [x, y] points in frame pixels; required for intrusion and loiter, optional for fall and sound."
           },
           "line": {
             "type": "array",
@@ -92,11 +94,21 @@
           },
           "seconds": {
             "type": "number",
-            "title": "For at least",
-            "description": "loiter: how long someone must stay. fall: how long they must stay down, 2 seconds if not set.",
+            "title": "Time",
+            "description": "loiter: how long someone must stay. fall: how long they must stay down, 2 if not set. sound: the most time between the sound and seeing someone, 5 if not set.",
             "minimum": 0,
             "x-unit": "s",
-            "$comment": "Dwell time before a loiter rule fires (default 0), or time a person must stay down before a fall rule fires (default 2.0)."
+            "$comment": "Dwell time before a loiter rule fires (default 0), or time a person must stay down before a fall rule fires (default 2.0), or the longest gap between sound and object for a sound rule (default 5.0)."
+          },
+          "sounds": {
+            "type": "array",
+            "title": "Sounds",
+            "description": "sound: which sounds count, such as Screaming, Glass or Gunshot. Needs Sound detection on this camera.",
+            "items": {
+              "type": "string",
+              "description": "A sound's name, as Sound detection reports it."
+            },
+            "$comment": "Labels of audio_event, matched exactly. Required for sound; plugins/audio_detect/audioset_labels.hpp lists the names CED and EfficientAT give."
           },
           "classes": {
             "type": "array",
@@ -186,16 +198,20 @@
   },
   "x-not-config": [
     "bbox",
+    "confidence",
     "detections",
     "down_sec",
     "drift",
     "dwell_sec",
+    "events",
     "keypoints",
     "label",
     "persons",
     "pts_usec",
     "rule",
     "rule_type",
+    "sound",
+    "sound_confidence",
     "track_id",
     "v",
     "x",

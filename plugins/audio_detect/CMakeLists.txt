@@ -73,5 +73,19 @@ set_target_properties(test_audio_topk PROPERTIES
 )
 add_test(NAME AudioDetectTest COMMAND $<TARGET_FILE:test_audio_topk>)
 
+# The built plugin: sound in, audio_event out.
+add_executable(test_audio_detect_plugin tests/test_plugin.cpp)
+target_compile_definitions(test_audio_detect_plugin PRIVATE
+    TEST_CMAKE_BINARY_DIR="${CMAKE_BINARY_DIR}"
+    TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
+target_include_directories(test_audio_detect_plugin PRIVATE ${CMAKE_SOURCE_DIR}/core/include ${ZM_FFMPEG_INCLUDES})
+target_link_libraries(test_audio_detect_plugin PRIVATE zmcore nlohmann_json::nlohmann_json GTest::gtest_main)
+if(NOT WIN32)
+    target_link_libraries(test_audio_detect_plugin PRIVATE ${CMAKE_DL_LIBS})
+endif()
+set_target_properties(test_audio_detect_plugin PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+add_dependencies(test_audio_detect_plugin audio_detect)
+add_test(NAME AudioDetectPluginTest COMMAND $<TARGET_FILE:test_audio_detect_plugin>)
+
 # Windows: ONNX Runtime's DLLs beside the plugin (see plugins/CMakeLists.txt).
 zm_deploy_onnxruntime(audio_detect)

@@ -6,6 +6,7 @@
 
 #include <functional>
 #include <gtest/gtest.h>
+#include <map>
 #include <nlohmann/json.hpp>
 
 using json = nlohmann::json;
@@ -48,7 +49,9 @@ public:
             if (!self->pts_.empty())
                 self->longest_wait_ = std::max(self->longest_wait_, std::chrono::duration<double>(now - self->last_frame_).count());
             self->last_frame_ = now;
-            self->pts_.push_back(static_cast<int64_t>(static_cast<const zm_frame_hdr_t*>(buf)->pts_usec));
+            const auto* hdr = static_cast<const zm_frame_hdr_t*>(buf);
+            self->pts_.push_back(static_cast<int64_t>(hdr->pts_usec));
+            self->began_.emplace(hdr->stream_id, Began{now, static_cast<int64_t>(hdr->pts_usec)});
         };
         EXPECT_EQ(plugin_.start(&plugin_, &host_, this, cfg.dump().c_str()), 0);
         started_ = true;
@@ -62,6 +65,9 @@ public:
         started_ = false;
     }
     std::vector<int64_t> pts() { std::lock_guard<std::mutex> lk(mtx_); return pts_; }
+    // The first frame of each stream: when it came out, and the time it carries.
+    struct Began { Clock::time_point at; int64_t pts; };
+    std::map<uint32_t, Began> began() { std::lock_guard<std::mutex> lk(mtx_); return began_; }
     // The first frame that came out of each connection.
     std::vector<std::vector<uint8_t>> first_frames() { std::lock_guard<std::mutex> lk(mtx_); return first_frames_; }
     // Between two frames, in seconds, up to when the camera was reported lost. The
@@ -83,6 +89,7 @@ private:
     std::mutex mtx_;
     std::vector<std::string> events_;
     std::vector<int64_t> pts_;
+    std::map<uint32_t, Began> began_;
     bool next_is_first_ = false;
     int streams_ = 0;
     std::vector<std::vector<uint8_t>> first_frames_;
@@ -151,6 +158,19 @@ TEST(CaptureFaults, TimeRunsOnAcrossAReconnect) {
     EXPECT_GT(largest, 950000) << "the 1 s outage should show";
     EXPECT_LT(largest, 5000000);
     EXPECT_EQ(cam.connections(), 2) << "the first reconnect should work";
+}
+
+// The camera refuses the second session at first. What happens at one moment must
+// carry one time on both streams, or a sound can't be matched with a person.
+TEST(CaptureFaults, StreamsThatConnectApartShareOneTime) {
+    FakeCamera cam({{}}), late({{/*answer=*/false}, {/*answer=*/false}, {}});
+    Capture cap({{"streams", {{{"stream_id", 0}, {"url", cam.url()}},
+                              {{"stream_id", 1}, {"url", late.url()}, {"read_timeout_ms", 500}}}}});
+    ASSERT_TRUE(wait_for(20, [&] { return cap.began().size() == 2; })) << cap.log();
+    const auto began = cap.began();
+    const double apart = std::chrono::duration<double>(began.at(1).at - began.at(0).at).count();
+    ASSERT_GT(apart, 2.0);
+    EXPECT_NEAR((began.at(1).pts - began.at(0).pts) / 1e6, apart, 0.5);
 }
 
 TEST(CaptureFaults, StopDoesNotWaitForASilentCamera) {

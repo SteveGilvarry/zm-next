@@ -127,6 +127,10 @@ private:
     std::map<uint32_t, std::unique_ptr<StreamState>> stream_states_;
     mutable std::mutex streams_mutex_;
     
+    // Where every stream's hdr.pts_usec counts from, so events of different streams
+    // can be matched by time.
+    const int64_t epoch_us_ = av_gettime_relative();
+
     // Global settings
     bool global_hw_decode_;
     std::string default_transport_;

@@ -95,7 +95,8 @@ optional with the defaults shown. Common keys:
   `transport` ("tcp"), `hw_decode` (false), `forward_audio` (true),
   `max_retry_attempts` (-1 = forever; counts consecutive failures),
   `read_timeout_ms` (10000: a camera that doesn't answer, or sends no video, for
-  this long is disconnected and tried again). Frame times are one steady timeline:
+  this long is disconnected and tried again). Frame times count from when the
+  capture started, on all its streams, so they can be compared between streams:
   they carry on by the time that really passed when a camera reconnects or its
   clock is set, with sound and picture kept in step. Network
   failures back off 1 s → 30 s; a 401/403 backs off 60 s → 15 min so a wrong
@@ -268,6 +269,7 @@ the log says which kind was found.
   `yolox_imagenet`, which looks the same as `yolox` from outside.
 - `input_size` must be the size the model was exported for. A mismatch stops the model from loading
   and the log gives the right number. `tools/fetch_detectors.sh` lists it for each model it makes.
+  The Linux packages have the script in `/usr/share/zm-next`.
 - `conf_threshold` depends on the kind of model. The default of 0.25 suits YOLO26 and YOLOX S. Use about
   0.5 for D-FINE and YOLOX Tiny and 0.4 for RF-DETR, which otherwise report many things that aren't
   there. The measurements are under [Detector models](Performance.md#detector-models).
@@ -345,12 +347,35 @@ the log says which kind was found.
     [open-image-models](https://github.com/ankandrew/open-image-models) to find plates, and
     `cct_s_v2_global.onnx` from [fast-plate-ocr](https://github.com/ankandrew/fast-plate-ocr) to read
     them. zm-next ships neither.
-- **audio_detect** — `model_path`, `codec` ("aac"), `audio_stream_id` (-1=any),
-  `sample_rate` (16000), `window_sec` (1.0), `hop_sec` (0.5),
-  `conf_threshold` (0.4), `top_k` (3), `labels`. `input_type` ("waveform"
-  YAMNet-style | "logmel" for CED/EfficientAT) — with a log-mel front-end:
-  `n_fft` (512, power of 2), `hop_length` (160), `n_mels` (64), `fmin` (0),
-  `fmax` (0=sr/2), `mel_log_offset` (1e-6), `mel_log10` (false), `mel_slaney` (false).
+- **audio_detect** — `model_path`, `codec` ("aac"), `audio_stream_id` (-1=the first with sound,
+  or another once that has sent none for 30 s), `sample_rate` (16000), `window_sec` (1.0),
+  `hop_sec` (0.5), `conf_threshold` (0.4), `top_k` (3), `labels` (empty = AudioSet's 527 names if the
+  model has that many outputs), `ignore` (["Silence"]; names never reported, spelled as in `labels`,
+  [] = none). `input_type` is what the ONNX file takes:
+  - `waveform` (default): the sound itself. YAMNet, and the CED files its authors publish.
+  - `ced`: CED's spectrogram, `[1, 64, frames]`, for a CED file exported without its front end.
+  - `efficientat`: EfficientAT's spectrogram, `[1, 1, 128, frames]`. Its own code outputs logits, so
+    export it with a sigmoid. `window_sec` is always at least 10: on 1 to 3 seconds the model
+    reports wrong sounds at confidence 1.0.
+  - `logmel`: any other spectrogram, set with `n_fft` (512, power of 2), `hop_length` (160),
+    `n_mels` (64), `fmin` (0), `fmax` (0=sr/2), `mel_log_offset` (1e-6), `mel_log10` (false) and
+    `mel_slaney` (false). `ced` and `efficientat` ignore these and `sample_rate`.
+
+  To use CED, run `tools/fetch_ced.py`, or `/usr/share/zm-next/fetch_ced.py` from the Linux
+  packages (Apache-2.0, 11 MB, about 8 ms per 2 s window on one desktop CPU core), and set:
+
+  ```json
+  { "model_path": "/path/to/ced-mini.onnx", "window_sec": 2.0, "hop_sec": 1.0 }
+  ```
+
+  Two seconds tells sounds apart better than one. Above 10.1 seconds the file fails.
+  - In event mode `store` records on every `audio_event` unless you set `trigger_types`. CED also
+    names speech and music. To record only some sounds, use a `sound` rule in `analytics_rules` and
+    record on `analytics`.
+  - The names are in `plugins/audio_detect/audioset_labels.hpp`. Useful ones: `Screaming`, `Shout`,
+    `Glass`, `Shatter`, `Smash`, `Gunshot`, `Explosion`, `Fire alarm`, `Smoke detector`,
+    `Car alarm`, `Siren`, `Dog`, `Baby cry`.
+  - `tools/audio_reference.py` runs the authors' own code on a clip, to compare with.
 
 ## Track / analytics / understand
 - **tracker** — `iou_threshold` (0.3), `max_age` (30), `min_hits` (3),
@@ -362,7 +387,7 @@ the log says which kind was found.
     as long as it stood there (up to 15000 frames, 10 minutes at 25 fps), even if that is longer than
     `max_age`. If a passing object did take its number, it gets it back once it shows again.
 - **analytics_rules** — `rules`: array of
-  `{name, type:"intrusion"|"linecross"|"loiter"|"fall", polygon|line, direction, seconds, classes, stream_id}`.
+  `{name, type:"intrusion"|"linecross"|"loiter"|"fall"|"sound", polygon|line, direction, seconds, sounds, classes, stream_id}`.
   intrusion/linecross/loiter consume the tracker's `tracked_detection`. **fall**
   consumes detect_pose's `pose` events (needs detect_pose upstream, no extra
   model) and fires once when a person goes from upright to down and stays down
@@ -375,6 +400,14 @@ the log says which kind was found.
   `upright_window_sec`, 5.0, so someone already lying down doesn't fire).
   Emits `rule_type:"fall"` with `down_sec`, `drift`, `tilt_deg`, `bbox`;
   `track_id` is the rule's own person id. Re-arms when the person is upright again.
+  **sound** needs `audio_detect` in the pipeline as well as a tracker. It fires when one of `sounds`
+  is heard within `seconds` (5) of a tracked object being in the `polygon` (optional; without one,
+  anywhere in the picture), before or after. `sounds` are the exact names `audio_detect` reports and
+  `classes` the objects, such as `["person"]`. It fires once, then again only after the sound or the
+  last object has been gone for longer than `seconds`. Emits `rule_type:"sound"` with `sound`,
+  `sound_confidence` and the object's `label`, `track_id` and `stream_id`. `stream_id` in the rule is
+  the picture's stream; a sound counts from any stream of the camera.
+  Example: `pipelines/sound_alert.template.json`.
 - **vehicle_speed**: how fast each vehicle passes a fixed camera. Consumes `tracked_detection` and
   publishes one `vehicle_speed` event per vehicle per pass, after it has left the measuring zone:
   `kmh`, `margin_kmh`, `direction` ("forward" is towards increasing road x, else "reverse"), `label`,
@@ -550,7 +583,7 @@ Try it with `./wl_dump /tmp/zm.sock 5 '{"cmd":"snapshot_now","request_id":1}'`.
 Detectors publish events (`detection`, `pose`, `segmentation`, `face`, `lpr`,
 `audio_event`); **tracker** consumes `detection` → emits `tracked_detection`
 (adds `track_id`); **lpr** consumes `tracked_detection` → emits `lpr`,
-`plate_read` and `plate_pass`; **analytics_rules** consumes `tracked_detection` → emits
+`plate_read` and `plate_pass`; **analytics_rules** consumes `tracked_detection`, `pose` and `audio_event` → emits
 `analytics`; **vehicle_speed** consumes it too → emits `vehicle_speed`; **store** (mode=event/both) / **store_snapshot** / **output_mqtt** /
 **output_webhook** consume any of these as triggers. All cross-plugin events flow
 through the host event API (`subscribe_evt`/`publish_evt`).
