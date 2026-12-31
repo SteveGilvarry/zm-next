@@ -10,7 +10,7 @@
 
 #ifdef ZMP_WITH_CUDA
 
-#include "detect_postprocess.hpp"        // Box, Letterbox, decode_nms_free
+#include "detect_model.hpp"              // Box, Letterbox, DetectModel
 #include <onnxruntime_cxx_api.h>
 
 #include <array>
@@ -61,13 +61,14 @@ inline void apply_cuda_provider_tuning(OrtCUDAProviderOptions& o) {
 
 class InferenceEngine {
 public:
-    // model: ONNX path (dynamic batch dim). net: input size. maxBatch: cap per Run.
+    // model: needs a dynamic batch dim when maxBatch (the cap per Run) is over 1.
     // maxWaitUs: linger after the first request to let a batch fill (latency knob).
-    InferenceEngine(const std::string& model, int net, int maxBatch, int maxWaitUs);
+    InferenceEngine(const ModelRef& model, int maxBatch, int maxWaitUs);
     ~InferenceEngine();
 
-    // d_chw: device pointer to one [3,net,net] float tensor (caller-owned; stays
-    // valid until this returns, which is fine because the call blocks). Returns the
+    // d_chw: device pointer to one [3,net,net] float tensor, RGB 0..1 whatever the
+    // model wants (the engine converts its own copy). Caller-owned; it
+    // must stay valid until this returns, which it does as the call blocks. Returns the
     // decoded boxes for that tensor. Concurrent calls are batched into one Run.
     std::vector<Box> infer(const float* d_chw, const Letterbox& lb, float conf,
                            const std::vector<int>& allow);
@@ -78,12 +79,13 @@ public:
     std::vector<Box> infer_host(const float* h_chw, const Letterbox& lb, float conf,
                                 const std::vector<int>& allow);
 
-    // Process-wide singleton per (model path, net), shared across all threads/plugins.
+    // Process-wide singleton per ModelRef, shared across all threads/plugins.
     // Batches of changing size run far slower than single tensors (docs/Performance.md),
     // so the default is one. maxBatch/maxWaitUs apply when the engine is first created. Throws when the
-    // model can't be loaded, needs a fixed batch size, or kMaxModels are loaded.
-    static InferenceEngine& get(const std::string& model, int net,
-                                int maxBatch = 1, int maxWaitUs = 0);
+    // model can't be loaded or read, needs a fixed batch size, or kMaxModels are loaded.
+    static InferenceEngine& get(const ModelRef& model, int maxBatch = 1, int maxWaitUs = 0);
+
+    const DetectModel& model() const { return model_; }
 
     // Each engine is a session and CUDA arena that is never freed (see get()), so
     // a process holds at most this many: real deployments use one or two.
@@ -107,7 +109,7 @@ private:
     Ort::Env env_;
     Ort::SessionOptions so_;
     std::unique_ptr<Ort::Session> sess_;
-    std::string in_, out_;
+    DetectModel model_;
     int net_, maxBatch_, maxWaitUs_;
     size_t per_ = 0;
     void* d_batch_ = nullptr;             // [maxBatch,3,net,net] device staging

@@ -1,19 +1,22 @@
-// detect_bench: standalone latency + correctness harness for the ONNX YOLO
-// detector across execution providers (CPU / DirectML / OpenVINO). It mirrors the
-// detect_onnx plugin's ORT session setup and reuses the production pre/post-
-// processing (detect_postprocess.hpp), so the numbers reflect the real detect path
-// minus the pipeline plumbing.
+// detect_bench: runs a detector on still pictures, on any execution provider (CPU,
+// CUDA, DirectML, OpenVINO), with the plugins' own preprocessing and decoding
+// (detect_session.hpp). It reports the latency on one picture, or with --images
+// writes what it finds in many, for score_coco.py to score.
 //
-// Build (from a vcvars64 shell), e.g.:
+// Built with -DZM_BUILD_BENCH=ON. On Windows, from a vcvars64 shell, e.g.:
 //   cl /nologo /EHsc /std:c++20 /O2 ^
-//      /I "%ORT%\include" /I "..\plugins\detect_onnx" ^
-//      detect_bench.cpp /Fe:detect_bench.exe ^
+//      /I "%ORT%\include" /I "..\plugins\detect_onnx" /I "%NLOHMANN%\include" ^
+//      detect_bench.cpp ..\plugins\detect_onnx\detect_model.cpp /Fe:detect_bench.exe ^
 //      /link /LIBPATH:"%ORT%\lib" onnxruntime.lib
 //
 // Usage:
-//   detect_bench --model yolo.onnx --image people.jpg --ep cpu|dml|openvino
+//   detect_bench --model yolo.onnx --image people.jpg --ep cpu|cuda|dml|openvino
 //                [--device 0] [--ov-device GPU|NPU|CPU] [--iters 50] [--warmup 5]
-//                [--size 640] [--conf 0.25]
+//                [--size 640] [--conf 0.25] [--format auto] [--threads 1] [--stretch]
+//   detect_bench --model yolo.onnx --images list.txt --out found.tsv --conf 0.001 ...
+//
+// --stretch fills the model's square instead of keeping the picture's proportions.
+// The plugins never do that; it shows what the padding costs a model trained that way.
 
 // Keep <windows.h> (pulled in by the DirectML/D3D12 headers) from defining the
 // min/max macros that break std::min/std::max in detect_postprocess.hpp.
@@ -34,12 +37,13 @@
 #define STB_IMAGE_IMPLEMENTATION
 #include "stb_image.h"
 
-#include "detect_postprocess.hpp"
+#include "detect_session.hpp"
 
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <string>
 #include <vector>
 #include <array>
@@ -61,10 +65,47 @@ static const std::array<const char*, 80> kCoco = {
     "book","clock","vase","scissors","teddy bear","hair drier","toothbrush"};
 
 struct Args {
-    std::string model, image, ep = "cpu", ov_device = "GPU";
-    int device = 0, iters = 50, warmup = 5, size = 640;
+    std::string model, image, images, out, format, ep = "cpu", ov_device = "GPU";
+    int device = 0, iters = 50, warmup = 5, size = 640, threads = 1;
     float conf = 0.25f;
+    bool stretch = false;
 };
+
+// A picture as the preprocessing leaves it. sx, sy take its boxes back to the file's
+// size when it was stretched.
+struct Picture {
+    std::vector<float> chw;
+    Letterbox lb;
+    float sx = 1, sy = 1;
+};
+
+static bool load(const std::string& file, int net, bool stretch, Picture& p) {
+    int w = 0, h = 0, c = 0;
+    unsigned char* img = stbi_load(file.c_str(), &w, &h, &c, 3);
+    if (!img) { std::fprintf(stderr, "failed to load image %s\n", file.c_str()); return false; }
+    std::vector<uint8_t> square;
+    if (stretch) {
+        square.resize(static_cast<size_t>(3) * net * net);
+        const auto at = [&](int x, int y, int k) { return static_cast<float>(img[(static_cast<size_t>(std::clamp(y, 0, h - 1)) * w + std::clamp(x, 0, w - 1)) * 3 + k]); };
+        for (int y = 0; y < net; ++y)
+            for (int x = 0; x < net; ++x) {
+                const float fx = (x + 0.5f) * w / net - 0.5f, fy = (y + 0.5f) * h / net - 0.5f;
+                const int x0 = static_cast<int>(std::floor(fx)), y0 = static_cast<int>(std::floor(fy));
+                const float ax = fx - x0, ay = fy - y0;
+                for (int k = 0; k < 3; ++k)
+                    square[(static_cast<size_t>(y) * net + x) * 3 + k] = static_cast<uint8_t>(std::lround(
+                        (at(x0, y0, k) * (1 - ax) + at(x0 + 1, y0, k) * ax) * (1 - ay) +
+                        (at(x0, y0 + 1, k) * (1 - ax) + at(x0 + 1, y0 + 1, k) * ax) * ay));
+            }
+        p.sx = static_cast<float>(w) / net;
+        p.sy = static_cast<float>(h) / net;
+    }
+    p.lb = stretch ? compute_letterbox(net, net, net) : compute_letterbox(w, h, net);
+    p.chw.resize(static_cast<size_t>(3) * net * net);
+    letterbox_rgb_to_chw(stretch ? square.data() : img, p.lb, p.chw.data());
+    stbi_image_free(img);
+    return true;
+}
 
 static Args parse(int argc, char** argv) {
     Args a;
@@ -73,6 +114,11 @@ static Args parse(int argc, char** argv) {
         auto val = [&]() { return (i + 1 < argc) ? argv[++i] : ""; };
         if (k == "--model") a.model = val();
         else if (k == "--image") a.image = val();
+        else if (k == "--images") a.images = val();
+        else if (k == "--out") a.out = val();
+        else if (k == "--format") a.format = val();
+        else if (k == "--threads") a.threads = std::atoi(val());
+        else if (k == "--stretch") a.stretch = true;
         else if (k == "--ep") a.ep = val();
         else if (k == "--device") a.device = std::atoi(val());
         else if (k == "--ov-device") a.ov_device = val();
@@ -86,28 +132,17 @@ static Args parse(int argc, char** argv) {
 
 int main(int argc, char** argv) {
     Args a = parse(argc, argv);
-    if (a.model.empty() || a.image.empty()) {
-        std::fprintf(stderr, "usage: detect_bench --model M.onnx --image I.jpg "
-                             "--ep cpu|dml|openvino [--ov-device GPU|NPU|CPU] "
-                             "[--iters N] [--size 640] [--conf 0.25]\n");
+    if (a.model.empty() || a.image.empty() == a.images.empty() || a.images.empty() != a.out.empty()) {
+        std::fprintf(stderr, "usage: detect_bench --model M.onnx (--image I.jpg | --images list.txt --out found.tsv) "
+                             "--ep cpu|cuda|dml|openvino [--ov-device GPU|NPU|CPU] [--iters N] [--size 640] "
+                             "[--conf 0.25] [--format auto] [--threads 1] [--stretch]\n");
         return 2;
     }
-
-    // ── Load image as RGB ────────────────────────────────────────────────────
-    int iw = 0, ih = 0, ic = 0;
-    unsigned char* img = stbi_load(a.image.c_str(), &iw, &ih, &ic, 3);
-    if (!img) { std::fprintf(stderr, "failed to load image %s\n", a.image.c_str()); return 1; }
-    std::printf("image: %s  %dx%d\n", a.image.c_str(), iw, ih);
-
-    Letterbox lb = compute_letterbox(iw, ih, a.size);
-    std::vector<float> input(static_cast<size_t>(3) * a.size * a.size);
-    letterbox_rgb_to_chw(img, lb, input.data());
-    stbi_image_free(img);
 
     // ── ORT session with the requested EP ────────────────────────────────────
     Ort::Env env(ORT_LOGGING_LEVEL_WARNING, "detect_bench");
     Ort::SessionOptions so;
-    so.SetIntraOpNumThreads(1);
+    so.SetIntraOpNumThreads(a.threads);
     so.SetGraphOptimizationLevel(ORT_ENABLE_ALL);
 
     std::string ep_label = a.ep;
@@ -127,41 +162,49 @@ int main(int argc, char** argv) {
         ov["device_type"] = a.ov_device;   // GPU / NPU / CPU
         so.AppendExecutionProvider("OpenVINO", ov);
         ep_label = "OpenVINO(" + a.ov_device + ")";
+    } else if (a.ep == "cuda") {
+        OrtCUDAProviderOptions cu{};
+        cu.device_id = a.device;
+        so.AppendExecutionProvider_CUDA(cu);
+        ep_label = "CUDA(device " + std::to_string(a.device) + ")";
     } // else: default CPU EP
 
-    std::wstring wmodel(a.model.begin(), a.model.end());
 #ifdef _WIN32
-    Ort::Session session(env, wmodel.c_str(), so);
+    const std::wstring path(a.model.begin(), a.model.end());
 #else
-    Ort::Session session(env, a.model.c_str(), so);
+    const std::string& path = a.model;
 #endif
-
-    Ort::AllocatorWithDefaultOptions alloc;
-    auto inName = session.GetInputNameAllocated(0, alloc);
-    auto outName = session.GetOutputNameAllocated(0, alloc);
-    const char* inNames[] = {inName.get()};
-    const char* outNames[] = {outName.get()};
-
-    Ort::MemoryInfo mem = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
-    std::array<int64_t, 4> shape{1, 3, a.size, a.size};
-
-    auto run_once = [&](std::vector<Box>* boxes) {
-        Ort::Value t = Ort::Value::CreateTensor<float>(mem, input.data(), input.size(),
-                                                       shape.data(), shape.size());
-        auto out = session.Run(Ort::RunOptions{nullptr}, inNames, &t, 1, outNames, 1);
-        if (boxes) {
-            const float* o = out[0].GetTensorData<float>();
-            auto os = out[0].GetTensorTypeAndShapeInfo().GetShape();
-            int num = (os.size() == 3) ? (int)os[1] : (os.size() == 2 ? (int)os[0] : 0);
-            *boxes = decode_nms_free(o, num, lb, a.conf);
-        }
+    Ort::Session session(env, path.c_str(), so);
+    const DetectModel model = identify(session, a.size, a.format);
+    std::printf("ep: %s  model: %s\n", ep_label.c_str(), family_name(model.family));
+    std::vector<float> scratch;
+    const auto run = [&](const Picture& p, float conf) {
+        auto boxes = run_on_host(session, model, p.chw.data(), p.lb, conf, {}, scratch);
+        for (auto& b : boxes) { b.x *= p.sx; b.w *= p.sx; b.y *= p.sy; b.h *= p.sy; }
+        return boxes;
     };
 
-    // ── Warmup + validate detections ─────────────────────────────────────────
-    std::vector<Box> boxes;
-    for (int i = 0; i < a.warmup; ++i) run_once(i == a.warmup - 1 ? &boxes : nullptr);
+    if (!a.images.empty()) {
+        // One detection per line, for score_coco.py: file, class, confidence, x, y, w, h.
+        std::ifstream list(a.images);
+        std::ofstream out(a.out);
+        if (!list || !out) { std::fprintf(stderr, "cannot open %s or %s\n", a.images.c_str(), a.out.c_str()); return 1; }
+        std::string name;
+        for (int n = 1; std::getline(list, name); ++n) {
+            Picture p;
+            if (!load(name, a.size, a.stretch, p)) return 1;
+            for (const auto& b : run(p, a.conf))
+                out << name << '\t' << b.class_id << '\t' << b.confidence << '\t' << b.x << '\t' << b.y << '\t' << b.w << '\t' << b.h << '\n';
+            if (n % 500 == 0) std::printf("%d pictures\n", n);
+        }
+        return 0;
+    }
 
-    std::printf("ep: %s\n", ep_label.c_str());
+    Picture p;
+    if (!load(a.image, a.size, a.stretch, p)) return 1;
+    std::vector<Box> boxes;
+    for (int i = 0; i < std::max(1, a.warmup); ++i) boxes = run(p, a.conf);
+
     std::printf("detections (conf>=%.2f): %zu\n", a.conf, boxes.size());
     int people = 0;
     for (const auto& b : boxes) {
@@ -177,7 +220,7 @@ int main(int argc, char** argv) {
     ms.reserve(a.iters);
     for (int i = 0; i < a.iters; ++i) {
         auto t0 = clk::now();
-        run_once(nullptr);
+        run(p, a.conf);
         auto t1 = clk::now();
         ms.push_back(std::chrono::duration<double, std::milli>(t1 - t0).count());
     }

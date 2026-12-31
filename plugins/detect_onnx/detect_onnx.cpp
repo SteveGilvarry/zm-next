@@ -1,11 +1,12 @@
-// detect_onnx: YOLO ONNX object-detection plugin (ONNX Runtime C++ API).
+// detect_onnx: ONNX object-detection plugin (ONNX Runtime C++ API).
 //
-// Runs a YOLO ONNX model on decoded RGB24 frames and publishes detections as
-// structured "detection" events. Always forwards the frame downstream (the
+// Runs a detector (detect_model.hpp lists the kinds) on decoded RGB24 frames and
+// publishes detections as structured "detection" events. Always forwards the frame downstream (the
 // plugin is a pass-through DETECT stage). If no model is loaded, or the frame
 // is not RGB24, or the stream is filtered out, it simply forwards.
 
 #include "detect_postprocess.hpp"
+#include "detect_session.hpp"
 #include "detect_cuda.hpp"   // CUDA zero-copy path (only active when ZM_WITH_CUDA)
 #include "infer_remote.hpp"  // RemoteInferClient: inference on the per-GPU zm-infer daemon
 #include "../common/ort_path.hpp"  // Ort::Session path type (wchar_t on Windows)
@@ -89,11 +90,12 @@ struct DetectOnnxCtx {
     std::unique_ptr<Ort::Env> env;
     Ort::SessionOptions sessionOptions;
     std::unique_ptr<Ort::Session> session;
-    std::string inputName;
-    std::string outputName;
+    zm::detect::DetectModel model;       // what the session holds
+    std::vector<float> normalised;       // CPU path: the picture as the model wants it
 
     // Config.
     std::string modelPath;
+    std::string modelFormat;  // empty or "auto" = work it out from the file
     int net = 640;            // input_size
     float confThreshold = 0.25f;
     int frameWidth = 0;
@@ -144,7 +146,6 @@ struct DetectOnnxCtx {
     int d2hFails = 0;                  // failed staging copies in a row
 #endif
 
-    bool warnedUnsupportedShape = false;
     bool warnedNoCuda = false;
 };
 
@@ -181,6 +182,7 @@ static int detect_onnx_start(zm_plugin_t* plugin, zm_host_api_t* host, void* hos
         try {
             auto j = json::parse(json_cfg);
             ctx->modelPath = j.value("model_path", std::string());
+            ctx->modelFormat = j.value("model_format", std::string());
             ctx->net = j.value("input_size", 640);
             ctx->confThreshold = j.value("conf_threshold", 0.25f);
             ctx->frameWidth = j.value("frame_width", 0);
@@ -300,8 +302,7 @@ static int detect_onnx_start(zm_plugin_t* plugin, zm_host_api_t* host, void* hos
     if (!ctx->inferEndpoint.empty() && !ctx->modelPath.empty()) {
         zm::infer::RemoteInferClient::Config rc;
         rc.endpoint = ctx->inferEndpoint;
-        rc.model_path = ctx->modelPath;
-        rc.net = ctx->net;
+        rc.model = {ctx->modelPath, ctx->net, ctx->modelFormat};
         rc.on_state = [ctx](bool up, const std::string& why) {
             if (!ctx->host || !ctx->host->publish_evt) return;
             const std::string ev = json{{"type", "worker_degraded"}, {"component", "zm-infer"},
@@ -319,12 +320,12 @@ static int detect_onnx_start(zm_plugin_t* plugin, zm_host_api_t* host, void* hos
     // batched engine (one ORT session + CUDA context for all detect instances).
     if (!ctx->remote && ctx->sharedEngine && ctx->ep == "cuda" && !ctx->modelPath.empty()) {
         try {
-            zm::detect::InferenceEngine::get(ctx->modelPath, ctx->net,
-                                             ctx->sharedMaxBatch, ctx->sharedMaxWaitUs);   // load shared session now
+            const auto& engine = zm::detect::InferenceEngine::get({ctx->modelPath, ctx->net, ctx->modelFormat},
+                                                                  ctx->sharedMaxBatch, ctx->sharedMaxWaitUs);   // load shared session now
             ctx->engineReady = true;
             ctx->roiMotion = false;   // engine path is whole-frame only
-            ZM_LOG_INFO("detect_onnx: using SHARED batched inference engine (model '%s')",
-                        ctx->modelPath.c_str());
+            ZM_LOG_INFO("detect_onnx: using SHARED batched inference engine (model '%s', %s)",
+                        ctx->modelPath.c_str(), zm::detect::family_name(engine.model().family));
         } catch (const std::exception& e) {
             ZM_LOG_ERROR("detect_onnx: shared engine init failed (%s); using per-instance session", e.what());
         }
@@ -334,18 +335,13 @@ static int detect_onnx_start(zm_plugin_t* plugin, zm_host_api_t* host, void* hos
     // Construct a per-instance session unless the shared engine or zm-infer owns inference.
     if (!ctx->engineReady && !ctx->remote && !ctx->modelPath.empty() && ctx->env) {
         try {
-            ctx->session = std::make_unique<Ort::Session>(
-                *ctx->env, ort_path(ctx->modelPath).c_str(), ctx->sessionOptions);
-
-            Ort::AllocatorWithDefaultOptions allocator;
-            auto inName = ctx->session->GetInputNameAllocated(0, allocator);
-            auto outName = ctx->session->GetOutputNameAllocated(0, allocator);
-            ctx->inputName = inName.get();
-            ctx->outputName = outName.get();
-
-            ZM_LOG_INFO("detect_onnx: loaded model '%s' (input='%s' output='%s' net=%d ep=%s)",
-                        ctx->modelPath.c_str(), ctx->inputName.c_str(),
-                        ctx->outputName.c_str(), ctx->net, ctx->ep.c_str());
+            const auto path = ort_path(ctx->modelPath);
+            Ort::SessionOptions options = ctx->sessionOptions.Clone();   // ReID keeps its own batch size
+            if (ctx->ep == "coreml") zm::detect::one_picture_at_a_time(*ctx->env, path.c_str(), options);
+            ctx->session = std::make_unique<Ort::Session>(*ctx->env, path.c_str(), options);
+            ctx->model = zm::detect::identify(*ctx->session, ctx->net, ctx->modelFormat);
+            ZM_LOG_INFO("detect_onnx: loaded model '%s' (%s net=%d ep=%s)", ctx->modelPath.c_str(),
+                        zm::detect::family_name(ctx->model.family), ctx->net, ctx->ep.c_str());
         } catch (const std::exception& e) {
             ZM_LOG_ERROR("detect_onnx: failed to load model '%s': %s (running as pass-through)",
                          ctx->modelPath.c_str(), e.what());
@@ -647,18 +643,16 @@ static void detect_onnx_on_frame(zm_plugin_t* plugin, const void* buf, size_t si
                 std::vector<zm::detect::Box> boxes;
                 if (!regions.empty()) {  // detect each mover's crop in one batched pass
                     auto rb = zm::detect::cuda_infer_nv12_batch(
-                        *ctx->session, ctx->inputName, ctx->outputName,
-                        g->plane_ptr[0], yp, g->plane_ptr[1], uvp, gw, gh,
-                        regions, ctx->net, ctx->confThreshold, ctx->classFilter);
+                        *ctx->session, ctx->model, g->plane_ptr[0], yp, g->plane_ptr[1], uvp, gw, gh,
+                        regions, ctx->confThreshold, ctx->classFilter);
                     boxes.insert(boxes.end(), rb.begin(), rb.end());
                 }
                 if (sweep) {  // occasional whole-frame pass for static objects
                     ctx->lastSweepUsec = hdr->pts_usec;
                     ctx->sweptOnce = true;
                     auto fb = zm::detect::cuda_infer_nv12(
-                        *ctx->session, ctx->inputName, ctx->outputName,
-                        g->plane_ptr[0], yp, g->plane_ptr[1], uvp, gw, gh,
-                        ctx->net, ctx->confThreshold, ctx->classFilter);
+                        *ctx->session, ctx->model, g->plane_ptr[0], yp, g->plane_ptr[1], uvp, gw, gh,
+                        ctx->confThreshold, ctx->classFilter);
                     boxes.insert(boxes.end(), fb.begin(), fb.end());
                 }
                 if (!boxes.empty()) boxes = zm::detect::merge_overlapping(boxes, 0.5f);
@@ -670,13 +664,12 @@ static void detect_onnx_on_frame(zm_plugin_t* plugin, const void* buf, size_t si
                 const float* d = zm::detect::cuda_preprocess_nv12(
                     g->plane_ptr[0], yp, g->plane_ptr[1], uvp, gw, gh, ctx->net, lb);
                 std::vector<zm::detect::Box> boxes;
-                if (d) boxes = zm::detect::InferenceEngine::get(ctx->modelPath, ctx->net)
+                if (d) boxes = zm::detect::InferenceEngine::get({ctx->modelPath, ctx->net, ctx->modelFormat})
                                    .infer(d, lb, ctx->confThreshold, ctx->classFilter);
                 publishBoxes(ctx, hdr, boxes, gw, gh);
             } else {
                 auto boxes = zm::detect::cuda_infer_nv12(
-                    *ctx->session, ctx->inputName, ctx->outputName,
-                    g->plane_ptr[0], yp, g->plane_ptr[1], uvp, gw, gh, ctx->net,
+                    *ctx->session, ctx->model, g->plane_ptr[0], yp, g->plane_ptr[1], uvp, gw, gh,
                     ctx->confThreshold, ctx->classFilter);
                 publishBoxes(ctx, hdr, boxes, gw, gh);
             }
@@ -735,39 +728,8 @@ static void detect_onnx_on_frame(zm_plugin_t* plugin, const void* buf, size_t si
         std::vector<float> input(static_cast<size_t>(3) * net * net);
         zm::detect::letterbox_rgb_to_chw(payload, lb, input.data());
 
-        Ort::MemoryInfo memInfo =
-            Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
-        std::array<int64_t, 4> inputShape{1, 3, net, net};
-        Ort::Value inputTensor = Ort::Value::CreateTensor<float>(
-            memInfo, input.data(), input.size(), inputShape.data(), inputShape.size());
-
-        const char* inputNames[] = {ctx->inputName.c_str()};
-        const char* outputNames[] = {ctx->outputName.c_str()};
-
-        auto outputs = ctx->session->Run(Ort::RunOptions{nullptr}, inputNames,
-                                         &inputTensor, 1, outputNames, 1);
-
-        const float* out = outputs[0].GetTensorData<float>();
-        auto shape = outputs[0].GetTensorTypeAndShapeInfo().GetShape();
-
-        // Only the YOLO26 NMS-free output [1, N, 6] is supported.
-        const int64_t lastDim = shape.empty() ? 0 : shape.back();
-        if (lastDim != 6) {
-            if (!ctx->warnedUnsupportedShape) {
-                ZM_LOG_WARN("detect_onnx: unsupported output shape; only NMS-free [1,N,6] supported");
-                ctx->warnedUnsupportedShape = true;
-            }
-            forwardFrame(ctx, buf, size);
-            return;
-        }
-
-        int num = 0;
-        if (shape.size() == 3)      num = static_cast<int>(shape[1]);
-        else if (shape.size() == 2) num = static_cast<int>(shape[0]);
-
-        std::vector<zm::detect::Box> boxes =
-            zm::detect::decode_nms_free(out, num, lb, ctx->confThreshold, ctx->classFilter);
-
+        const auto boxes = zm::detect::run_on_host(*ctx->session, ctx->model, input.data(), lb,
+                                                   ctx->confThreshold, ctx->classFilter, ctx->normalised);
         publishBoxes(ctx, hdr, boxes, w, h, payload);
     } catch (const std::exception& e) {
         ZM_LOG_ERROR("detect_onnx: inference error: %s", e.what());

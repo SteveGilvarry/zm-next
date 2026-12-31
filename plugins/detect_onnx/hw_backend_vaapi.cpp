@@ -27,7 +27,8 @@
 
 #if defined(ZM_WITH_VAAPI)
 
-#include "detect_postprocess.hpp"   // zm::detect::Letterbox / Box / decode_nms_free / letterbox_rgb_to_chw
+#include "detect_postprocess.hpp"   // zm::detect::Letterbox / Box / letterbox_rgb_to_chw
+#include "detect_session.hpp"       // zm::detect::identify / run_on_host
 #include <algorithm>
 #include <cstdlib>                  // getenv (ZM_MOTION_REGIONS opt-in, parity with CUDA)
 #include <cstring>
@@ -242,21 +243,19 @@ public:
 
     const char* name() const override { return "vaapi"; }
 
-    bool load_model(const std::string& path, int net) override {
-        model_ = path; net_ = net;
+    bool load_model(const zm::detect::ModelRef& model) override {
+        net_ = model.net;
         try {
             Ort::SessionOptions so;
             so.SetIntraOpNumThreads(1);
             so.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
             // CPU EP — works on every AMD/Intel box. See infer() for the OpenVINO seam.
             Ort::ThrowOnError(OrtSessionOptionsAppendExecutionProvider_CPU(so, /*use_arena=*/1));
-            session_ = std::make_unique<Ort::Session>(env_, model_.c_str(), so);
-
-            Ort::AllocatorWithDefaultOptions alloc;
-            in_name_  = session_->GetInputNameAllocated(0, alloc).get();
-            out_name_ = session_->GetOutputNameAllocated(0, alloc).get();
+            session_ = std::make_unique<Ort::Session>(env_, model.path.c_str(), so);
+            model_ = zm::detect::identify(*session_, net_, model.format);
             return true;
-        } catch (...) {
+        } catch (const std::exception& e) {
+            load_error_ = e.what();
             session_.reset();
             return false;
         }
@@ -396,45 +395,24 @@ public:
                                  const std::vector<int>& allow) override {
         if (!t.ptr || !session_) return {};
         try {
-            Ort::MemoryInfo mem = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
-            const int64_t shape[4] = {1, 3, net_, net_};
-            Ort::Value input = Ort::Value::CreateTensor<float>(
-                mem, static_cast<float*>(t.ptr),
-                static_cast<size_t>(3) * net_ * net_, shape, 4);
-
-            const char* in_names[]  = { in_name_.c_str() };
-            const char* out_names[] = { out_name_.c_str() };
-            auto outputs = session_->Run(Ort::RunOptions{nullptr},
-                                         in_names, &input, 1, out_names, 1);
-            if (outputs.empty()) return {};
-
-            float* out = outputs[0].GetTensorMutableData<float>();
-            auto info = outputs[0].GetTensorTypeAndShapeInfo();
-            auto dims = info.GetShape();
-            // Expect a YOLO26-style NMS-free [1 x num x 6] (or [num x 6]) tensor.
-            int num = 0;
-            if (dims.size() == 3) num = static_cast<int>(dims[1]);
-            else if (dims.size() == 2) num = static_cast<int>(dims[0]);
-            if (num <= 0) return {};
-
-            return zm::detect::decode_nms_free(out, num, t.lb, conf, allow);
+            return zm::detect::run_on_host(*session_, model_, static_cast<const float*>(t.ptr), t.lb, conf, allow, normalised_);
         } catch (...) {
             return {};
         }
     }
 
 private:
-    std::string model_;
+    zm::detect::DetectModel model_;
     int net_ = 640;
 
     Ort::Env env_{ORT_LOGGING_LEVEL_WARNING, "zm_vaapi"};
     std::unique_ptr<Ort::Session> session_;
-    std::string in_name_, out_name_;
 
     VppGraph motionVpp_;                 // surface -> small luma grid (VPP)
     VppGraph preVpp_;                    // surface -> net x net NV12 (VPP)
     std::vector<uint8_t> prevGrid_;      // per-instance motion state (host grid)
-    std::vector<float>   chw_;           // host CHW model input (see preprocess TODO)
+    std::vector<float>   chw_;           // host CHW picture (see preprocess TODO)
+    std::vector<float>   normalised_;    // the same as the model wants it, when that differs
 
     int ds_ = 8, thr_ = 25, minCells_ = 0;
 };

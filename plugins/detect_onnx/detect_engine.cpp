@@ -2,6 +2,7 @@
 
 #ifdef ZMP_WITH_CUDA
 
+#include "detect_session.hpp"
 #include <cuda_runtime.h>
 #include <array>
 #include <chrono>
@@ -9,7 +10,6 @@
 #include <cstdio>
 #include <map>
 #include <stdexcept>
-#include <utility>
 
 namespace zm::detect {
 
@@ -65,26 +65,23 @@ uint64_t profile_every() {
 
 }  // namespace
 
-InferenceEngine::InferenceEngine(const std::string& model, int net, int maxBatch, int maxWaitUs)
-    : env_(ORT_LOGGING_LEVEL_ERROR, "engine"), net_(net), maxBatch_(maxBatch), maxWaitUs_(maxWaitUs) {
+InferenceEngine::InferenceEngine(const ModelRef& model, int maxBatch, int maxWaitUs)
+    : env_(ORT_LOGGING_LEVEL_ERROR, "engine"), net_(model.net), maxBatch_(maxBatch), maxWaitUs_(maxWaitUs) {
     cudaSetDeviceFlags(cudaDeviceScheduleBlockingSync);   // CPU sleeps on GPU waits
     so_.SetIntraOpNumThreads(1);
     so_.SetGraphOptimizationLevel(ORT_ENABLE_ALL);
     OrtCUDAProviderOptions o{};
     apply_cuda_provider_tuning(o);
     so_.AppendExecutionProvider_CUDA(o);
-    sess_ = std::make_unique<Ort::Session>(env_, model.c_str(), so_);
-    Ort::AllocatorWithDefaultOptions a;
-    in_ = sess_->GetInputNameAllocated(0, a).get();
-    out_ = sess_->GetOutputNameAllocated(0, a).get();
+    sess_ = std::make_unique<Ort::Session>(env_, model.path.c_str(), so_);
+    model_ = identify(*sess_, net_, model.format);
 
     // Fail at load, where the caller (zm-infer's register, a worker's start) can
     // report it, not on the first batched Run. Requests from several cameras are
     // coalesced, so a model exported with a fixed batch size fails every Run of
-    // two or more (a dim of -1 or 0 is dynamic).
-    const auto inShape = sess_->GetInputTypeInfo(0).GetTensorTypeAndShapeInfo().GetShape();
-    if (maxBatch_ > 1 && !inShape.empty() && inShape[0] > 0)
-        throw std::runtime_error("model has a fixed batch size of " + std::to_string(inShape[0]) +
+    // two or more.
+    if (maxBatch_ > 1 && model_.batch > 0)
+        throw std::runtime_error("model has a fixed batch size of " + std::to_string(model_.batch) +
                                  "; the shared engine needs a dynamic-batch export");
 
     per_ = static_cast<size_t>(3) * net_ * net_;
@@ -115,19 +112,8 @@ InferenceEngine::~InferenceEngine() {
 void InferenceEngine::warmup() {
     if (cudaMemset(d_batch_, 0, per_ * maxBatch_ * sizeof(float)) != cudaSuccess)
         throw std::runtime_error("cudaMemset for the warm-up batch failed");
-    Ort::MemoryInfo cudaMem("Cuda", OrtArenaAllocator, 0, OrtMemTypeDefault);
-    for (int n = 1; n <= maxBatch_; ++n) {
-        const std::array<int64_t, 4> shp{n, 3, net_, net_};
-        Ort::Value t = Ort::Value::CreateTensor<float>(cudaMem, static_cast<float*>(d_batch_),
-                                                       per_ * n, shp.data(), shp.size());
-        Ort::IoBinding b(*sess_);
-        b.BindInput(in_.c_str(), t);
-        b.BindOutput(out_.c_str(), Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault));
-        sess_->Run(Ort::RunOptions{nullptr}, b);
-    }
-    const cudaError_t se = cudaDeviceSynchronize();
-    if (se != cudaSuccess)
-        throw std::runtime_error(std::string("warm-up failed: ") + cudaGetErrorString(se));
+    for (int n = 1; n <= maxBatch_; ++n)
+        run_on_device(*sess_, model_, static_cast<float*>(d_batch_), n);
 }
 
 std::vector<Box> InferenceEngine::infer(const float* d_chw, const Letterbox& lb, float conf,
@@ -226,39 +212,18 @@ void InferenceEngine::loop() {
             if (ce != cudaSuccess)
                 throw std::runtime_error(std::string("batch copy failed: ") + cudaGetErrorString(ce));
         }
-        // A device-to-device copy returns before it has run, and ONNX Runtime uses
-        // a stream of its own that is not ordered after it. Without this wait the
-        // model can read the previous batch.
-        const cudaError_t we = cudaStreamSynchronize(nullptr);
-        if (we != cudaSuccess)
-            throw std::runtime_error(std::string("batch copy failed: ") + cudaGetErrorString(we));
+        ready_on_device(model_, static_cast<float*>(d_batch_), N);   // also waits for the copies
         const auto t1 = std::chrono::steady_clock::now();
 
-        Ort::MemoryInfo cudaMem("Cuda", OrtArenaAllocator, 0, OrtMemTypeDefault);
-        const std::array<int64_t, 4> shp{N, 3, net_, net_};
-        Ort::Value t = Ort::Value::CreateTensor<float>(cudaMem, static_cast<float*>(d_batch_),
-                                                       per_ * N, shp.data(), shp.size());
-        Ort::IoBinding b(*sess_);
-        b.BindInput(in_.c_str(), t);
-        b.BindOutput(out_.c_str(), Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault));
-        sess_->Run(Ort::RunOptions{nullptr}, b);
-        const cudaError_t se = cudaDeviceSynchronize();
-        if (se != cudaSuccess)
-            throw std::runtime_error(std::string("cudaDeviceSynchronize failed: ") + cudaGetErrorString(se));
+        const auto outs = run_on_device(*sess_, model_, static_cast<float*>(d_batch_), N);
         runs_.fetch_add(1); items_.fetch_add(N);
         profile(N, backlog, host, t0, t1, std::chrono::steady_clock::now());
 
-        auto outs = b.GetOutputValues();
-        const float* od = outs.empty() ? nullptr : outs[0].GetTensorData<float>();
-        const auto shape = outs.empty() ? std::vector<int64_t>{} : outs[0].GetTensorTypeAndShapeInfo().GetShape();
-        const int rows = (shape.size() == 3 && shape.back() == 6) ? static_cast<int>(shape[1]) : 0;
-        for (int i = 0; i < N; ++i) {
-            std::vector<Box> boxes;
-            if (od && rows > 0)
-                boxes = decode_nms_free(od + static_cast<size_t>(i) * rows * 6, rows,
-                                        batch[i]->lb, batch[i]->conf, *batch[i]->allow);
-            batch[i]->prom.set_value(std::move(boxes));
-        }
+        // All of them before any answer, so that a bad output fails the whole batch.
+        std::vector<std::vector<Box>> boxes;
+        for (int i = 0; i < N; ++i)
+            boxes.push_back(decode_run(model_, outs, i, batch[i]->lb, batch[i]->conf, *batch[i]->allow));
+        for (int i = 0; i < N; ++i) batch[i]->prom.set_value(std::move(boxes[i]));
         } catch (...) {
             for (auto* r : batch) {
                 try { r->prom.set_exception(std::current_exception()); } catch (...) {}  // already satisfied
@@ -267,19 +232,18 @@ void InferenceEngine::loop() {
     }
 }
 
-InferenceEngine& InferenceEngine::get(const std::string& model, int net, int maxBatch, int maxWaitUs) {
+InferenceEngine& InferenceEngine::get(const ModelRef& model, int maxBatch, int maxWaitUs) {
     // Leaked on purpose: a process-wide singleton must NOT be destroyed at exit,
     // or its ORT/CUDA teardown races the driver shutdown (CUDA failure 4). The OS
     // reclaims everything at exit anyway.
     static std::mutex mm;
-    static auto* reg = new std::map<std::pair<std::string, int>, InferenceEngine*>();  // one per (model, input size)
+    static auto* reg = new std::map<ModelRef, InferenceEngine*>();
     std::lock_guard<std::mutex> lk(mm);
-    const auto key = std::make_pair(model, net);
-    if (auto it = reg->find(key); it != reg->end()) return *it->second;
+    if (auto it = reg->find(model); it != reg->end()) return *it->second;
     if (reg->size() >= kMaxModels)
         throw std::runtime_error("already " + std::to_string(reg->size()) + " models loaded (the limit)");
-    auto* e = new InferenceEngine(model, net, maxBatch, maxWaitUs);  // throws: nothing is registered
-    (*reg)[key] = e;
+    auto* e = new InferenceEngine(model, maxBatch, maxWaitUs);  // throws: nothing is registered
+    (*reg)[model] = e;
     return *e;
 }
 

@@ -34,7 +34,8 @@ int main(int argc, char** argv) {
     }
     if (model.empty()) { fprintf(stderr, "need --model (dynamic-batch onnx)\n"); return 2; }
 
-    InferenceEngine* shared = perThread ? nullptr : &InferenceEngine::get(model, net, maxb, waitus);
+    const ModelRef ref{model, net, ""};
+    InferenceEngine* shared = perThread ? nullptr : &InferenceEngine::get(ref, maxb, waitus);
     const Letterbox lb = compute_letterbox(net, net, net);
 
     std::atomic<long> total{0};
@@ -46,7 +47,7 @@ int main(int argc, char** argv) {
             // modelling the per-camera approach. Otherwise all share one engine.
             std::unique_ptr<InferenceEngine> local;
             InferenceEngine* eng = shared;
-            if (perThread) { local = std::make_unique<InferenceEngine>(model, net, 1, 0); eng = local.get(); }
+            if (perThread) { local = std::make_unique<InferenceEngine>(ref, 1, 0); eng = local.get(); }
             float* d = nullptr;
             if (cudaMalloc(&d, static_cast<size_t>(3) * net * net * sizeof(float)) != cudaSuccess) return;
             cudaMemset(d, 0, static_cast<size_t>(3) * net * net * sizeof(float));

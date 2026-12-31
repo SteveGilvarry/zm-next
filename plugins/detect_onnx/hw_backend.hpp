@@ -99,8 +99,10 @@ public:
     // when the inference daemon is unreachable). Set before load_model().
     virtual void set_event_sink(std::function<void(const std::string&)> /*sink*/) {}
 
-    // Load the detection model once (net = square input size, e.g. 640).
-    virtual bool load_model(const std::string& model_path, int net) = 0;
+    // Load the detection model, once. False when it can't be used; load_error() says
+    // why, if the backend knows.
+    virtual bool load_model(const zm::detect::ModelRef& model) = 0;
+    const std::string& load_error() const { return load_error_; }
 
     // Apply gate tunables; backends that have no gate ignore it. May be called
     // again between motion() calls to retune.
@@ -118,7 +120,8 @@ public:
     // False when the backend does not measure them.
     virtual bool motion_stats(MotionStats&) const { return false; }
 
-    // Preprocess a (crop of a) surface into a device CHW tensor. crop {0,0,0,0} =
+    // Preprocess a (crop of a) surface into a device CHW tensor, RGB 0..1: infer()
+    // converts it to whatever the model wants. crop {0,0,0,0} =
     // whole frame. Consume the tensor (infer) before the next preprocess on this thread.
     virtual DeviceTensor preprocess(const Surface& s, Region crop = {}) = 0;
 
@@ -126,6 +129,9 @@ public:
     // Callers want detect() in detect_run.hpp.
     virtual std::vector<Detection> infer(const DeviceTensor& t, float conf,
                                          const std::vector<int>& allow = {}) = 0;
+
+protected:
+    std::string load_error_;
 };
 
 // Build a backend by name: "cuda" today (when ZM_WITH_CUDA); "metal" / "openvino" /

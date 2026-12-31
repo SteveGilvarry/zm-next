@@ -6,6 +6,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <chrono>
+#include <mutex>
+#include <set>
 #include <stdexcept>
 #include <thread>
 #include <poll.h>
@@ -30,11 +32,11 @@ Letterbox lb_for(int net) {
 // A fake engine: one box whose fields echo what arrived, so the test can check
 // the tensor, letterbox, confidence and allow list crossed the wire intact.
 InferServer::InferFn echo_infer() {
-    return [](const std::string&, int net, const float* chw, const Letterbox& lb, float conf,
+    return [](const ModelRef& model, const float* chw, const Letterbox& lb, float conf,
               const std::vector<int>& allow) {
         Box b;
         b.x = chw[0];
-        b.y = chw[static_cast<size_t>(3) * net * net - 1];
+        b.y = chw[static_cast<size_t>(3) * model.net * model.net - 1];
         b.w = static_cast<float>(lb.src_w);
         b.h = static_cast<float>(lb.pad_y);
         b.confidence = conf;
@@ -44,16 +46,16 @@ InferServer::InferFn echo_infer() {
 }
 
 InferServer::LoadFn accept_models(std::atomic<int>* loads = nullptr) {
-    return [loads](const std::string& model, int, std::string& err) {
+    return [loads](const ModelRef& model, std::string& err) {
         if (loads) ++*loads;
-        if (model == "/missing.onnx") { err = "no such model"; return false; }
+        if (model.path == "/missing.onnx") { err = "no such model"; return false; }
         return true;
     };
 }
 
 RemoteInferClient::Config client_cfg(const std::string& path, int net = 32) {
     RemoteInferClient::Config c;
-    c.endpoint = path; c.model_path = "/models/yolo.onnx"; c.net = net;
+    c.endpoint = path; c.model = {"/models/yolo.onnx", net, ""};
     c.timeout_ms = 500; c.backoff_min_ms = 50; c.backoff_max_ms = 200;
     return c;
 }
@@ -147,7 +149,7 @@ TEST(InferRemote, SlowInferenceTimesOutAndReconnects) {
     const std::string path = sock_path("slow");
     std::atomic<bool> slow{true};
     InferServer srv({path, {}, "test", 0, nullptr}, accept_models(),
-                    [&](const std::string&, int, const float*, const Letterbox&, float, const std::vector<int>&) {
+                    [&](const ModelRef&, const float*, const Letterbox&, float, const std::vector<int>&) {
                         if (slow.load()) std::this_thread::sleep_for(std::chrono::milliseconds(300));
                         return std::vector<Box>(2);
                     });
@@ -177,7 +179,7 @@ TEST(InferRemote, EngineErrorDropsOneRequestAndKeepsTheConnection) {
     std::string reported;
     InferServer::Config sc{path, {}, "test", 0, [&](const std::string& e) { reported = e; }};
     InferServer srv(sc, accept_models(),
-                    [&](const std::string&, int, const float*, const Letterbox&, float, const std::vector<int>&) {
+                    [&](const ModelRef&, const float*, const Letterbox&, float, const std::vector<int>&) {
                         if (++calls == 1) throw std::runtime_error("CUDA failure 700");
                         return std::vector<Box>(1);
                     });
@@ -214,7 +216,7 @@ TEST(InferRemote, OtherUidsAndBadModelsAreRefused) {
     InferServer srv2({path2, {}, "test", 0, nullptr}, accept_models(), echo_infer());
     ASSERT_TRUE(srv2.start(err)) << err;
     auto cfg2 = client_cfg(path2);
-    cfg2.model_path = "/missing.onnx";
+    cfg2.model.path = "/missing.onnx";
     cfg2.on_state = [&](bool, const std::string& w) { why = w; };
     RemoteInferClient cli2(cfg2);
     EXPECT_FALSE(cli2.infer(chw.data(), lb_for(32), 0.5f, {}).has_value());
@@ -334,7 +336,7 @@ TEST(InferRemote, UnsafeModelPathsAndTooManyModelsAreRejected) {
     std::vector<float> chw(3 * 32 * 32, 0.f);
     auto try_model = [&](const std::string& model, std::string* why) {
         auto c = client_cfg(path);
-        c.model_path = model;
+        c.model.path = model;
         c.on_state = [why](bool, const std::string& w) { if (why) *why = w; };
         RemoteInferClient cli(c);
         return cli.infer(chw.data(), lb_for(32), 0.5f, {}).has_value();
@@ -355,11 +357,42 @@ TEST(InferRemote, UnsafeModelPathsAndTooManyModelsAreRejected) {
     srv.stop();
 }
 
+// model_format changes how the daemon reads the model, so it goes with the request and
+// two of them are two models. "auto" is the same as leaving it out.
+TEST(InferRemote, TheModelFormatReachesTheDaemon) {
+    const std::string path = sock_path("format");
+    std::mutex mu;
+    std::vector<std::string> loaded, ran;
+    InferServer srv(server_cfg(path),
+                    [&](const ModelRef& m, std::string&) {
+                        std::lock_guard<std::mutex> lk(mu);
+                        loaded.push_back(m.format);
+                        return true;
+                    },
+                    [&](const ModelRef& m, const float*, const Letterbox&, float, const std::vector<int>&) {
+                        std::lock_guard<std::mutex> lk(mu);
+                        ran.push_back(m.format);
+                        return std::vector<Box>{};
+                    });
+    std::string err;
+    ASSERT_TRUE(srv.start(err)) << err;
+    const std::vector<float> chw(3 * 32 * 32, 0.f);
+    for (const char* format : {"", "auto", "yolox"}) {
+        auto c = client_cfg(path);
+        c.model.format = format;
+        RemoteInferClient cli(c);
+        EXPECT_TRUE(cli.infer(chw.data(), lb_for(32), 0.5f, {}).has_value());
+    }
+    srv.stop();
+    EXPECT_EQ(ran, (std::vector<std::string>{"", "", "yolox"}));
+    EXPECT_EQ(std::set<std::string>(loaded.begin(), loaded.end()), (std::set<std::string>{"", "yolox"}));
+}
+
 TEST(InferRemote, ThrowingLoaderDoesNotTakeTheServerDown) {
     const std::string path = sock_path("throw");
     InferServer srv(server_cfg(path),
-                    [](const std::string& model, int, std::string&) -> bool {
-                        if (model == "/models/boom.onnx") throw std::bad_alloc();
+                    [](const ModelRef& model, std::string&) -> bool {
+                        if (model.path == "/models/boom.onnx") throw std::bad_alloc();
                         return true;
                     },
                     echo_infer());
@@ -367,7 +400,7 @@ TEST(InferRemote, ThrowingLoaderDoesNotTakeTheServerDown) {
     ASSERT_TRUE(srv.start(err)) << err;
     std::vector<float> chw(3 * 32 * 32, 0.f);
     auto bad = client_cfg(path);
-    bad.model_path = "/models/boom.onnx";
+    bad.model.path = "/models/boom.onnx";
     RemoteInferClient b(bad);
     EXPECT_FALSE(b.infer(chw.data(), lb_for(32), 0.5f, {}).has_value());
     RemoteInferClient ok(client_cfg(path));
@@ -381,7 +414,7 @@ TEST(InferRemote, InflightAndCompletedTrackTheEngine) {
     const std::string path = sock_path("inflight");
     std::atomic<bool> hold{true};
     InferServer srv(server_cfg(path), accept_models(),
-                    [&](const std::string&, int, const float*, const Letterbox&, float, const std::vector<int>&) {
+                    [&](const ModelRef&, const float*, const Letterbox&, float, const std::vector<int>&) {
                         while (hold.load()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
                         return std::vector<Box>{};
                     });
@@ -419,9 +452,9 @@ TEST(InferRemote, SubmitsLandInTheAllocatorsBufferWhichIsFreedAfter) {
     };
     cfg.host_free = [&](void* p) { ++frees; std::free(p); };
     InferServer srv(cfg, accept_models(),
-                    [&](const std::string&, int net, const float* chw, const Letterbox&, float, const std::vector<int>&) {
+                    [&](const ModelRef& model, const float* chw, const Letterbox&, float, const std::vector<int>&) {
                         const auto a = reinterpret_cast<uintptr_t>(chw);
-                        inside = a >= lo && a + static_cast<size_t>(3) * net * net * sizeof(float) <= hi;
+                        inside = a >= lo && a + static_cast<size_t>(3) * model.net * model.net * sizeof(float) <= hi;
                         Box b;
                         b.x = chw[0];
                         return std::vector<Box>{b};

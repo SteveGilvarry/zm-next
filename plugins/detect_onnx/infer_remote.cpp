@@ -313,22 +313,23 @@ void InferServer::serveSession(int fd) {
         }
         if (type == Msg::Register) {
             const json j = json::parse(bp, bp + n, nullptr, false);
-            const std::string model = j.is_object() ? j.value("model_path", std::string()) : "";
-            const int net = j.is_object() ? j.value("net", 0) : 0;
-            const auto key = std::make_pair(model, net);
-            std::string err = model_path_problem(model);
+            ModelRef model{"", 0, ""};
+            if (j.is_object())
+                model = {j.value("model_path", std::string()), j.value("net", 0), j.value("format", std::string())};
+            const int net = model.net;
+            std::string err = model_path_problem(model.path);
             if (err.empty() && (net < 32 || net > kMaxNet))
                 err = "net must be 32.." + std::to_string(kMaxNet);
             if (err.empty()) {
                 std::lock_guard<std::mutex> lk(models_mu_);
-                if (std::find(models_.begin(), models_.end(), key) == models_.end() &&
+                if (std::find(models_.begin(), models_.end(), model) == models_.end() &&
                     models_.size() >= cfg_.max_models)
                     err = "zm-infer already serves " + std::to_string(models_.size()) +
                           " models (its limit); refusing another";
             }
             if (err.empty()) {
                 try {
-                    if (!load_(model, net, err) && err.empty()) err = "model load failed";
+                    if (!load_(model, err) && err.empty()) err = "model load failed";
                 } catch (const std::exception& e) {
                     err = std::string("model load failed: ") + e.what();
                 } catch (...) {
@@ -338,13 +339,13 @@ void InferServer::serveSession(int fd) {
             json ack;
             if (err.empty()) {
                 std::lock_guard<std::mutex> lk(models_mu_);
-                auto it = std::find(models_.begin(), models_.end(), key);
+                auto it = std::find(models_.begin(), models_.end(), model);
                 if (it == models_.end()) {
                     if (models_.size() >= cfg_.max_models) {
                         err = "zm-infer already serves " + std::to_string(models_.size()) +
                               " models (its limit); refusing another";
                     } else {
-                        models_.push_back(key);
+                        models_.push_back(model);
                         it = models_.end() - 1;
                     }
                 }
@@ -368,7 +369,7 @@ void InferServer::serveSession(int fd) {
             std::string err;
             std::vector<Box> boxes;
             SubmitHead sh{};
-            std::pair<std::string, int> model;
+            ModelRef model;
             if (n < sizeof(sh)) {
                 err = "short submit";
             } else {
@@ -379,8 +380,8 @@ void InferServer::serveSession(int fd) {
                 }
                 const size_t floats = static_cast<size_t>(3) * sh.net * sh.net;
                 const size_t want = sizeof(sh) + sh.n_allow * sizeof(int32_t) + floats * sizeof(float);
-                if (model.first.empty()) err = "unknown model_id; register first";
-                else if (sh.net != model.second) err = "net does not match the registered model";
+                if (model.path.empty()) err = "unknown model_id; register first";
+                else if (sh.net != model.net) err = "net does not match the registered model";
                 else if (sh.n_allow > 4096 || n != want) err = "submit size mismatch";
             }
             if (err.empty()) {
@@ -402,7 +403,7 @@ void InferServer::serveSession(int fd) {
                 {
                     Counted::Guard<uint32_t> busy(inflight_);  // visible to the watchdog while it runs
                     try {
-                        boxes = infer_(model.first, model.second, chw, lb, sh.conf, allow);
+                        boxes = infer_(model, chw, lb, sh.conf, allow);
                     } catch (const std::exception& e) {
                         err = e.what();
                     } catch (...) {
@@ -491,7 +492,9 @@ bool RemoteInferClient::ensureConnected() {
     }
 
     setTimeout(cfg_.register_timeout_ms);
-    if (!send_json(fd_, Msg::Register, ++seq_, {{"model_path", cfg_.model_path}, {"net", cfg_.net}}) ||
+    json reg = {{"model_path", cfg_.model.path}, {"net", cfg_.model.net}};
+    if (!cfg_.model.format.empty() && cfg_.model.format != "auto") reg["format"] = cfg_.model.format;
+    if (!send_json(fd_, Msg::Register, ++seq_, reg) ||
         !recv_frame(fd_, h, body) || static_cast<Msg>(h.type) != Msg::RegisterAck) {
         fail("register: no answer from zm-infer");
         return false;
@@ -513,7 +516,7 @@ bool RemoteInferClient::ensureConnected() {
 
 std::optional<std::vector<Box>> RemoteInferClient::infer(const float* chw, const Letterbox& lb, float conf,
                                                          const std::vector<int>& allow) {
-    if (!chw || lb.net != cfg_.net || !ensureConnected()) { ++dropped_; return std::nullopt; }
+    if (!chw || lb.net != cfg_.model.net || !ensureConnected()) { ++dropped_; return std::nullopt; }
 
     SubmitHead sh{};
     sh.model_id = model_id_;

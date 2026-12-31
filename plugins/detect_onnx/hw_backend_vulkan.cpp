@@ -161,11 +161,12 @@ class VulkanBackend : public HwBackend {
 public:
     const char* name() const override { return "vulkan"; }
 
-    bool load_model(const std::string& path, int net) override {
-        net_ = net;
-        // ncnn-Vulkan YOLO head model. Convention: <path-without-ext>.ncnn.param/.bin
-        std::string base = path; auto dot=base.find_last_of('.'); if(dot!=std::string::npos) base=base.substr(0,dot);
+    bool load_model(const zm::detect::ModelRef& model) override {
+        net_ = model.net;
+        // ncnn-Vulkan YOLO head model; its own decoder, so model.format does not apply. Convention: <path-without-ext>.ncnn.param/.bin
+        std::string base = model.path; auto dot=base.find_last_of('.'); if(dot!=std::string::npos) base=base.substr(0,dot);
         modelOK_ = ncnnYolo_.load(base+".ncnn.param", base+".ncnn.bin");
+        if (!modelOK_) load_error_ = "no ncnn model at " + base + ".ncnn.param";
         return modelOK_;   // VkCtx is lazily init'd on the first frame (needs dims)
     }
 

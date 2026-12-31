@@ -14,7 +14,7 @@ struct FakeBackend : HwBackend {
     int held = 0;
     bool blind = false;
     const char* name() const override { return "fake"; }
-    bool load_model(const std::string&, int) override { return true; }
+    bool load_model(const zm::detect::ModelRef&) override { return true; }
     Surface acquire(uint64_t) override { ++held; Surface s; s.owner = this; s.width = 640; s.height = 480; return s; }
     void release(Surface& s) override { if (s.owner) --held; s.owner = nullptr; }
     std::vector<Region> motion(const Surface&) override { return {}; }

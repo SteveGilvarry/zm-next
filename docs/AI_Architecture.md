@@ -37,10 +37,12 @@ Real-time detectors (COCO AP / edge-friendliness):
   single output `[1, 300, 6]` (xyxy, conf, class_id); **postprocessing is just a
   confidence threshold** — no NMS, no anchor decode. Best deployment story for a
   C++ plugin, strong on edge/CPU. **Primary Tier-1 model.**
+  Its licence is AGPL-3.0 or a paid one from Ultralytics.
 - **YOLO11 / classic anchor-free** — output `[1, 84, 8400]`; needs transpose +
-  NMS. Supported as a secondary decode path for existing model zoos.
-- **RT-DETRv4 / D-FINE / DEIMv2** — highest AP, transformer-heavy, less CPU/edge
-  friendly. Optional high-accuracy EP on GPU boxes.
+  NMS. Not supported.
+- **D-FINE / RF-DETR** — transformers under Apache-2.0, no NMS. **YOLOX** — Apache-2.0,
+  convolutions only, needs NMS. All three are supported, see "Detector models" in
+  `Plugin_Config_Reference.md`; measured in `Performance.md`.
 
 Open-vocabulary (detect classes named in plain English, **no retraining**):
 - **YOLOE** ("real-time seeing anything": text / visual / prompt-free) and
@@ -138,7 +140,7 @@ which `WorkerLink` maps to `Event.DETECTION`. `bbox` is in pixels of the frame
 detection ran on, which is `frame_w`x`frame_h`. That is usually the sub stream,
 while the recording and live view are the main stream, so scale by
 `video_w / frame_w` and `video_h / frame_h` before drawing. Pipeline node cfg keys: `model_path`
-(YOLO26 ONNX; empty → pass-through), `input_size` (640), `conf_threshold` (0.25),
+(ONNX; empty → pass-through), `model_format` ("auto"), `input_size` (640), `conf_threshold` (0.25),
 `frame_width`/`frame_height` (decoder output dims), `ep` ("cpu"|"coreml"),
 `class_filter` (ids), `class_names` (default COCO-80), `stream_filter`. Export a
 model with `yolo export model=yolo26n.pt format=onnx` (NMS-free `[1,300,6]`).
