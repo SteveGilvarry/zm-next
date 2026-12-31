@@ -26,10 +26,10 @@ class LookClock {
 public:
     // False when it starts over. now() is the time of this look then.
     bool tick(double t) {
-        const bool back = t + ahead_ < now_, far = now_ - t - ahead_ > kLittle;
-        if (back) ahead_ = far ? 0 : now_ - t;
+        const bool back = t + ahead_ < now_, jumped = now_ - t - ahead_ > kLittle;
+        if (back) ahead_ = jumped ? 0 : now_ - t;
         now_ = t + ahead_;
-        return !(back && far);
+        return !(back && jumped);
     }
     double now() const { return now_; }
 

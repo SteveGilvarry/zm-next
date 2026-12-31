@@ -79,13 +79,13 @@ public:
         }
         const float share = static_cast<float>(1 - std::exp(-since / seconds_));
         const float limit = static_cast<float>(threshold);
-        int far = 0;
+        int off = 0;
         for (size_t i = 0; i < cur.size(); ++i) {
             const float d = static_cast<float>(cur[i]) - average_[i];
-            far += std::fabs(d) > limit;
+            off += std::fabs(d) > limit;
             average_[i] += d * share;
         }
-        return far > n ? far : n;
+        return off > n ? off : n;
     }
 
     // For motion::Movers: which samples of the last picture differ from the one before.

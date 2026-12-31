@@ -190,8 +190,8 @@ private:
     // something small, one edge is off. When the picture it got ended in the middle of an
     // object, that edge is, and often one next to it.
     static bool is_away(const Box& home, const Box& b, float pixel) {
-        const float far = std::max(kAwayPixels * pixel, kAwayShare * std::max(home.w, home.h));
-        const auto off = [far](float from, float to) { return std::abs(to - from) > far; };
+        const float limit = std::max(kAwayPixels * pixel, kAwayShare * std::max(home.w, home.h));
+        const auto off = [limit](float from, float to) { return std::abs(to - from) > limit; };
         return (off(home.x, b.x) && off(home.x + home.w, b.x + b.w)) || (off(home.y, b.y) && off(home.y + home.h, b.y + b.h));
     }
 

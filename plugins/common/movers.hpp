@@ -67,8 +67,8 @@ public:
         std::vector<CellBox> out;
         for (const CellBox& g : groups)
             if (g.fresh >= kFew && (g.changed >= large || std::any_of(before_.begin(), before_.end(), [&](const CellBox& b) {
-                    const int far = near(g, b);
-                    return g.minx <= b.maxx + far && b.minx <= g.maxx + far && g.miny <= b.maxy + far && b.miny <= g.maxy + far;
+                    const int reach = reach_of(g, b);
+                    return g.minx <= b.maxx + reach && b.minx <= g.maxx + reach && g.miny <= b.maxy + reach && b.miny <= g.maxy + reach;
                 })))
                 out.push_back(g);
         before_ = std::move(groups);
@@ -79,7 +79,7 @@ public:
 private:
     static constexpr int kNear = 4, kFew = 2;   // cells
     // Noise makes groups up to 3 cells long. Measured in docs/Performance.md.
-    static int near(const CellBox& a, const CellBox& b) {
+    static int reach_of(const CellBox& a, const CellBox& b) {
         const int size = std::min(std::max(a.maxx - a.minx, a.maxy - a.miny), std::max(b.maxx - b.minx, b.maxy - b.miny)) + 1;
         return std::max(kNear, 6 * (size - 3));
     }
