@@ -23,8 +23,7 @@ endif()
 target_include_directories(llm_event_review PRIVATE
     ${CMAKE_SOURCE_DIR}/core/include
     ${CMAKE_CURRENT_SOURCE_DIR}
-    # Reuse describe_vlm's pure HTTP/JSON helpers (vlm_client.hpp) verbatim.
-    ${CMAKE_SOURCE_DIR}/plugins/describe_vlm
+    ${CMAKE_SOURCE_DIR}/plugins/common
 )
 
 target_include_directories(llm_event_review PRIVATE ${SWSCALE_INCLUDE_DIRS})

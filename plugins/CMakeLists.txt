@@ -168,3 +168,27 @@ target_include_directories(test_stream_choice PRIVATE ${CMAKE_CURRENT_SOURCE_DIR
 target_link_libraries(test_stream_choice PRIVATE GTest::gtest_main)
 set_target_properties(test_stream_choice PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 add_test(NAME StreamChoiceTest COMMAND $<TARGET_FILE:test_stream_choice>)
+
+# The vision model client shared by describe_vlm and llm_event_review.
+add_executable(test_vision_format common/tests/test_vision_format.cpp)
+target_include_directories(test_vision_format PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/common)
+target_link_libraries(test_vision_format PRIVATE GTest::gtest_main nlohmann_json::nlohmann_json)
+set_target_properties(test_vision_format PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+add_test(NAME VisionFormatTest COMMAND $<TARGET_FILE:test_vision_format>)
+
+if(ZM_ALL_PLUGINS AND NOT WIN32)   # the fake server uses POSIX sockets
+    add_executable(test_vision_provider common/tests/test_vision_provider.cpp)
+    zm_link_system_curl(test_vision_provider)
+    add_executable(test_vision_plugins common/tests/test_vision_plugins.cpp)
+    target_compile_definitions(test_vision_plugins PRIVATE TEST_CMAKE_BINARY_DIR="${CMAKE_BINARY_DIR}")
+    target_link_libraries(test_vision_plugins PRIVATE ${CMAKE_DL_LIBS})
+    add_dependencies(test_vision_plugins describe_vlm llm_event_review)
+    foreach(_test test_vision_provider test_vision_plugins)
+        target_include_directories(${_test} PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/common ${CMAKE_SOURCE_DIR}/core/include)
+        target_link_libraries(${_test} PRIVATE zmcore GTest::gtest_main nlohmann_json::nlohmann_json)
+        set_target_properties(${_test} PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+    endforeach()
+    add_test(NAME VisionProviderTest COMMAND $<TARGET_FILE:test_vision_provider>)
+    add_test(NAME VisionPluginsTest COMMAND $<TARGET_FILE:test_vision_plugins>)
+endif()
