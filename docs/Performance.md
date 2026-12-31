@@ -215,7 +215,7 @@ most 3 s.
 **Parked cars close together look like one car that jumps.** The detector finds now one of them, now a part of one, now two as
 one, and each time the box is somewhere else. So where a vehicle was found in `confirm_looks` pictures without moving,
 a vehicle counts only when it goes on the same way: two steps within 2 s, or a little further in each of three pictures, and
-not to a place it was in before. This is only for vehicles; people count as before. It needs about 3 looks a second. With
+not to a place it was in before. This goes for everything but people, who count as before. It needs about 3 looks a second. With
 fewer a car is gone before its second step, so the first jump still counts there. Three boxes that happen to lie in a
 line can still pass for a car that drives by.
 
