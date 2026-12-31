@@ -5,6 +5,8 @@
 // same place whenever something else moves. So an object counts once it has been found
 // in a few looks at the picture and has moved. A person also counts without moving, once
 // they have been there for a few seconds: missing somebody is worse than a false alarm.
+// Where a car is parked, a box that jumps is not yet a car that moves: the detector takes
+// its neighbour, or a part of it, for the same car. There it has to go on the same way.
 // Until then the detections are marked `tentative` and raise no alarm. Something very
 // small in the picture never counts, except a person who has moved: up close, the
 // detector takes a post for one.
@@ -35,6 +37,7 @@ public:
     void start_over() {
         things_.clear();
         stood_.clear();
+        parked_.clear();
     }
 
     // One look at time `t` found `boxes`, `kinds[i]` naming boxes[i]. Returns which of
@@ -50,15 +53,18 @@ public:
         const double before = clock_.now();
         if (!clock_.tick(t)) {   // a looping file, or the camera reconnected
             forget([](const Thing&) { return true; });
-            for (Stood& s : stood_) s.last = clock_.now();
+            for (Place& s : stood_) s.last = clock_.now();
+            for (Place& p : parked_) p.last = clock_.now();
         }
         t = clock_.now();
         // The gate was shut before some looks. The time between looks is that of the others.
         const double gap = t - before, usual = std::min(gap, gap_);
         gap_ = gap;
+        pace_ = std::min(gap, 1.05 * pace_);
         const float reach = std::clamp(kSpeed * static_cast<float>(usual), kReach, kFarthest);
         forget([&](const Thing& o) { return t - o.last > forget_; });
-        stood_.erase(std::remove_if(stood_.begin(), stood_.end(), [t](const Stood& s) { return t - s.last > kStoodFor; }), stood_.end());
+        for (auto* places : {&stood_, &parked_})
+            places->erase(std::remove_if(places->begin(), places->end(), [t](const Place& p) { return t - p.last > kStoodFor; }), places->end());
 
         // The closest pairs first, each box and each thing once.
         std::vector<std::tuple<float, size_t, size_t>> pairs;
@@ -82,20 +88,24 @@ public:
 
         std::vector<Thing> fresh;
         for (size_t i = 0; i < boxes.size(); ++i) {
-            Thing& o = found[i] ? *found[i] : fresh.emplace_back(Thing{same_thing(kinds[i]), boxes[i], boxes[i], {}, t});
+            Thing& o = found[i] ? *found[i] : fresh.emplace_back(Thing{same_thing(kinds[i]), boxes[i], boxes[i], {}, t, t});
+            o.before[0] = o.before[1];
+            o.before[1] = {o.box, o.last};
             o.box = boxes[i];
             o.last = t;
             o.missed = 0;
             o.still = i < still.size() && still[i];
             o.small = std::max(o.box.w, o.box.h) < kSmall * side;
             if (const Box* p = part_of(o.box, parts)) o.part = *p;
-            o.moved = o.moved || is_away(o.home, o.box, pixel);
+            if (!o.moved && is_away(o.home, o.box, pixel)) step(o, pixel);
             ++o.looks;
-            const float share = 1.0f / static_cast<float>(++o.found);
+            ++o.found;
+            const float share = 1.0f / static_cast<float>(++o.found_home);
             o.home.x += share * (o.box.x - o.home.x);
             o.home.y += share * (o.box.y - o.home.y);
             o.home.w += share * (o.box.w - o.home.w);
             o.home.h += share * (o.box.h - o.home.h);
+            if (!o.moved && o.found_home >= looks_) park(o);
             o.had_its_turn = stood_there(o);
             if (o.found >= looks_ && !o.sure && (!o.small || (o.kind == "person" && o.moved)))
                 o.sure = o.moved ? 3 * o.found >= o.looks
@@ -124,24 +134,29 @@ public:
     }
 
 private:
+    struct Seen { Box box; double at = -1e18; };
     struct Thing {
         std::string kind;
-        Box home;             // where it has been so far, on average
+        Box home;             // where it has been since it was last somewhere else, on average
         Box box;              // where it was last seen
         Box part;             // of the picture, that it was found in
         double first = 0;     // seen
+        double since = 0;     // at `home`
         double last = 0;
         int found = 0;        // in this many looks
+        int found_home = 0;   // of them at `home`
         int looks = 0;        // of this many at where it is
         int missed = 0;       // looks since
         bool moved = false;
         bool still = false;
         bool small = false;   // when last seen
         bool sure = false;    // it counts
-        bool had_its_turn = false;   // see Stood
+        bool had_its_turn = false;   // see stood_
+        Seen before[2] = {};         // the last two times it was found
+        std::vector<Box> been{};     // its homes before this one
+        float way[4] = {};           // how far each edge went when it last left one
     };
-    // Somebody counted here for standing there, was never seen to move, and was gone.
-    struct Stood { Box home; double last; };
+    struct Place { std::string kind; Box home; double last; };
 
     static constexpr float kReach = 1.5f;       // how far it can go between looks, in its own sizes
     static constexpr float kSpeed = 5;          // or this far in a second
@@ -155,6 +170,12 @@ private:
     static constexpr float kSmall = 1.0f / 36;  // of `side`: 30 pixels in 1080p
     static constexpr float kSamePlace = 0.6f;   // overlap
     static constexpr double kStoodFor = 600;    // seconds without a find there that forget the place
+    static constexpr double kNextStep = 2;      // seconds until something that really moves goes on
+    static constexpr float kCreeps = 0.1f;      // detector pixels from one look to the next that are no accident twice
+    static constexpr double kFewLooks = 0.35;   // seconds between looks that leave no time to see it go on
+    static constexpr float kNextToIt = 0.5f;    // covered: a parked car, or a part of it
+    static constexpr float kItsPlace = 0.8f;    // covered: the same car
+    static constexpr size_t kHomes = 16;        // of one thing
 
     bool unsure(const Thing& o) const {
         return !o.sure && !o.still && (!o.small || o.kind == "person") && (o.found < looks_ || (o.kind == "person" && !o.had_its_turn && clock_.now() - o.first < kAsks));
@@ -163,17 +184,71 @@ private:
     // goes, one alarm for it is enough. Somebody who walks up to the same place moves, and
     // somebody who works there is still there each time the detector looks.
     bool stood_there(const Thing& o) {
-        for (Stood& s : stood_)
+        for (Place& s : stood_)
             if (o.kind == "person" && iou(s.home, o.home) >= kSamePlace) {
                 s.last = clock_.now();
                 return true;
             }
         return false;
     }
+    // It isn't at `home` any more. Has it moved, or was that another parked car?
+    void step(Thing& o, float pixel) {
+        const float way[4] = {o.box.x - o.home.x, o.box.y - o.home.y, o.box.x + o.box.w - o.home.x - o.home.w, o.box.y + o.box.h - o.home.y - o.home.h};
+        if (looks_ < 3 || o.kind == "person" || pace_ > kFewLooks || !(is_parked(o.kind, o.home) || is_parked(o.kind, o.box))) {
+            o.moved = true;
+        } else {
+            float same_way = 0;   // as the last time
+            for (int k = 0; k < 4; ++k) same_way += way[k] * o.way[k];
+            const bool back = std::any_of(o.been.begin(), o.been.end(), [&](const Box& b) { return !is_away(b, o.box, pixel); });
+            o.moved = !back && ((same_way > 0 && clock_.now() - o.since < kNextStep) || went_steadily(o, way, kCreeps * pixel));
+            for (int k = 0; k < 4; ++k) o.way[k] = back ? 0 : way[k];
+        }
+        if (o.been.size() == kHomes) o.been.erase(o.been.begin());
+        o.been.push_back(o.home);
+        if (!o.moved) {
+            o.home = o.box;
+            o.found_home = 0;
+            o.since = clock_.now();
+            return;
+        }
+        // It was only waiting there. That says nothing about the next one.
+        const auto was_its = [&](const Place& p) {
+            return p.kind == o.kind && std::any_of(o.been.begin(), o.been.end(), [&](const Box& b) { return covers(p.home, b) >= kItsPlace; });
+        };
+        parked_.erase(std::remove_if(parked_.begin(), parked_.end(), was_its), parked_.end());
+    }
+    // Slower than a step from look to look: both edges went that way in the last two of them.
+    bool went_steadily(const Thing& o, const float (&way)[4], float least) const {
+        if (clock_.now() - o.before[0].at >= kNextStep) return false;
+        const bool up = std::min(std::abs(way[1]), std::abs(way[3])) >= std::min(std::abs(way[0]), std::abs(way[2]));   // or down
+        const auto went = [&](const Box& a, const Box& b) {
+            const float first = up ? b.y - a.y : b.x - a.x, second = up ? b.y + b.h - a.y - a.h : b.x + b.w - a.x - a.w;
+            return std::copysign(1.0f, way[up]) * first >= least && std::copysign(1.0f, way[2 + up]) * second >= least;
+        };
+        return went(o.before[0].box, o.before[1].box) && went(o.before[1].box, o.box);
+    }
+    void park(const Thing& o) {
+        if (o.kind == "person") return;
+        bool known = false;
+        for (Place& p : parked_)
+            if (p.kind == o.kind && iou(p.home, o.home) >= kSamePlace) {
+                p.last = clock_.now();
+                known = true;
+            }
+        if (!known) parked_.push_back({o.kind, o.home, clock_.now()});
+    }
+    bool is_parked(const std::string& kind, const Box& b) const {
+        return std::any_of(parked_.begin(), parked_.end(), [&](const Place& p) { return p.kind == kind && covers(p.home, b) >= kNextToIt; });
+    }
+    // The share of the smaller one that the other covers.
+    static float covers(const Box& a, const Box& b) {
+        const float w = std::min(a.x + a.w, b.x + b.w) - std::max(a.x, b.x), h = std::min(a.y + a.h, b.y + b.h) - std::max(a.y, b.y);
+        return w > 0 && h > 0 ? w * h / std::min(a.w * a.h, b.w * b.h) : 0;
+    }
     template <class F>
     void forget(F which) {
         for (const Thing& o : things_)
-            if (which(o) && o.sure && !o.moved && o.missed > kMisses) stood_.push_back({o.home, o.last});
+            if (which(o) && o.sure && !o.moved && o.missed > kMisses) stood_.push_back({o.kind, o.home, o.last});
         things_.erase(std::remove_if(things_.begin(), things_.end(), which), things_.end());
     }
 
@@ -210,8 +285,10 @@ private:
     double forget_;   // seconds without it that end it in any case
     LookClock clock_;
     double gap_ = 1e18;   // between the last two looks
+    double pace_ = 1e18;  // between looks while there are any: pauses hardly count
     std::vector<Thing> things_;
-    std::vector<Stood> stood_;
+    std::vector<Place> stood_;    // where somebody counted for standing there, was never seen to move, and was gone
+    std::vector<Place> parked_;   // where a vehicle was found again and again without moving
 };
 
 }  // namespace zm::gate
