@@ -212,6 +212,31 @@ somebody passes it: a place where someone counted without ever moving, and then 
 nothing moved, the place has not had its turn. So somebody who works in one spot counts again each time they move, after at
 most 3 s.
 
+**Parked cars close together look like one car that jumps.** The detector finds now one of them, now a part of one, now two as
+one, and each time the box is somewhere else. So where a vehicle was found in `confirm_looks` pictures without moving,
+a vehicle counts only when it goes on the same way: two steps within 2 s, or a little further in each of three pictures, and
+not to a place it was in before. This is only for vehicles; people count as before. It needs about 3 looks a second. With
+fewer a car is gone before its second step, so the first jump still counts there. Three boxes that happen to lie in a
+line can still pass for a car that drives by.
+
+Measured with `hw` `cuda`, 5 looks a second and `confirm_looks` 3, on the clips and films of
+[Who the motion gate sees](#who-the-motion-gate-sees), before / now:
+
+| | D-FINE S | YOLOX S |
+|---|---|---|
+| False events, eight clips of 5 minutes without people | 2 / 1 | 4 / 4 |
+| Visits recorded at the bus stop, of 36 | 36 / 36 | 36 / 36 |
+| Visits recorded in the car park, of 21 | 21 / 21 | 21 / 21 |
+| Vehicles recorded, of 22: clean, day, night, sub | 22 / 22 each | 22 / 22, 22 / 22, 21 / 21, 22 / 22 |
+| Vehicles recorded, of 22: far | 21 / 20 | 21 / 21 |
+
+The event that is gone was a truck reported now in one place and now in another, on the night clip with noise added. Of the 216
+times that a film is recorded before and now, the vehicle counts later in 40, by 3.8 s at most, except for one car.
+
+That car stands for 18 s and rolls in the last second. The old rule often counted it while it stood, because its box
+jumped to a part of the car and back. Now it can count up to 15 s later. **In one film it is no longer recorded**: at half size
+("far"), with D-FINE S. The detector never saw it roll there, and the jump that counted before came 9 s after the last look.
+
 **One visit at a time.** The clips are too busy to show what happens on an empty street. So each annotated person or
 vehicle was cut out along their boxes and laid over a picture of the empty scene, with 10 s of nothing
 before. Many of the 168 films are short: of the 69 of people who hardly move, 55 last less than 3.5 s, and
