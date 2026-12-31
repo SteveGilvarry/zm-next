@@ -46,8 +46,5 @@ set_target_properties(describe_vlm PROPERTIES
 
 target_compile_options(describe_vlm PRIVATE "-fvisibility=hidden")
 
-# Unit tests for the pure helpers.
-add_subdirectory(tests)
-
 # System curl: -lcurl from the pinned macOS SDK, CURL::libcurl elsewhere (cmake/AppleSdk.cmake).
 zm_link_system_curl(describe_vlm)

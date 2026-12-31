@@ -3,9 +3,10 @@
 //
 // A pass-through PROCESS plugin that performs VLM (vision-language model) scene
 // understanding. It periodically sends the latest decoded RGB24 frame to a
-// shared, OpenAI-compatible VLM server (e.g. llama.cpp's llama-server or Ollama
-// running Moondream / Qwen2.5-VL) and publishes the natural-language description
-// as an event.
+// vision model server and publishes the natural-language description as an event.
+// By default that is a local OpenAI-compatible server (e.g. llama.cpp's
+// llama-server or Ollama running Moondream / Qwen2.5-VL); the "provider" setting
+// can name a cloud company instead (see plugins/common/vision_provider.hpp).
 //
 // The heavy model lives in an external server; this plugin is a thin async HTTP
 // client. The HTTP call happens on a background thread so the pipeline thread is
@@ -23,6 +24,7 @@
 #include <cstdint>
 #include <cstring>
 #include <deque>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -32,7 +34,8 @@
 #include <nlohmann/json.hpp>
 
 #include "zm_plugin.h"
-#include "vlm_client.hpp"
+#include "base64.hpp"
+#include "vision_provider.hpp"
 #include "image_encode.hpp"
 #include "on_demand.hpp"
 
@@ -69,8 +72,7 @@ struct DescribeVlmCtx {
     // Configuration
     int frameWidth = 0;
     int frameHeight = 0;
-    std::string serverUrl = "http://localhost:8080/v1/chat/completions";
-    std::string model = "moondream";
+    std::unique_ptr<zm::vision::IVisionProvider> provider;
     std::string prompt =
         "Describe what is happening in this security camera image in one sentence.";
     double intervalSec = 10.0;            // in trigger mode: the min gap (cooldown) between describes
@@ -115,67 +117,26 @@ struct DescribeVlmCtx {
 // zm::img::encode_rgb24_to_jpeg.
 
 // ---------------------------------------------------------------------------
-// HTTP helper (libcurl)
-// ---------------------------------------------------------------------------
-static size_t curl_write_cb(char* ptr, size_t size, size_t nmemb, void* userdata) {
-    auto* buf = static_cast<std::string*>(userdata);
-    buf->append(ptr, size * nmemb);
-    return size * nmemb;
-}
-
-// POST the request body to `url`. Returns true and fills `response` on success
-// (HTTP 2xx).
-static bool http_post_json(const std::string& url, const std::string& body,
-                           std::string& response) {
-    CURL* curl = curl_easy_init();
-    if (!curl) return false;
-
-    response.clear();
-    struct curl_slist* headers = nullptr;
-    headers = curl_slist_append(headers, "Content-Type: application/json");
-
-    curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
-    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
-    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body.c_str());
-    curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, (long)body.size());
-    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, curl_write_cb);
-    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response);
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 60L);
-    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 10L);
-
-    CURLcode rc = curl_easy_perform(curl);
-    long httpCode = 0;
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &httpCode);
-
-    curl_slist_free_all(headers);
-    curl_easy_cleanup(curl);
-
-    if (rc != CURLE_OK) {
-        ZM_LOG_ERROR("describe_vlm: curl error: %s", curl_easy_strerror(rc));
-        return false;
-    }
-    if (httpCode < 200 || httpCode >= 300) {
-        ZM_LOG_ERROR("describe_vlm: HTTP %ld from VLM server", httpCode);
-        return false;
-    }
-    return true;
-}
-
-// ---------------------------------------------------------------------------
 // Inference cycle
 // ---------------------------------------------------------------------------
-// JSON schema for structured scene answers (json_output mode).
+// JSON schema for structured scene answers (json_output mode). The cloud
+// companies' strict modes want every property required and no others allowed.
 static const char* kSceneSchema =
     R"({"type":"object","properties":{"description":{"type":"string"},)"
     R"("threat_level":{"type":"string","enum":["LOW","MEDIUM","HIGH"]},)"
-    R"("confidence":{"type":"number"}},"required":["description","threat_level"]})";
+    R"("confidence":{"type":"number"}},"required":["description","threat_level","confidence"],)"
+    R"("additionalProperties":false})";
+
+// Longest wait between retries. The next describe is never far off.
+static constexpr std::chrono::seconds kMaxRetryWait{15};
 
 // Publish the result of a describe_now that could not produce a description.
 static void publish_on_demand_failure(DescribeVlmCtx* ctx, const zm::ondemand::Request& req,
                                       const std::string& error) {
     json evt;
     evt["type"] = "description";
-    evt["model"] = ctx->model;
+    evt["model"] = ctx->provider->model();
+    evt["provider"] = ctx->provider->provider_id();
     if (req.has_stream) evt["stream_id"] = req.stream_id;
     zm::ondemand::tag(evt, req, false, error);
     if (ctx->host && ctx->host->publish_evt) ctx->host->publish_evt(ctx->hostCtx, evt.dump().c_str());
@@ -191,6 +152,7 @@ static bool run_inference_cycle(DescribeVlmCtx* ctx, const zm::ondemand::Request
         if (req) publish_on_demand_failure(ctx, *req, why);
         return false;
     };
+    if (!ctx->provider->problem().empty()) return fail(ctx->provider->problem());   // logged at start
     const std::string prompt = (req && req->args.contains("prompt") && req->args["prompt"].is_string() &&
                                 !req->args["prompt"].get<std::string>().empty())
                                    ? req->args["prompt"].get<std::string>()
@@ -220,56 +182,49 @@ static bool run_inference_cycle(DescribeVlmCtx* ctx, const zm::ondemand::Request
     }
 
     const uint64_t newestPts = picked.back().pts;
-    std::vector<vlm::ReqFrame> reqs;
-    reqs.reserve(picked.size());
+    zm::vision::Request ask;
+    ask.instructions = prompt;
+    ask.max_tokens = ctx->maxTokens;
+    if (ctx->jsonOutput) ask.schema = json::parse(kSceneSchema);
+    ask.pictures.reserve(picked.size());
     for (const auto& f : picked) {
         if (f.w <= 0 || f.h <= 0 || f.rgb.size() < size_t(f.w) * size_t(f.h) * 3) continue;
         std::vector<uint8_t> jpeg;
         if (!zm::img::encode_rgb24_to_jpeg(f.rgb.data(), f.w, f.h, jpeg)) continue;
-        vlm::ReqFrame rf;
-        rf.jpeg_base64 = vlm::base64_encode(jpeg.data(), jpeg.size());
+        zm::vision::Picture pic;
+        pic.jpeg_base64 = zm::b64::encode(jpeg);
         if (picked.size() > 1) {
             // Relative timestamp caption (newest = 0.0s) for temporal grounding.
             const double dt = (static_cast<double>(f.pts) - static_cast<double>(newestPts)) / 1e6;
             char cap[48];
             std::snprintf(cap, sizeof(cap), "Frame at t=%+.1fs:", dt);
-            rf.caption = cap;
+            pic.caption = cap;
         }
-        reqs.push_back(std::move(rf));
+        ask.pictures.push_back(std::move(pic));
     }
-    if (reqs.empty()) {
+    if (ask.pictures.empty()) {
         ZM_LOG_ERROR("describe_vlm: no encodable frame for inference");
         return fail("no encodable frame (set frame_width/frame_height)");
     }
 
-    const std::string schema = ctx->jsonOutput ? std::string(kSceneSchema) : std::string();
-    std::string body = vlm::build_chat_request_json_multi(ctx->model, prompt, reqs,
-                                                          ctx->maxTokens, schema);
-
-    std::string response;
-    if (!http_post_json(ctx->serverUrl, body, response)) {
-        // http_post_json already logged the error.
-        return fail("VLM server request failed (" + ctx->serverUrl + ")");
+    const auto answer = ctx->provider->ask(ask, req ? std::chrono::seconds(0) : kMaxRetryWait);
+    if (!answer.ok()) {
+        if (!req && !answer.logged) ZM_LOG_WARN("describe_vlm: %s", answer.error.c_str());
+        return fail(answer.error);
     }
 
-    // Structured (json_output) → pull description/threat_level/confidence; else plain text.
-    std::string text, threatLevel;
+    // Structured (json_output): description, threat_level and confidence. A model
+    // that answered in plain text still gave a description.
+    std::string text = answer.text, threatLevel;
     double sceneConfidence = -1.0;
-    if (ctx->jsonOutput) {
-        auto j = vlm::parse_structured_response(response);
-        if (j.is_object()) {
-            text = j.value("description", std::string());
-            threatLevel = j.value("threat_level", std::string());
-            if (j.contains("confidence") && j["confidence"].is_number())
-                sceneConfidence = j["confidence"].get<double>();
-        }
-        if (text.empty()) text = vlm::parse_chat_response_text(response);  // fallback
-    } else {
-        text = vlm::parse_chat_response_text(response);
+    if (answer.data.is_object()) {
+        text = answer.data.value("description", std::string());
+        threatLevel = answer.data.value("threat_level", std::string());
+        sceneConfidence = answer.data.value("confidence", -1.0);
     }
     if (text.empty()) {
-        ZM_LOG_ERROR("describe_vlm: failed to parse VLM response");
-        return fail("could not parse the VLM response");
+        if (!req) ZM_LOG_WARN("describe_vlm: the answer had no description");
+        return fail("the answer had no description");
     }
 
     // Publish the description event.
@@ -278,10 +233,11 @@ static bool run_inference_cycle(DescribeVlmCtx* ctx, const zm::ondemand::Request
     evt["text"] = text;
     evt["prompt"] = prompt;
     if (req) zm::ondemand::tag(evt, *req, true);
-    evt["model"] = ctx->model;
+    evt["model"] = ctx->provider->model();
+    evt["provider"] = ctx->provider->provider_id();
     evt["stream_id"] = streamId;
     evt["pts_usec"] = ptsUsec;
-    evt["frames"] = static_cast<int>(reqs.size());
+    evt["frames"] = static_cast<int>(ask.pictures.size());
     // Structured scene fields (json_output mode). `scene_confidence` is kept
     // distinct from the detection `confidence` set from the trigger below.
     if (!threatLevel.empty()) evt["threat_level"] = threatLevel;
@@ -393,6 +349,9 @@ static int describe_vlm_start(zm_plugin_t* plugin, zm_host_api_t* host,
 
     zm_plugin_set_log_context(host, host_ctx);
 
+    zm::vision::Settings vs;
+    vs.plugin = "describe_vlm";
+    vs.local_model = "moondream";
     if (json_cfg) {
         try {
             auto j = json::parse(json_cfg);
@@ -404,8 +363,13 @@ static int describe_vlm_start(zm_plugin_t* plugin, zm_host_api_t* host,
             ctx->maxTokens = j.value("max_tokens", 128);
             ctx->frameWidth = j.value("frame_width", 0);
             ctx->frameHeight = j.value("frame_height", 0);
-            ctx->serverUrl = j.value("server_url", ctx->serverUrl);
-            ctx->model = j.value("model", ctx->model);
+            vs.provider = j.value("provider", vs.provider);
+            vs.server_url = j.value("server_url", vs.server_url);
+            vs.model = j.value("model", vs.model);
+            vs.api_key = j.value("api_key", vs.api_key);
+            vs.api_key_file = j.value("api_key_file", vs.api_key_file);
+            vs.api_key_env = j.value("api_key_env", vs.api_key_env);
+            vs.allow_data_collection = j.value("allow_data_collection", vs.allow_data_collection);
             ctx->prompt = j.value("prompt", ctx->prompt);
             ctx->intervalSec = j.value("interval_sec", ctx->intervalSec);
             if (j.contains("stream_filter") && j["stream_filter"].is_array()) {
@@ -427,8 +391,12 @@ static int describe_vlm_start(zm_plugin_t* plugin, zm_host_api_t* host,
 
     plugin->instance = ctx;
 
-    // libcurl global init (idempotent enough for our single-plugin use).
+    // Never undone on stop: curl_global_cleanup() is process-wide, and another
+    // plugin may still be using curl.
     curl_global_init(CURL_GLOBAL_DEFAULT);
+    ctx->provider = zm::vision::make_provider(std::move(vs));
+    if (!ctx->provider->problem().empty())
+        ZM_LOG_ERROR("describe_vlm: %s; nothing will be described", ctx->provider->problem().c_str());
 
     // Trigger state (always created; the worker waits on its cv). In trigger mode
     // (trigger_types set) subscribe to the host event bus so detections from an
@@ -444,12 +412,14 @@ static int describe_vlm_start(zm_plugin_t* plugin, zm_host_api_t* host,
     ctx->worker = std::thread(worker_loop, ctx);
 
     if (ctx->triggerTypes.empty()) {
-        ZM_LOG_INFO("describe_vlm started (server=%s, model=%s, interval=%.1fs, mode=fixed-interval)",
-                    ctx->serverUrl.c_str(), ctx->model.c_str(), ctx->intervalSec);
+        ZM_LOG_INFO("describe_vlm started (provider=%s, server=%s, model=%s, interval=%.1fs, mode=fixed-interval)",
+                    ctx->provider->provider_id().c_str(), ctx->provider->address().c_str(),
+                    ctx->provider->model().c_str(), ctx->intervalSec);
     } else {
         std::string ts; for (auto& t : ctx->triggerTypes) ts += (ts.empty()?"":",") + t;
-        ZM_LOG_INFO("describe_vlm started (server=%s, model=%s, mode=triggered on [%s], cooldown=%.1fs)",
-                    ctx->serverUrl.c_str(), ctx->model.c_str(), ts.c_str(), ctx->intervalSec);
+        ZM_LOG_INFO("describe_vlm started (provider=%s, server=%s, model=%s, mode=triggered on [%s], cooldown=%.1fs)",
+                    ctx->provider->provider_id().c_str(), ctx->provider->address().c_str(),
+                    ctx->provider->model().c_str(), ts.c_str(), ctx->intervalSec);
     }
     return 0;
 }
@@ -464,6 +434,7 @@ static void describe_vlm_stop(zm_plugin_t* plugin) {
     if (ctx->trig) ctx->trig->running.store(false);
 
     ctx->running.store(false);
+    ctx->provider->cancel();               // don't wait for an answer that may take a minute
     if (ctx->trig) {                       // worker waits on the trigger state's cv
         std::lock_guard<std::mutex> lk(ctx->trig->mtx);
         ctx->trig->cv.notify_all();
@@ -471,8 +442,6 @@ static void describe_vlm_stop(zm_plugin_t* plugin) {
     if (ctx->worker.joinable()) {
         ctx->worker.join();
     }
-
-    curl_global_cleanup();
 
     // ctx->trig is intentionally leaked: a host callback may still be in flight
     // after unsubscribe returns, and it only touches the TriggerState.

@@ -26,7 +26,7 @@ Not fixed yet. Each was read from the source; the `zones` one was also reproduce
   `model_path` runs as a pass-through, and `output_webhook` without `url` posts nothing.
 - **Read but unused:** `capture_rtsp_multi.retry_delay_ms` (the reconnect policy sets the delay),
   `decode_ffmpeg.hw_decode` (`hwaccel` is the working key), `motion_pixel_diff.enable_filtering`.
-- **Not documented below:** `llm_event_review` and `review_export` (see their schemas), and
+- **Not documented below:** `review_export` (see its schema), and
   `detect_onnx`'s motion / shared-engine keys and `ep: "cuda"`.
 
 ## Overview
@@ -425,7 +425,8 @@ the log says which kind was found.
   tracker, because a car that is briefly labelled a truck would otherwise be split in two. Without a
   usable calibration it logs an error and passes frames through. Not suitable as legal evidence.
   Example: `pipelines/vehicle_speed.template.json`.
-- **describe_vlm** — `server_url` (OpenAI-compatible VLM), `model`,
+- **describe_vlm** — `provider` ("local"), `server_url`, `model`, `api_key` (see
+  "Vision model providers" below),
   `prompt`, `interval_sec` (10), `frame_width`/`frame_height`, `stream_filter`,
   `trigger_types` (e.g. `["detection"]`): when set, the VLM describes a frame
   only after a matching upstream event fires (the YOLO→VLM cascade gate),
@@ -437,6 +438,84 @@ the log says which kind was found.
   the event), `max_tokens` (128). Best with a temporally-aware model
   (Qwen3-VL-4B-Instruct). Answers the `describe_now` worker command (see
   "On-demand commands" below).
+- **llm_event_review**: asks a vision model about each tracked object that an event names, and
+  sums up what the object did once it has gone. `provider` ("local"), `server_url`, `model`,
+  `api_key` (see below), `trigger_events` (["alert"]), `classes`, `stream_filter`, `debounce_sec`
+  (10, per object), `montage` (true: several moments in one picture), `narrate` (true: the summary),
+  `prompt`, `montage_prompt`, `narrator_prompt`, `enable_thinking` (false), `timeout_sec` (30).
+  The schema lists the rest.
+  - `normal_activity`: what usually happens at this camera, in the person's own words. It is added to
+    the prompts.
+  - Each `reasoning` event has `text`, `provider`, `model`, `mode` (`single`, `montage` or
+    `narrative`) and `rating`: `normal`, `unusual` or `urgent`. Use the rating to sort and label.
+    Do not use it to hide anything: small models get it wrong, and a sign held up to the camera can
+    try to change it. The plugin publishes every review whatever its rating, and the `alert` event
+    goes out before the model is asked. `rating` is missing when the model didn't give a valid one.
+  - At most 32 reviews wait for the model. When more arrive, the oldest is skipped with a warning.
+  - The summary uses the newest 50 descriptions of the object.
+
+### Vision model providers
+
+`describe_vlm` and `llm_event_review` ask a vision model through the same client
+(`plugins/common/vision_provider.hpp`). **The default, `local`, sends pictures only to `server_url`,
+which is this computer unless you change it. Every other provider sends pictures from the camera to
+that company.** OpenRouter and Hugging Face are routers: they pass the pictures on to whichever
+company they pick to run the model.
+
+| `provider` | Format | Models that accept pictures, as named there |
+|---|---|---|
+| `local` | OpenAI chat | whatever your llama-server, vLLM, Ollama or LM Studio serves |
+| `openai` | OpenAI chat, strict structured output | `gpt-5.4-mini`, `gpt-5.6-terra` |
+| `anthropic` | Messages API | `claude-haiku-5-5`, `claude-sonnet-5-6`, `claude-opus-5-6` |
+| `gemini` | Interactions API | `gemini-helium`, `gemini-4-neon`, `gemini-4-carbon` |
+| `openrouter` (router) | OpenAI chat | `qwen/qwen3.5-9b`, `qwen/qwen3-vl-30b-a3b-instruct`, `google/gemma-4-31b-it` |
+| `huggingface` (router) | OpenAI chat | `Qwen/Qwen3.5-9B`, `Qwen/Qwen3-VL-30B-A3B-Instruct`, `google/gemma-4-31B-it` |
+| `together` | OpenAI chat | `Qwen/Qwen3.5-9B`, `moonshotai/Kimi-K3` |
+| `fireworks` | OpenAI chat | `accounts/fireworks/models/glm-5p3-flash`, `accounts/fireworks/models/kimi-k3` |
+| `deepinfra` | OpenAI chat | `Qwen/Qwen3.5-9B`, `Qwen/Qwen3-VL-30B-A3B-Instruct`, `google/gemma-4-31B-it` |
+| `custom` | OpenAI chat | any other company or server; set `server_url` |
+
+The addresses and names were checked in each company's documentation on 2026-12-30. The models are
+examples, not advice, and you pay that company for what you use. There is no default model for a
+company: without `model` the plugin logs an error and sends nothing. The same goes for a `provider`
+that is not in this table. Names are lower case.
+
+**Upgrading:** `llm_event_review` used to take `provider: "openai"` (or any other name) for every
+server that speaks the OpenAI chat format. `openai` now means the company OpenAI. For a server of
+your own, on this computer or your network, set `provider` to `local`, or to `custom` and give the
+model name.
+
+- `server_url`: empty means the provider's own address. A base address ending in `/v1` works too.
+  Named companies must be `https`, except on this machine for testing. `local` and `custom` may use
+  `http` to another machine, with a warning in the log that pictures travel without encryption.
+- The key comes from the first of these that is set: `api_key`; `api_key_file`, a file holding only
+  the key; `api_key_env`, the name of an environment variable. Through zm-api the key is a `$secret`
+  reference in `api_key`. The other two are for pipelines you start yourself; zm-api must not take
+  them from a client. The key is not written to a log, an event or an error.
+- **What the companies keep.** The plugin asks OpenAI and Google not to store the request
+  (`store: false`). A company may still keep it for a while to look for abuse, so read its terms.
+  - `openrouter`: `allow_data_collection` (false) limits it to hosts that don't store pictures or
+    train on them (`provider.data_collection: "deny"` and `zdr: true`). Some of those still keep
+    requests to check for abuse, unless you turn on "ZDR only" in the account's privacy settings.
+    If no such host has the model, the request fails.
+  - `huggingface` has no such setting in a request. Turn hosts off in the account's Inference
+    Providers settings, or name one host after the model: `Qwen/Qwen3.5-9B:<host>`.
+  - `together`: organisations made some time ago may still have prompt storage on. Look under Privacy.
+  - **Free tiers and free models may keep your pictures, train on them and let people look at them.**
+    Google says so for Gemini's free tier, outside the EEA, Switzerland and the UK. Models ending in
+    `:free` on OpenRouter often come from hosts like that. Don't use them for cameras at a home.
+- **When the company doesn't answer.** Nothing here holds up capture or recording. A request ends
+  after its timeout and is not repeated. A busy server or a rate limit is tried up to three times,
+  waiting as long as `Retry-After` says if that fits in a minute (15 s for `describe_vlm`). After a
+  longer limit, a wrong key or an empty account, the plugin stops asking for a while and logs it
+  once.
+  When the model declines to answer, or its answer is cut off, no description is published.
+- **Structured output.** The answer is asked for as JSON with a schema. If the server refuses the
+  schema, the plugin asks in words from then on. It checks the answer itself either way.
+- **Writing in the picture.** A sign, a shirt or a phone held up to the camera can carry text meant
+  for the model. The prompt says such writing is part of the scene, the instructions come after the
+  pictures or in the system message, and earlier descriptions reach the summary as quoted data. This
+  makes a trick harder, not impossible, so don't let an automation act on the text or rating alone.
 
 ## Outputs / store
 - **output_mqtt** — `host` ("localhost"), `port` (1883), `base_topic`
