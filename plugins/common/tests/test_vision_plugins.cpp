@@ -163,6 +163,14 @@ TEST(VisionPlugins, AWrongKeyIsLoggedOnce) {
         ASSERT_TRUE(p.load(kind, {{"provider", "openai"}, {"server_url", server.url()}, {"interval_sec", 0.02},
                                   {"debounce_sec", 0}}));
         p.frame(1);
+        p.alert(1);
+        // The answer first, however long a busy machine takes. Then it's not asked again.
+        const auto refused = [&p] {
+            std::lock_guard<std::mutex> lk(p.m);
+            return p.warnings > 0;
+        };
+        for (int n = 0; n < 800 && !refused(); ++n)
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
         for (int n = 0; n < 20; ++n) {
             p.alert(1);
             std::this_thread::sleep_for(std::chrono::milliseconds(20));

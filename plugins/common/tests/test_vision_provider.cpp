@@ -182,7 +182,9 @@ TEST_F(VisionProvider, CancelEndsARequestAndAWait) {
         EXPECT_FALSE(p->ask(request(), 10s).ok());
         stopper.join();
         EXPECT_LT(seconds_since(t), 3.0) << s.status;
-        EXPECT_FALSE(p->ask(request(), 10s).ok());
+        const Answer after = p->ask(request(), 10s);
+        EXPECT_FALSE(after.ok());
+        EXPECT_TRUE(after.logged) << "a worker that ends is nothing to warn about";
         EXPECT_EQ(server.seen().size(), 1u);
     }
 }
