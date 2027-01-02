@@ -3,7 +3,7 @@
   "title": "detect_seg",
   "description": "Runs a YOLO segmentation ONNX model on decoded frames and publishes the outline of each object.",
   "x-plugin-kind": "detect_seg",
-  "x-plugin-version": "1.0.0",
+  "x-plugin-version": "1.1.0",
   "x-ui": {
     "label": "Object outlines",
     "group": "detect",
@@ -47,6 +47,66 @@
       "minimum": 0,
       "maximum": 1,
       "description": "How sure the model must be before an object counts."
+    },
+    "zones": {
+      "type": "array",
+      "title": "Zones",
+      "default": [],
+      "description": "ZoneMinder zones, as in decode_detect. Objects count only where their box overlaps an Active, Inclusive or Exclusive zone (the whole frame when there is none); Inactive zones drop what is centred inside them. Preclusive and Privacy zones have no effect here.",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name",
+            "description": "Zone name, reported in each detection's zones list."
+          },
+          "type": {
+            "type": "string",
+            "title": "Type",
+            "enum": [
+              "Active",
+              "Inclusive",
+              "Exclusive",
+              "Preclusive",
+              "Inactive",
+              "Privacy"
+            ],
+            "default": "Active",
+            "description": "ZoneMinder zone type; case is ignored."
+          },
+          "points": {
+            "type": "array",
+            "title": "Corners",
+            "minItems": 3,
+            "description": "Polygon as [x, y] pairs.",
+            "items": {
+              "type": "array",
+              "minItems": 2,
+              "maxItems": 2,
+              "items": {
+                "type": "number"
+              }
+            }
+          },
+          "units": {
+            "type": "string",
+            "title": "Units",
+            "enum": [
+              "pixels",
+              "percent"
+            ],
+            "default": "pixels",
+            "description": "Whether points are pixels of the frame this stage gets or 0-100 percent of it."
+          }
+        },
+        "required": [
+          "points"
+        ],
+        "description": "Other ZoneMinder zone keys (min_pixel_threshold and so on) are accepted and ignored."
+      },
+      "x-server": true
     },
     "iou_threshold": {
       "type": "number",
@@ -195,6 +255,6 @@
     "polygon",
     "pts_usec",
     "stream_id",
-    "type"
+    "min_pixel_threshold"
   ]
 }

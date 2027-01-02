@@ -3,11 +3,13 @@
 // (RGB24 / GRAYSCALE / YUV420P) and H.264-encodes them into compressed
 // packets, so processed frames (privacy-masked, overlaid) can be recorded
 // or streamed. Frames that are already compressed, GPU surfaces, or audio
-// are forwarded downstream unchanged (pass-through).
+// are forwarded downstream unchanged (pass-through). With output_audio the
+// encoded stream's sound goes out under output_stream_id instead.
 #include <zm_plugin.h>
 #include <nlohmann/json.hpp>
 #include <cstring>
 #include <cstdio>
+#include <map>
 #include <vector>
 #include <string>
 #include <mutex>
@@ -65,6 +67,13 @@ static bool is_hw_encoder(const std::string& name) {
            name.find("amf") != std::string::npos;
 }
 
+// Each stream's last audio StreamMetadata, shared with the host event callback. Leaked
+// on stop so an in-flight callback is always safe.
+struct AudioCodecs {
+    std::mutex mtx;   // leaf
+    std::map<int64_t, std::string> by_stream;
+};
+
 struct EncoderCtx {
     // Config
     std::string encoder_name = "libx264";
@@ -96,6 +105,15 @@ struct EncoderCtx {
     int output_stream_id = -1;   // stream id of the encoded packets; -1 keeps the input's
     uint64_t packets_out = 0;
     int encode_errors = 0;
+
+    // The camera's sound, sent on under output_stream_id so that a store records it
+    // with the encoded picture.
+    bool output_audio = false;
+    int64_t encoded_stream = -1;        // the stream whose pictures are encoded; its sound goes along
+    bool want_keyframe = false;         // a store can only start on new sound at a keyframe
+    AudioCodecs* audio_codecs = nullptr;
+    void* evt_sub = nullptr;
+    std::string audio_announced;        // the StreamMetadata passed on last
 
     ~EncoderCtx() {
         if (enc_frame) av_frame_free(&enc_frame);
@@ -184,6 +202,43 @@ static void publish_stream_metadata(EncoderCtx* ctx, uint32_t stream_id) {
 
     ctx->host->publish_evt(ctx->host_ctx, metadata_json);
     avcodec_parameters_free(&codecpar);
+}
+
+// Learn each stream's audio codec. A malformed event must not throw into its publisher.
+static void on_event(void* user, const char* json_event) {
+    auto* codecs = static_cast<AudioCodecs*>(user);
+    try {
+        const auto j = nlohmann::json::parse(json_event);
+        if (j.value("event", std::string()) != "StreamMetadata" || j.value("media", std::string()) != "audio") return;
+        std::lock_guard<std::mutex> lock(codecs->mtx);
+        codecs->by_stream[j.value("stream_id", 0u)] = json_event;
+    } catch (...) {
+    }
+}
+
+// Announce the encoded stream's sound under output_stream_id, when it is new or changed.
+static void announce_audio(EncoderCtx* ctx) {
+    std::string codec;
+    {
+        std::lock_guard<std::mutex> lock(ctx->audio_codecs->mtx);
+        const auto it = ctx->audio_codecs->by_stream.find(ctx->encoded_stream);
+        if (it == ctx->audio_codecs->by_stream.end() || it->second == ctx->audio_announced) return;
+        codec = ctx->audio_announced = it->second;
+    }
+    auto j = nlohmann::json::parse(codec);
+    j["stream_id"] = ctx->output_stream_id;
+    if (ctx->host->publish_evt) ctx->host->publish_evt(ctx->host_ctx, j.dump().c_str());
+    ctx->want_keyframe = ctx->frames_encoded > 0;
+}
+
+static void forward_audio(EncoderCtx* ctx, const void* buf, size_t size) {
+    announce_audio(ctx);
+    std::vector<uint8_t> out(static_cast<const uint8_t*>(buf), static_cast<const uint8_t*>(buf) + size);
+    zm_frame_hdr_t hdr;
+    memcpy(&hdr, out.data(), sizeof(hdr));
+    hdr.stream_id = static_cast<uint32_t>(ctx->output_stream_id);
+    memcpy(out.data(), &hdr, sizeof(hdr));
+    if (ctx->host->on_frame) ctx->host->on_frame(ctx->host_ctx, out.data(), out.size());
 }
 
 // Lazily create and open the encoder using width/height/pixfmt derived from
@@ -333,6 +388,7 @@ static int process_start(zm_plugin_t* plugin, zm_host_api_t* host,
         ctx->cfg_height = cfg.value("frame_height", 0);
         ctx->stream_filter = cfg.value("stream_filter", -1);
         ctx->output_stream_id = cfg.value("output_stream_id", -1);
+        ctx->output_audio = cfg.value("output_audio", false) && ctx->output_stream_id >= 0;
     } catch (...) {
         log(host, host_ctx, 3, "encode_ffmpeg: failed to parse config");
         delete ctx;
@@ -340,6 +396,10 @@ static int process_start(zm_plugin_t* plugin, zm_host_api_t* host,
     }
 
     plugin->instance = ctx;
+    if (ctx->output_audio) {
+        ctx->audio_codecs = new AudioCodecs();
+        if (host->subscribe_evt) ctx->evt_sub = host->subscribe_evt(host_ctx, &on_event, ctx->audio_codecs);
+    }
     log(host, host_ctx, 4, "encode_ffmpeg: started (encoder created lazily on first frame)");
     return 0;
 }
@@ -351,6 +411,13 @@ static void process_on_frame(zm_plugin_t* plugin, const void* buf, size_t size) 
     const zm_frame_hdr_t* hdr = (const zm_frame_hdr_t*)buf;
 
     AVPixelFormat src_pix_fmt = hw_type_to_pix_fmt(hdr->hw_type);
+
+    // Sound from before the first picture passes unchanged: no recording can start on it.
+    if (ctx->output_audio && hdr->hw_type == ZM_FRAME_COMPRESSED_AUDIO &&
+        static_cast<int64_t>(hdr->stream_id) == ctx->encoded_stream) {
+        forward_audio(ctx, buf, size);
+        return;
+    }
 
     // Pass-through: already compressed, GPU surfaces, audio, or anything we
     // don't know how to encode. Forward unchanged so downstream consumers
@@ -379,6 +446,11 @@ static void process_on_frame(zm_plugin_t* plugin, const void* buf, size_t size) 
     width = ctx->enc_width;
     height = ctx->enc_height;
 
+    if (ctx->output_audio) {
+        // Before the video's metadata, so that a store has both when it opens a file.
+        if (ctx->encoded_stream < 0) ctx->encoded_stream = hdr->stream_id;
+        announce_audio(ctx);
+    }
     if (!ctx->metadata_published) {
         // Under its own id the encoded stream cannot be mistaken for the
         // camera's: a store or the worker socket picks one or the other.
@@ -416,6 +488,9 @@ static void process_on_frame(zm_plugin_t* plugin, const void* buf, size_t size) 
     ctx->enc_frame->pts = av_rescale_q(
         (int64_t)hdr->pts_usec, AVRational{1, 1000000}, ctx->codec_ctx->time_base);
 
+    ctx->enc_frame->pict_type = ctx->want_keyframe ? AV_PICTURE_TYPE_I : AV_PICTURE_TYPE_NONE;
+    ctx->want_keyframe = false;
+
     ret = avcodec_send_frame(ctx->codec_ctx, ctx->enc_frame);
     if (ret < 0) {
         ctx->encode_errors++;
@@ -438,6 +513,7 @@ static void process_on_frame(zm_plugin_t* plugin, const void* buf, size_t size) 
 static void process_stop(zm_plugin_t* plugin) {
     if (!plugin || !plugin->instance) return;
     auto ctx = static_cast<EncoderCtx*>(plugin->instance);
+    if (ctx->evt_sub && ctx->host->unsubscribe_evt) ctx->host->unsubscribe_evt(ctx->host_ctx, ctx->evt_sub);
     {
         std::lock_guard<std::mutex> lock(ctx->mtx);
         // Flush the encoder: send NULL and drain remaining packets.

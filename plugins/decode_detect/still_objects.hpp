@@ -19,7 +19,10 @@ class StillObjects {
 public:
     // `after_s`: seconds something must have been seen at rest. 0 marks nothing.
     // `period_s`: seconds between looks when the analysis rate is limited.
-    explicit StillObjects(double after_s = 0, double period_s = 0) : after_(after_s), sighting_(std::max(1.0, 2.5 * period_s)) {}
+    // `gap_s`: looks come at odd times, up to this far apart. What is in the same place in
+    // two looks running was there all the while. Give seen() the looks that found nothing too.
+    explicit StillObjects(double after_s = 0, double period_s = 0, double gap_s = 0)
+        : after_(after_s), sighting_(std::max(1.0, 2.5 * period_s)), gap_(gap_s) {}
 
     // One inference at time `t` found `boxes`, `kinds[i]` naming boxes[i].
     // Returns which of them are still.
@@ -27,6 +30,7 @@ public:
         std::vector<bool> out(boxes.size(), false);
         if (after_ <= 0) return out;
         if (t < now_) places_.clear();   // a looping file, or the camera reconnected
+        const double previous = now_;
         now_ = t;
         const size_t known = places_.size();   // boxes of one inference don't vouch for each other
         for (size_t i = 0; i < boxes.size(); ++i) {
@@ -44,7 +48,7 @@ public:
                 continue;
             }
             const double since = t - best->last;
-            if (since > sighting_) best->start = t;
+            if (since > sighting_ && (best->last < previous || since > gap_)) best->start = t;
             // Traffic crosses the same spots all day, but each car only for a moment.
             else if (t - best->start >= kLinger) best->rested += best->rested_from(t, since);
             best->last = t;
@@ -85,6 +89,7 @@ private:
 
     double after_;
     double sighting_;   // seconds without it that end a sighting
+    double gap_;        // unless nobody looked meanwhile, for up to this long
     double now_ = -1e18;
     std::vector<Place> places_;
 };

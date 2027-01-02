@@ -5,7 +5,7 @@
     "  capture -> decode -> privacy_mask -> encode (stream 100) -> store (stream 100)",
     "worker_stream 100 puts the masked video on the worker socket, so zm-api's live",
     "view is masked too. The camera's own packets go nowhere. Costs a decode and an",
-    "encode all the time; live view has no audio yet.",
+    "encode all the time. output_audio puts the camera's sound on stream 100 too.",
     "The encoder is told the frame size, so the decoder scales to match it.",
     "Copy to pipelines/<name>.json with a real camera URL (git-ignored)."
   ],
@@ -73,6 +73,7 @@
                     "hwaccel": "none",
                     "bitrate": 4000000,
                     "output_stream_id": 100,
+                    "output_audio": true,
                     "frame_width": 1920,
                     "frame_height": 1080
                   },

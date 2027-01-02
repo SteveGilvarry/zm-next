@@ -9,7 +9,12 @@
 #include "detect_session.hpp"
 #include "detect_cuda.hpp"   // CUDA zero-copy path (only active when ZM_WITH_CUDA)
 #include "infer_remote.hpp"  // RemoteInferClient: inference on the per-GPU zm-infer daemon
+#include "openvino_options.hpp"
+#include "../common/thread_priority.hpp"
 #include "../common/ort_path.hpp"  // Ort::Session path type (wchar_t on Windows)
+#include "../decode_detect/pace.hpp"
+#include "../decode_detect/still_objects.hpp"
+#include "../decode_detect/zone_filter.hpp"
 
 #include <onnxruntime_cxx_api.h>
 #ifdef __APPLE__
@@ -27,10 +32,11 @@
 #include <nlohmann/json.hpp>
 
 #include <array>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
-#include <unordered_map>
+#include <thread>
 #include <vector>
 #include <cstdint>
 #include <cstdlib>   // getenv (ZM_MOTION_REGIONS opt-in)
@@ -113,12 +119,22 @@ struct DetectOnnxCtx {
     std::string reidInputName, reidOutputName;
     bool reidReady = false;
     int threads = 1;                    // processor threads for one look
+    int openvinoThreads = 0;            // the same for OpenVINO on the processor; 0 = no limit, unless `threads` is set
     int tiles = 1;                      // CPU path: also look at tiles x tiles parts
     std::vector<uint8_t> tileRgb;       // one part's pixels
     std::vector<float> input;           // CPU path: the picture in 0..1, letterboxed
     std::vector<int> classFilter;       // empty = all
     std::vector<int> streamFilter;      // empty = all
     std::vector<std::string> classNames; // empty = use COCO-80
+
+    // As in decode_detect, and shared with it.
+    zm::zones::ZoneSet zones;           // empty = the whole picture counts
+    double maxFps = 0;                  // 0 = look at every picture
+    double stillAfter = 0;              // 0 = mark nothing
+    struct Stream { zm::gate::Pace pace; zm::gate::StillObjects still; };
+    std::map<uint32_t, Stream> streams;
+    bool lowPriority = false;           // let recording go first when the processor is busy
+    bool lowered = false;               // the thread that runs on_frame is
 
     // ROI motion cascade (CUDA/GPU surface path only).
     bool roiMotion = false;            // gate inference on motion + detect per-region crops
@@ -153,6 +169,19 @@ struct DetectOnnxCtx {
     bool warnedNoCuda = false;
 };
 
+DetectOnnxCtx::Stream& streamOf(DetectOnnxCtx* ctx, uint32_t id) {
+    const zm::gate::Pace pace(ctx->maxFps);
+    // A motion_gate above passes pictures on in bursts, with one now and then in between.
+    constexpr double kGap = 60;
+    return ctx->streams.try_emplace(id, DetectOnnxCtx::Stream{pace, zm::gate::StillObjects(ctx->stillAfter, pace.period(), kGap)})
+        .first->second;
+}
+
+// max_fps: is it time to look at another picture of this stream?
+bool lookDue(DetectOnnxCtx* ctx, const zm_frame_hdr_t* hdr) {
+    return streamOf(ctx, hdr->stream_id).pace.due(static_cast<double>(hdr->pts_usec) / 1e6);
+}
+
 const char* className(const DetectOnnxCtx* ctx, int id, std::string& scratch) {
     if (!ctx->classNames.empty()) {
         if (id >= 0 && id < static_cast<int>(ctx->classNames.size()))
@@ -183,13 +212,7 @@ void publishLoaded(DetectOnnxCtx* ctx, const std::string& format, const std::str
 
 extern "C" {
 
-static int detect_onnx_start(zm_plugin_t* plugin, zm_host_api_t* host, void* host_ctx,
-                             const char* json_cfg) {
-    auto* ctx = new DetectOnnxCtx;
-    ctx->host = host;
-    ctx->hostCtx = host_ctx;
-    zm_plugin_set_log_context(host, host_ctx);
-
+static void read_config(DetectOnnxCtx* ctx, const char* json_cfg) {
     // Parse configuration (all keys optional).
     if (json_cfg) {
         try {
@@ -207,6 +230,10 @@ static int detect_onnx_start(zm_plugin_t* plugin, zm_host_api_t* host, void* hos
             ctx->ep = j.value("ep", std::string("cpu"));
             ctx->openvinoDevice = j.value("openvino_device", std::string("GPU"));
             ctx->threads = std::max(0, j.value("threads", 1));
+            if (j.contains("threads")) ctx->openvinoThreads = ctx->threads;
+            ctx->maxFps = j.value("max_fps", 0.0);
+            ctx->stillAfter = j.value("still_after", 0.0);
+            ctx->lowPriority = j.value("low_priority", false);
             ctx->tiles = std::clamp(j.value("tiles", 1), 1, 4);
             if (j.contains("class_filter") && j["class_filter"].is_array())
                 ctx->classFilter = j["class_filter"].get<std::vector<int>>();
@@ -217,6 +244,14 @@ static int detect_onnx_start(zm_plugin_t* plugin, zm_host_api_t* host, void* hos
             ctx->roiMotion = j.value("roi_motion", false);
             ctx->motionDownscale = j.value("motion_downscale", 8);
             ctx->motionThreshold = j.value("motion_threshold", 25);
+            if (j.contains("zones")) {
+                std::vector<std::string> skipped;
+                const size_t n = ctx->zones.load(j["zones"], &skipped);
+                for (const auto& s : skipped) ZM_LOG_WARN("detect_onnx: zone skipped: %s", s.c_str());
+                if (!j.contains("motion_threshold") && ctx->zones.min_pixel_threshold() > 0)
+                    ctx->motionThreshold = ctx->zones.min_pixel_threshold();
+                ZM_LOG_INFO("detect_onnx: %zu zone(s) loaded", n);
+            }
             ctx->motionMinCells = j.value("motion_min_changed", 0);
             ctx->maxRegions = j.value("max_regions", 8);
             ctx->fullSweepSec = j.value("full_sweep_sec", 2.0);
@@ -229,7 +264,9 @@ static int detect_onnx_start(zm_plugin_t* plugin, zm_host_api_t* host, void* hos
             ZM_LOG_ERROR("detect_onnx: failed to parse config: %s", e.what());
         }
     }
+}
 
+static void open_models(DetectOnnxCtx* ctx) {
     // Create the ONNX Runtime environment and session options.
     try {
         ctx->env = std::make_unique<Ort::Env>(ORT_LOGGING_LEVEL_WARNING, "detect_onnx");
@@ -287,8 +324,8 @@ static int detect_onnx_start(zm_plugin_t* plugin, zm_host_api_t* host, void* hos
     // ORT's CPU EP. See ep in docs/Plugin_Config_Reference.md.
     if (ctx->ep == "openvino") {
         try {
-            std::unordered_map<std::string, std::string> ov{{"device_type", ctx->openvinoDevice}};
-            ctx->sessionOptions.AppendExecutionProvider("OpenVINO", ov);
+            ctx->sessionOptions.AppendExecutionProvider(
+                "OpenVINO", zm::detect::openvino_options(ctx->openvinoDevice, ctx->openvinoThreads));
             ZM_LOG_INFO("detect_onnx: OpenVINO execution provider enabled (device %s)",
                         ctx->openvinoDevice.c_str());
         } catch (const std::exception& e) {
@@ -388,6 +425,24 @@ static int detect_onnx_start(zm_plugin_t* plugin, zm_host_api_t* host, void* hos
             ctx->reidSession.reset();
             ctx->reidReady = false;
         }
+    }
+}
+
+static int detect_onnx_start(zm_plugin_t* plugin, zm_host_api_t* host, void* host_ctx,
+                             const char* json_cfg) {
+    auto* ctx = new DetectOnnxCtx;
+    ctx->host = host;
+    ctx->hostCtx = host_ctx;
+    zm_plugin_set_log_context(host, host_ctx);
+    read_config(ctx, json_cfg);
+    if (ctx->lowPriority) {
+        // The threads the model runtime starts inherit the priority of the one that opens the model.
+        std::thread([ctx] {
+            zm::lower_thread_priority();
+            open_models(ctx);
+        }).join();
+    } else {
+        open_models(ctx);
     }
 
     plugin->instance = ctx;
@@ -528,19 +583,37 @@ static std::vector<float> appearanceEmbed(const uint8_t* rgb, int fw, int fh,
 // `fw`x`fh` is the frame the boxes are in; it goes out as frame_w/frame_h so a
 // consumer drawing them over another stream (the main stream's recording when
 // detection ran on the sub stream) can scale them. `rgb` (CPU frames) enables ReID.
+// Boxes that don't count in the zones are left out.
 static void publishBoxes(DetectOnnxCtx* ctx, const zm_frame_hdr_t* hdr,
-                         const std::vector<zm::detect::Box>& boxes, int fw, int fh,
+                         std::vector<zm::detect::Box> boxes, int fw, int fh,
                          const uint8_t* rgb = nullptr) {
+    const bool zoned = !ctx->zones.empty();
+    if (zoned) {
+        ctx->zones.resolve(fw, fh);
+        boxes.erase(std::remove_if(boxes.begin(), boxes.end(), [ctx](const zm::detect::Box& b) {
+                        return !ctx->zones.counts({b.x, b.y, b.w, b.h});
+                    }), boxes.end());
+    }
+    std::vector<zm::gate::Box> places;
+    std::vector<std::string> labels;
+    for (const auto& b : boxes) {
+        std::string scratch;
+        labels.push_back(className(ctx, b.class_id, scratch));
+        places.push_back({b.class_id, b.confidence, b.x, b.y, b.w, b.h});
+    }
+    const auto still = streamOf(ctx, hdr->stream_id).still.seen(static_cast<double>(hdr->pts_usec) / 1e6, places, labels);
     if (boxes.empty()) return;
     const bool doReid = ctx->reid && rgb && fw > 0 && fh > 0;
     json detections = json::array();
-    for (const auto& b : boxes) {
-        std::string scratch;
+    for (size_t i = 0; i < boxes.size(); ++i) {
+        const auto& b = boxes[i];
         json d;
-        d["label"] = className(ctx, b.class_id, scratch);
+        d["label"] = labels[i];
         d["confidence"] = b.confidence;
         d["bbox"] = {b.x, b.y, b.w, b.h};
         d["class_id"] = b.class_id;
+        if (still[i]) d["still"] = true;
+        if (zoned) d["zones"] = ctx->zones.names({b.x, b.y, b.w, b.h});
         if (doReid) {
             // Learned ReID embedding when a model is loaded, else colour histogram.
             auto emb = ctx->reidReady ? reidEmbed(ctx, rgb, fw, fh, b)
@@ -564,6 +637,10 @@ static void publishBoxes(DetectOnnxCtx* ctx, const zm_frame_hdr_t* hdr,
 
 static void detect_onnx_on_frame(zm_plugin_t* plugin, const void* buf, size_t size) {
     auto* ctx = static_cast<DetectOnnxCtx*>(plugin->instance);
+    if (ctx && ctx->lowPriority && !ctx->lowered) {
+        ctx->lowered = true;   // this stage's own thread, the same one every time
+        if (!zm::lower_thread_priority()) ZM_LOG_WARN("detect_onnx: cannot lower this thread's priority");
+    }
     if (!ctx || !buf || size < sizeof(zm_frame_hdr_t)) {
         forwardFrame(ctx, buf, size);
         return;
@@ -579,6 +656,11 @@ static void detect_onnx_on_frame(zm_plugin_t* plugin, const void* buf, size_t si
         const auto* g = reinterpret_cast<const zm_gpu_frame_t*>(payload);
         const int gw = static_cast<int>(g->width), gh = static_cast<int>(g->height);
         const int yp = static_cast<int>(g->linesize[0]), uvp = static_cast<int>(g->linesize[1]);
+        if (!lookDue(ctx, hdr)) {
+            forwardFrame(ctx, buf, size);
+            return;
+        }
+        if (!ctx->zones.empty()) ctx->zones.resolve(gw, gh);
         zm_frame_analysed(ctx->host, ctx->hostCtx);
         try {
             if (ctx->remote) {
@@ -597,7 +679,7 @@ static void detect_onnx_on_frame(zm_plugin_t* plugin, const void* buf, size_t si
                     const bool sweep = !ctx->sweptOnce ||
                         hdr->pts_usec >= ctx->lastSweepUsec + static_cast<uint64_t>(ctx->fullSweepSec * 1e6);
                     if (sweep) { ctx->lastSweepUsec = hdr->pts_usec; ctx->sweptOnce = true; }
-                    run = m.active || sweep;
+                    run = (m.active && !ctx->zones.filter_motion(std::vector{m}).empty()) || sweep;
                 }
                 const size_t bytes = static_cast<size_t>(3) * ctx->net * ctx->net * sizeof(float);
                 if (run && !ctx->remoteHost && cudaMallocHost(&ctx->remoteHost, bytes) != cudaSuccess) {
@@ -655,6 +737,7 @@ static void detect_onnx_on_frame(zm_plugin_t* plugin, const void* buf, size_t si
                         ctx->motionDownscale, ctx->motionThreshold, minCells);
                     if (m.active) regions.push_back(m);
                 }
+                regions = ctx->zones.filter_motion(regions);
                 const bool sweep = !ctx->sweptOnce ||
                     hdr->pts_usec >= ctx->lastSweepUsec + static_cast<uint64_t>(ctx->fullSweepSec * 1e6);
                 std::vector<zm::detect::Box> boxes;
@@ -720,6 +803,10 @@ static void detect_onnx_on_frame(zm_plugin_t* plugin, const void* buf, size_t si
     const int h = ctx->frameHeight;
     if (w <= 0 || h <= 0 ||
         size < sizeof(zm_frame_hdr_t) + static_cast<size_t>(w) * h * 3) {
+        forwardFrame(ctx, buf, size);
+        return;
+    }
+    if (!lookDue(ctx, hdr)) {
         forwardFrame(ctx, buf, size);
         return;
     }

@@ -5,7 +5,8 @@ before 2026-06-27 predate the capture packet-leak fix (committed as `b1c635a`), 
 2026-09-13 predates the `decode_ffmpeg` hardware-frame fix (`4cbae2f`); treat those as indicative
 and re-run before quoting them.
 
-**Not measured yet:** a CPU-only Linux box, live view in a browser (WebRTC), and motion event
+**Not measured yet:** a CPU-only Linux box (one GPU box with the GPU unused is under
+"Detection without a GPU"), live view in a browser (WebRTC), and motion event
 quality between classic ZoneMinder and zm-next. See "Wanted" at the end.
 
 Hardware used below:
@@ -101,6 +102,74 @@ reported was real, recall is how much of what was real it reported, both in perc
 - Stretching the picture would gain D-FINE 2 points and RF-DETR 3 to 4. On the clips it takes RF-DETR
   Small from 69.6 to 87.3 for people, though two of the four reference models were stretched too. The
   plugins can't do it yet.
+
+### Detection without a GPU
+
+2026-12-30, `ef83e61`, CUDA box with the processor doing all of it. YOLOX S, 640x360 pictures. The
+machine had other work on it, so compare the rows with each other and don't quote them alone. The
+scripts that measured this are not in the repo.
+
+**`motion_gate` with `background_seconds`.** The table shows how many of the pictures with a moving
+shape opened the gate, in percent. The shape is a rectangle that crosses a 640x360 picture at
+25 pictures a second, 60 grey levels from the background.
+
+| Shape, speed in pixels a second | 20 | 60 | 120 | 240 |
+|---|---|---|---|---|
+| 30x90, last picture only (0) | 0 | 0 | 40 | 100 |
+| 30x90, `background_seconds` 2 | 100 | 100 | 100 | 100 |
+| 20x60, last picture only (0) | 0 | 0 | 20 | 100 |
+| 20x60, `background_seconds` 2 | 100 | 100 | 100 | 100 |
+| 12x36, last picture only (0) | 0 | 0 | 0 | 41 |
+| 12x36, `background_seconds` 2 | 41 | 41 | 41 | 66 |
+
+On four recorded clips from a front gate, 10 minutes each at 10 pictures a second, the reference is
+YOLOX S looking at every second picture. "Person" is the share of its pictures with a person that
+the gate let through. "Other" is the share of pictures without a person that it let through, which
+is what the setting costs.
+
+| Clip | Person, 0 | Person, 2 | Other, 0 | Other, 2 |
+|---|---|---|---|---|
+| 1 | 78% | 91% | 29% | 35% |
+| 2 | 98% | 100% | 85% | 93% |
+| 3 | 91% | 95% | 59% | 73% |
+| 4 | 49% | 56% | 54% | 70% |
+
+One of the 17 visits was missed with 0 and none with 2. The gate itself takes 0.02 to 0.06 ms a
+picture either way. On a camera where almost nothing moves, `probe_interval` 5 raised the worker
+from 13% to 16% of one core. Most of the 13% is decoding the 2688x1520 stream.
+
+**Threads and OpenVINO.** One detector with as many pictures as it can take, the middle of three runs.
+
+| `threads` | `ep` cpu | `ep` openvino, `openvino_device` CPU |
+|---|---|---|
+| 1 | 8.5 pictures/s, 100% of a core | 10.1 pictures/s, 100% |
+| 2 | 15.5 pictures/s, 200% | 17.9 pictures/s, 197% |
+| 4 | 26.1 pictures/s, 400% | 32.5 pictures/s, 382% |
+| not set | same as 1 | 48.9 pictures/s, 726% |
+
+OpenVINO takes about 55 MB more memory for each worker. This is an AMD processor. Nobody has
+measured an Intel one yet.
+
+**Eight masked cameras on four cores.** Each camera records 1080p at 15 pictures a second through
+`privacy_mask` and `encode_ffmpeg`, with a detector that is always busy on a second branch. A whole
+recording has 448 pictures.
+
+| Processor | Detector | Pictures recorded, each |
+|---|---|---|
+| 4 cores | as it was | 434 to 446 |
+| 4 cores | `low_priority` | 446 to 448 |
+| 2 cores, 4 threads | as it was | 412 to 448 |
+| 2 cores, 4 threads | `max_fps` 1 | 442 to 448 |
+| 2 cores, 4 threads | `low_priority` | 447 to 448 |
+| 2 cores, 4 threads | `max_fps` 1 and `low_priority` | 448 |
+| Docker, `--cpuset-cpus 4-7` | as it was | 294 to 428 |
+| Docker, `--cpuset-cpus 4-7` | `low_priority` | 438 to 448 |
+| Docker, `--cpus 4` on 16 threads | as it was | 250 to 356 |
+| Docker, `--cpus 4` on 16 threads | `low_priority` | 255 to 392 |
+| Docker, `--cpus 4` on 16 threads | `max_fps` 1 and `low_priority` | 242 to 336 |
+
+`--cpus` (and systemd's `CPUQuota=`) is a quota that stops every thread once it is used up, so
+priority can't save the recording. Give a container whole cores with `--cpuset-cpus` instead.
 
 ### Preprocess: NV12 → 640² letterboxed tensor
 

@@ -64,5 +64,18 @@ set_target_properties(test_seg_postprocess PROPERTIES
 )
 add_test(NAME DetectSegTest COMMAND $<TARGET_FILE:test_seg_postprocess>)
 
+# The built plugin on the processor.
+if(NOT WIN32)
+    add_executable(test_detect_seg_plugin tests/test_detect_seg_plugin.cpp)
+    target_compile_definitions(test_detect_seg_plugin PRIVATE
+        TEST_CMAKE_BINARY_DIR="${CMAKE_BINARY_DIR}"
+        TEST_DATA_DIR="${CMAKE_SOURCE_DIR}/plugins/detect_onnx/tests/data")
+    target_include_directories(test_detect_seg_plugin PRIVATE ${CMAKE_SOURCE_DIR}/core/include)
+    target_link_libraries(test_detect_seg_plugin PRIVATE nlohmann_json::nlohmann_json GTest::gtest_main ${CMAKE_DL_LIBS})
+    set_target_properties(test_detect_seg_plugin PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+    add_dependencies(test_detect_seg_plugin detect_seg)
+    add_test(NAME DetectSegPluginTest COMMAND $<TARGET_FILE:test_detect_seg_plugin>)
+endif()
+
 # Windows: ONNX Runtime's DLLs beside the plugin (see plugins/CMakeLists.txt).
 zm_deploy_onnxruntime(detect_seg)
