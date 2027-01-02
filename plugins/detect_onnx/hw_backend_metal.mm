@@ -4,7 +4,7 @@
 // on-device detect pattern (decode -> on-device motion gate -> on-device NV12->CHW
 // preprocess -> ORT inference) through the zm::hw::HwBackend interface, but for
 // Apple silicon: VideoToolbox produces CVPixelBuffers (NV12), Metal compute kernels
-// do the motion diff + preprocess zero-copy via CVMetalTextureCache, and ONNX
+// sample the motion grid + preprocess zero-copy via CVMetalTextureCache, and ONNX
 // Runtime runs the model through the CoreML execution provider.
 //
 //   *** BUILT + VALIDATED ON Apple M4 Pro (macOS, ORT 1.26 CoreML EP). ***
@@ -36,6 +36,7 @@
 //     precompiled .metallib (see ZM_METAL_KERNELS_SRC note).
 
 #include "hw_backend.hpp"
+#include "grid_motion.hpp"
 #include "zm_plugin.h"   // ZM_HW_VTB and the frame hw_type enum
 
 #if defined(__APPLE__) && defined(ZM_WITH_METAL)
@@ -71,10 +72,9 @@ namespace zm::hw {
 namespace {
 
 // ===========================================================================
-// Metal kernel source (NV12 motion downsample+diff, and NV12->CHW letterbox).
+// Metal kernel source (the motion grid, and NV12->CHW letterbox).
 //
-// Mirrors detect_cuda.cu: launch_luma_diff (downsample luma to a grid + diff vs
-// prev grid, accumulating a changed-count + bbox + luma-sum verdict on device) and
+// Mirrors detect_cuda.cu: launch_luma_grid (one luma sample per cell) and
 // launch_nv12_to_chw (BT.601 limited-range YUV->RGB, /255, letterbox 114/255 into
 // a CHW float buffer).
 //
@@ -85,19 +85,6 @@ namespace {
 static const char* ZM_METAL_KERNELS_SRC = R"METAL(
 #include <metal_stdlib>
 using namespace metal;
-
-// --- Motion verdict accumulated on the GPU (mirror of CUDA MotionVerdict) ---
-// Laid out to match the host MetalMotionVerdict struct below (atomics in Metal
-// must live in device memory; we use atomic_int / atomic_uint on a device buffer).
-struct VerdictAtomic {
-    atomic_int  cnt;     // changed-cell count
-    atomic_int  minx;    // bbox in grid cells
-    atomic_int  miny;
-    atomic_int  maxx;
-    atomic_int  maxy;
-    atomic_uint sum_lo;  // luma sum (split 64-bit into two 32-bit atomics; see note)
-    atomic_uint sum_hi;
-};
 
 // Downsample the NV12 luma plane to a grid cell value and write it into d_cur_grid.
 // One thread per grid cell. `yTex` is an r8Unorm texture view of the CVPixelBuffer's
@@ -122,35 +109,6 @@ kernel void luma_downsample(texture2d<float, access::read> yTex [[texture(0)]],
     int sy = (int)gid.y * ds; if (sy > h - 1) sy = h - 1;
     float v = yTex.read(uint2((uint)sx, (uint)sy)).r;       // [0,1]
     d_cur_grid[gid.y * sw + gid.x] = (uchar)clamp(v * 255.0f + 0.5f, 0.0f, 255.0f);
-}
-
-// Diff current grid vs previous grid; accumulate changed-count + bbox + luma-sum on
-// device. Mirrors detect_cuda.cu launch_luma_diff. One thread per grid cell.
-kernel void luma_diff(device const uchar* d_cur   [[buffer(0)]],
-                      device const uchar* d_prev  [[buffer(1)]],
-                      constant int2&      gridDim [[buffer(2)]], // sw, sh
-                      constant int&       thr     [[buffer(3)]],
-                      device VerdictAtomic* v     [[buffer(4)]],
-                      uint2 gid [[thread_position_in_grid]])
-{
-    const int sw = gridDim.x, sh = gridDim.y;
-    if ((int)gid.x >= sw || (int)gid.y >= sh) return;
-    const int idx = gid.y * sw + gid.x;
-
-    uint cur = d_cur[idx];
-    // accumulate luma sum (for the global-luma-jump / mean check)
-    atomic_fetch_add_explicit(&v->sum_lo, cur, memory_order_relaxed);
-
-    int diff = abs((int)cur - (int)d_prev[idx]);
-    if (diff > thr) {
-        atomic_fetch_add_explicit(&v->cnt, 1, memory_order_relaxed);
-        atomic_fetch_min_explicit(&v->minx, (int)gid.x, memory_order_relaxed);
-        atomic_fetch_min_explicit(&v->miny, (int)gid.y, memory_order_relaxed);
-        atomic_fetch_max_explicit(&v->maxx, (int)gid.x, memory_order_relaxed);
-        atomic_fetch_max_explicit(&v->maxy, (int)gid.y, memory_order_relaxed);
-    }
-    // NOTE: sum_hi is unused here (sw*sh*255 fits in 32 bits for any sane grid),
-    // kept so the struct layout matches a future 64-bit accumulation if needed.
 }
 
 // NV12 -> CHW letterbox preprocess. Mirrors detect_cuda.cu launch_nv12_to_chw:
@@ -218,14 +176,6 @@ kernel void nv12_to_chw(texture2d<float, access::sample> yTex  [[texture(0)]],
 }
 )METAL";
 
-// Host-side mirror of the device VerdictAtomic struct (plain ints for readback).
-// Layout MUST match the Metal struct above (atomics are 32-bit each).
-struct MetalMotionVerdict {
-    int32_t  cnt;
-    int32_t  minx, miny, maxx, maxy;
-    uint32_t sum_lo, sum_hi;
-};
-
 // ===========================================================================
 // Small RAII-ish Metal context shared by the backend instance.
 // ===========================================================================
@@ -234,7 +184,6 @@ struct MetalCtx {
     id<MTLCommandQueue>       queue       = nil;
     id<MTLLibrary>            library     = nil;
     id<MTLComputePipelineState> psoDownsample = nil;
-    id<MTLComputePipelineState> psoDiff       = nil;
     id<MTLComputePipelineState> psoPreproc    = nil;
     CVMetalTextureCacheRef    texCache    = nullptr;
     bool ok = false;
@@ -264,9 +213,8 @@ static bool initMetalCtx(MetalCtx& c) {
         return false;
     }
     c.psoDownsample = makePSO(c.device, c.library, "luma_downsample", &err);
-    c.psoDiff       = makePSO(c.device, c.library, "luma_diff",       &err);
     c.psoPreproc    = makePSO(c.device, c.library, "nv12_to_chw",     &err);
-    if (!c.psoDownsample || !c.psoDiff || !c.psoPreproc) {
+    if (!c.psoDownsample || !c.psoPreproc) {
         NSLog(@"[hw_backend_metal] pipeline state creation failed: %@", err);
         return false;
     }
@@ -306,7 +254,6 @@ class MetalBackend : public HwBackend {
 public:
     ~MetalBackend() override {
         if (ctx_.texCache) { CFRelease(ctx_.texCache); ctx_.texCache = nullptr; }
-        if (prevGridBuf_) { /* ARC releases the id<MTLBuffer> */ prevGridBuf_ = nil; }
     }
 
     const char* name() const override { return "metal"; }
@@ -382,26 +329,20 @@ public:
         s.native = 0;
     }
 
-    // Cheap on-device motion gate: downsample luma to a grid + diff vs the prev
-    // grid on the GPU, accumulating a changed-count + bbox + luma-sum verdict on
-    // device; only the ~28-byte verdict crosses back. Mirrors the CUDA gpudiff
-    // path (cuda_motion_bbox_gpudiff): prev grid stays device-resident (ping-pong).
-    void set_motion_params(const MotionParams& p) override {
-        if (p.downsample > 0)      ds_ = p.downsample;
-        if (p.pixel_threshold > 0) thr_ = p.pixel_threshold;
-        if (p.min_cells > 0)       minCells_ = p.min_cells;
-        if (p.luma_jump > 0)       lumaJumpThr_ = p.luma_jump;
-    }
+    void set_motion_params(const MotionParams& p) override { gate_.set(p); }
 
+    // The GPU samples the grid; only that is read back and compared here.
     std::vector<Region> motion(const Surface& s) override {
         if (!s.native || !ctx_.ok) return {};
         CVPixelBufferRef pb = reinterpret_cast<CVPixelBufferRef>(s.native);
 
-        const int sw = std::max(1, s.width  / ds_);
-        const int sh = std::max(1, s.height / ds_);
-        if (minCells_ <= 0) minCells_ = std::max(8, sw * sh / 400);
-
-        ensureGrids(sw, sh);
+        const int ds = gate_.cell_for(s.height), sw = s.width / ds, sh = s.height / ds;
+        if (sw <= 0 || sh <= 0) return {};
+        const NSUInteger need = (NSUInteger)(sw * sh);
+        if (gridCap_ < need) {
+            gridBuf_ = [ctx_.device newBufferWithLength:need options:MTLResourceStorageModeShared];
+            gridCap_ = need;
+        }
 
         // Y plane texture (zero-copy).
         CVMetalTextureRef yRef = nullptr;
@@ -409,76 +350,24 @@ public:
                                               MTLPixelFormatR8Unorm, &yRef);
         if (!yTex) { if (yRef) CFRelease(yRef); return {}; }
 
-        // Reset the device verdict before accumulation. minx/miny start at sw/sh,
-        // maxx/maxy at -1, so the bbox initialises empty (matches CUDA init).
-        MetalMotionVerdict init{};
-        init.cnt = 0; init.minx = sw; init.miny = sh; init.maxx = -1; init.maxy = -1;
-        init.sum_lo = 0; init.sum_hi = 0;
-        std::memcpy([verdictBuf_ contents], &init, sizeof(init));
-
         id<MTLCommandBuffer> cb = [ctx_.queue commandBuffer];
-
-        // 1) downsample current frame's luma into curGridBuf_
-        {
-            id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
-            [enc setComputePipelineState:ctx_.psoDownsample];
-            [enc setTexture:yTex atIndex:0];
-            [enc setBuffer:curGridBuf_ offset:0 atIndex:0];
-            int dsv = ds_;             [enc setBytes:&dsv length:sizeof(int) atIndex:1];
-            int gd[2] = {sw, sh};      [enc setBytes:gd  length:sizeof(gd)  atIndex:2];
-            int fd[2] = {s.width, s.height}; [enc setBytes:fd length:sizeof(fd) atIndex:3];
-            dispatch2D(enc, ctx_.psoDownsample, sw, sh);
-            [enc endEncoding];
-        }
-        // 2) diff curGrid vs prevGrid -> verdict
-        {
-            id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
-            [enc setComputePipelineState:ctx_.psoDiff];
-            [enc setBuffer:curGridBuf_  offset:0 atIndex:0];
-            [enc setBuffer:prevGridBuf_ offset:0 atIndex:1];
-            int gd[2] = {sw, sh};      [enc setBytes:gd length:sizeof(gd) atIndex:2];
-            int thrv = thr_;           [enc setBytes:&thrv length:sizeof(int) atIndex:3];
-            [enc setBuffer:verdictBuf_ offset:0 atIndex:4];
-            dispatch2D(enc, ctx_.psoDiff, sw, sh);
-            [enc endEncoding];
-        }
-        // 3) ping-pong: this frame's grid becomes prev for the next call. A blit
-        //    copy keeps prevGridBuf_ device-resident (no host round trip).
-        {
-            id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
-            [blit copyFromBuffer:curGridBuf_ sourceOffset:0
-                        toBuffer:prevGridBuf_ destinationOffset:0
-                            size:(NSUInteger)(sw * sh)];
-            [blit endEncoding];
-        }
-
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        [enc setComputePipelineState:ctx_.psoDownsample];
+        [enc setTexture:yTex atIndex:0];
+        [enc setBuffer:gridBuf_ offset:0 atIndex:0];
+        [enc setBytes:&ds length:sizeof(int) atIndex:1];
+        int gd[2] = {sw, sh};            [enc setBytes:gd length:sizeof(gd) atIndex:2];
+        int fd[2] = {s.width, s.height}; [enc setBytes:fd length:sizeof(fd) atIndex:3];
+        dispatch2D(enc, ctx_.psoDownsample, sw, sh);
+        [enc endEncoding];
         [cb commit];
-        [cb waitUntilCompleted];      // verdict-only readback after completion
-        if (yRef) CFRelease(yRef);
-
-        MetalMotionVerdict v{};
-        std::memcpy(&v, [verdictBuf_ contents], sizeof(v));
-
-        if (v.cnt < minCells_) return {};   // not enough changed cells
-
-        // Optional global-luma-jump suppression (mirror of CUDA luma_jump_thresh).
-        if (lumaJumpThr_ > 0) {
-            const float mean = (sw * sh > 0) ? (float)v.sum_lo / (float)(sw * sh) : 0.f;
-            if (havePrevMean_ && std::abs(mean - prevMean_) > (float)lumaJumpThr_) {
-                prevMean_ = mean; havePrevMean_ = true;
-                return {};   // whole-scene exposure shift, not a real mover
-            }
-            prevMean_ = mean; havePrevMean_ = true;
-        }
-
-        // Map grid-cell bbox back to source pixels.
-        Region r;
-        r.x = v.minx * ds_;
-        r.y = v.miny * ds_;
-        r.w = std::min((v.maxx - v.minx + 1) * ds_, s.width  - r.x);
-        r.h = std::min((v.maxy - v.miny + 1) * ds_, s.height - r.y);
-        if (r.w <= 0 || r.h <= 0) return {};
-        return { r };
+        [cb waitUntilCompleted];
+        CFRelease(yRef);
+        return motion_.compare(static_cast<const uint8_t*>([gridBuf_ contents]), s.width, s.height, gate_);
+    }
+    bool motion_stats(MotionStats& out) const override {
+        out = motion_.stats();
+        return out.cells > 0;
     }
 
     // Preprocess a (crop of a) surface into a device CHW tensor (MTLBuffer of
@@ -570,23 +459,6 @@ private:
         [enc dispatchThreads:grid threadsPerThreadgroup:tg];
     }
 
-    void ensureGrids(int sw, int sh) {
-        const NSUInteger need = (NSUInteger)(sw * sh);
-        if (gridCap_ < need) {
-            curGridBuf_  = [ctx_.device newBufferWithLength:need
-                                                    options:MTLResourceStorageModeShared];
-            prevGridBuf_ = [ctx_.device newBufferWithLength:need
-                                                    options:MTLResourceStorageModeShared];
-            // first-use prev grid = current frame -> no spurious motion frame 1.
-            std::memset([prevGridBuf_ contents], 0, need);
-            gridCap_ = need;
-        }
-        if (!verdictBuf_) {
-            verdictBuf_ = [ctx_.device newBufferWithLength:sizeof(MetalMotionVerdict)
-                                                   options:MTLResourceStorageModeShared];
-        }
-    }
-
     void ensureChwBuffer() {
         const NSUInteger need = (NSUInteger)(3 * net_ * net_) * sizeof(float);
         if (!chwBuf_ || chwCap_ < need) {
@@ -603,14 +475,11 @@ private:
     std::vector<float> normalised_;   // the tensor as the model wants it, when that differs
     int net_ = 640;
 
-    // motion state (device-resident grids, ping-pong)
-    id<MTLBuffer> curGridBuf_  = nil;
-    id<MTLBuffer> prevGridBuf_ = nil;
-    id<MTLBuffer> verdictBuf_  = nil;
+    // motion state
+    GridMotion::Params gate_;
+    GridMotion motion_;
+    id<MTLBuffer> gridBuf_ = nil;
     NSUInteger gridCap_ = 0;
-    int ds_ = 8, thr_ = 25, minCells_ = 0;
-    int lumaJumpThr_ = 0;
-    float prevMean_ = 0.f; bool havePrevMean_ = false;
 
     // preprocess output tensor (reused; single-thread consume-before-next contract)
     id<MTLBuffer> chwBuf_ = nil;
@@ -670,25 +539,22 @@ std::unique_ptr<HwBackend> make_metal_backend() {
 //     Fallback: pad the grid to a multiple of the threadgroup and rely on the
 //     in-kernel bounds checks (already present).
 //
-//  7. Atomic luma sum: split into sum_lo/sum_hi but only sum_lo is used. Fine for
-//     grids where sw*sh*255 < 2^32 (true up to ~16M cells). Verify for your grid.
-//
-//  8. ORT CoreML EP: confirm OrtSessionOptionsAppendExecutionProvider_CoreML and
+//  7. ORT CoreML EP: confirm OrtSessionOptionsAppendExecutionProvider_CoreML and
 //     the flag constants against the installed onnxruntime; prefer including
 //     <coreml_provider_factory.h>. Verify the YOLO26 model converts to a CoreML
 //     ML Program (COREML_FLAG_CREATE_MLPROGRAM) without unsupported-op fallback to
 //     CPU. If conversion is poor, try the Metal/MPS EP or run on CPU EP as a sanity
 //     baseline.
 //
-//  9. infer() input tensor: built over MTLBuffer.contents (shared storage, UMA).
+//  8. infer() input tensor: built over MTLBuffer.contents (shared storage, UMA).
 //     Confirm chwBuf_ uses MTLResourceStorageModeShared (it does) so contents is
 //     valid CPU memory; the CoreML EP takes a CPU input tensor and moves it.
 //
-// 10. ARC vs manual memory: this file assumes -fobjc-arc for id<MTL*> objects and
+//  9. ARC vs manual memory: this file assumes -fobjc-arc for id<MTL*> objects and
 //     manual CFRelease for CV*/CF* objects. If built without ARC, add retain/release
 //     for the id<> members. The (__bridge ...) cast in infer() assumes ARC.
 //
-// 11. No InferenceEngine batching here (unlike CUDA's shared engine). This runs a
+// 10. No InferenceEngine batching here (unlike CUDA's shared engine). This runs a
 //     per-call Ort::Session::Run. If many streams share a Mac, consider a batched
 //     engine analogous to detect_engine for CoreML too.
 // ===========================================================================

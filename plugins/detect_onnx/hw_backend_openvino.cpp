@@ -39,6 +39,7 @@
 // the "VALIDATE ON INTEL HARDWARE" checklist at the bottom of the file.
 
 #include "hw_backend.hpp"
+#include "grid_motion.hpp"
 
 #if defined(ZM_WITH_OPENVINO)
 
@@ -239,63 +240,22 @@ public:
         if (s.owner) { AVFrame* f = static_cast<AVFrame*>(s.owner); av_frame_free(&f); s.owner = nullptr; }
     }
 
-    // Cheap luma-diff motion gate, mirroring cuda_motion_bbox_cpudiff: downscale the
-    // frame to a small (sw x sh) luma grid, diff it against the previous frame's grid,
-    // and return one merged bbox (in source pixels) over the changed cells.
+    void set_motion_params(const MotionParams& p) override { gate_.set(p); }
+
+    // Cheap luma-diff motion gate: one luma sample per cell, compared by GridMotion.
     //
     // ON-DEVICE NOTE: the downscale SHOULD be a VAAPI/oneVPL VPP pass on the GPU so the
-    // full frame never crosses to the host — only the tiny grid does (exactly the PCIe
-    // story of the CUDA cpudiff path). The diff itself is currently on the host; an
-    // OpenVINO/OpenCL kernel (or an ov:: preprocessing op) could move the diff
-    // on-device too — see the OPENCL TODO below — but for a coarse grid the host diff
-    // is negligible, so the scaffold keeps it on the CPU.
-    void set_motion_params(const MotionParams& p) override {
-        if (p.downsample > 0)      ds_ = p.downsample;
-        if (p.pixel_threshold > 0) thr_ = p.pixel_threshold;
-        if (p.min_cells > 0)       minCells_ = p.min_cells;
-    }
-
+    // full frame never crosses to the host, only the small grid.
     std::vector<Region> motion(const Surface& s) override {
-        const int sw = std::max(1, s.width / ds_);
-        const int sh = std::max(1, s.height / ds_);
-        if (minCells_ <= 0) minCells_ = std::max(8, sw * sh / 400);
-
+        const int ds = gate_.cell_for(s.height), sw = s.width / ds, sh = s.height / ds;
+        if (sw <= 0 || sh <= 0) return {};
         std::vector<uint8_t> grid(static_cast<size_t>(sw) * sh, 0);
-        if (!downscale_luma_grid(s, sw, sh, grid)) return {};
-
-        // First frame: seed prev grid, report no motion.
-        if (prevGrid_.size() != grid.size()) { prevGrid_ = grid; return {}; }
-
-        // Host diff over the small grid (connected bbox of changed cells).
-        // TODO(intel/opencl): to keep the diff on-device, run a tiny OpenCL/oneAPI
-        // kernel (or an ov::Model preprocessing graph) over two device-resident grids
-        // and read back only a ~24-byte verdict, exactly like cuda_motion_bbox_gpudiff.
-        int minx = sw, miny = sh, maxx = -1, maxy = -1, changed = 0;
-        for (int gy = 0; gy < sh; ++gy) {
-            for (int gx = 0; gx < sw; ++gx) {
-                const int idx = gy * sw + gx;
-                const int d = std::abs(int(grid[idx]) - int(prevGrid_[idx]));
-                if (d >= thr_) {
-                    ++changed;
-                    minx = std::min(minx, gx); maxx = std::max(maxx, gx);
-                    miny = std::min(miny, gy); maxy = std::max(maxy, gy);
-                }
-            }
-        }
-        prevGrid_ = std::move(grid);
-
-        if (changed < minCells_ || maxx < 0) return {};
-
-        // Grid cells -> source pixels (each cell spans ds_ px). Clamp to frame.
-        Region r;
-        r.x = std::clamp(minx * ds_, 0, s.width);
-        r.y = std::clamp(miny * ds_, 0, s.height);
-        const int x2 = std::clamp((maxx + 1) * ds_, 0, s.width);
-        const int y2 = std::clamp((maxy + 1) * ds_, 0, s.height);
-        r.w = std::max(0, x2 - r.x);
-        r.h = std::max(0, y2 - r.y);
-        if (r.w <= 0 || r.h <= 0) return {};
-        return { r };
+        if (!downscale_luma_grid(s, ds, sw, sh, grid)) return {};
+        return motion_.compare(grid.data(), s.width, s.height, gate_);
+    }
+    bool motion_stats(MotionStats& out) const override {
+        out = motion_.stats();
+        return out.cells > 0;
     }
 
     // Preprocess a (crop of a) surface into a model-input CHW tensor. On Intel this is
@@ -349,16 +309,16 @@ private:
     // Downscale the surface's luma to an (sw x sh) grid. Real impl: VAAPI/oneVPL VPP
     // scale to sw x sh, NV12, then read back just the Y plane (the grid). Scaffold:
     // transfer the hw surface to host NV12 once and box-average on the CPU.
-    bool downscale_luma_grid(const Surface& s, int sw, int sh, std::vector<uint8_t>& grid) {
+    bool downscale_luma_grid(const Surface& s, int ds, int sw, int sh, std::vector<uint8_t>& grid) {
         // TODO(intel): VPP downscale on the GPU; read back only sw*sh bytes.
         std::vector<uint8_t> y; int ystride = 0;
         if (!fetch_luma_host(s, y, ystride)) return false;
         if (y.empty()) return false;
         // Box-average source luma into the grid (coarse; good enough for a motion gate).
         for (int gy = 0; gy < sh; ++gy) {
-            const int sy0 = gy * ds_, sy1 = std::min(sy0 + ds_, s.height);
+            const int sy0 = gy * ds, sy1 = std::min(sy0 + ds, s.height);
             for (int gx = 0; gx < sw; ++gx) {
-                const int sx0 = gx * ds_, sx1 = std::min(sx0 + ds_, s.width);
+                const int sx0 = gx * ds, sx1 = std::min(sx0 + ds, s.width);
                 uint32_t acc = 0; int n = 0;
                 for (int yy = sy0; yy < sy1; ++yy)
                     for (int xx = sx0; xx < sx1; ++xx) { acc += y[size_t(yy) * ystride + xx]; ++n; }
@@ -452,8 +412,8 @@ private:
 
     zm::detect::ModelRef model_;
     int net_ = 640;
-    std::vector<uint8_t> prevGrid_;            // per-instance motion state (host grid)
-    int ds_ = 8, thr_ = 25, minCells_ = 0;     // downscale factor, per-cell diff thr, min changed cells
+    GridMotion::Params gate_;
+    GridMotion motion_;
 };
 
 }  // namespace
@@ -486,7 +446,7 @@ std::unique_ptr<HwBackend> make_openvino_backend() {
 //  4. CSC correctness: BT.601 vs BT.709 — compare a few decoded boxes against the
 //     CPU/CUDA path on the same frame; adjust coefficients if colours are off.
 //  5. Motion gate: replace fetch_luma_host's full-frame readback with a real
-//     VAAPI/oneVPL VPP downscale so only the sw*sh grid crosses to host; tune ds_/thr_.
+//     VAAPI/oneVPL VPP downscale so only the sw*sh grid crosses to host.
 //  6. Zero-copy (perf): wire ov::intel_gpu::ocl::VAContext so preprocess() yields a
 //     GPU surface and infer() binds an ov::RemoteTensor — eliminates the host CHW copy.
 //  7. Decide native-API (this file) vs the lower-effort ORT OpenVINO EP (see header

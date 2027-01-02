@@ -109,7 +109,8 @@ reported was real, recall is how much of what was real it reported, both in perc
 machine had other work on it, so compare the rows with each other and don't quote them alone. The
 scripts that measured this are not in the repo.
 
-**`motion_gate` with `background_seconds`.** The table shows how many of the pictures with a moving
+**`motion_gate` with `background_seconds`.** The default for `min_changed_pixels` was 50 then; for what it is
+now see [Who the motion gate sees](#who-the-motion-gate-sees). The table shows how many of the pictures with a moving
 shape opened the gate, in percent. The shape is a rectangle that crosses a 640x360 picture at
 25 pictures a second, 60 grey levels from the background.
 
@@ -170,6 +171,222 @@ recording has 448 pictures.
 
 `--cpus` (and systemd's `CPUQuota=`) is a quota that stops every thread once it is used up, so
 priority can't save the recording. Give a container whole cores with `--cpuset-cpus` instead.
+
+### False alarms and `confirm_looks`
+
+2026-12-31, M4 Pro. Four public MEVA clips of 5 minutes
+at 1080p (Kitware and IARPA, CC BY 4.0, https://mevadata.org). Two show nobody: `school.G336` at dawn, with
+parked cars and traffic far away, and `hospital.G341` at night. Two are busy: `hospital.G341` (a bus
+stop) and `bus.G340` (a car park). Every picture was fed in and none dropped. The scripts that measured this are
+not in the repo.
+
+- **D-FINE S** is `decode_detect` with `roi_motion`, `max_fps` 5 and `conf_threshold` 0.5.
+- **YOLOX S** is 640x360 pictures through `motion_gate` (`background_seconds` 2, `probe_interval` 5) to
+  `detect_onnx` with `max_fps` 5, `still_after` 30 and `conf_threshold` 0.25.
+
+**The whole clips.** "False" is the number of events on the two clips without people. A new event starts
+when nothing has counted for 10 s. "Missed" is how many of MEVA's annotated visits that 1 finds never count.
+The delay is from the first time the detector sees something that moves on until it counts, at the bus
+stop.
+
+| `confirm_looks` | D-FINE S: false | missed | delay, middle / 9 of 10 / longest | YOLOX S: false | missed | delay, middle / 9 of 10 / longest |
+|---|---|---|---|---|---|---|
+| 1 | 4 | 0 of 55 | 0 | 4 | 0 of 56 | 0 |
+| 2 | 1 | 0 | 0.2 s / 1.0 s / 3.8 s | 0 | 4 | 0.4 s / 1.2 s / 2.0 s |
+| 3 | 0 | 0 | 0.4 s / 1.0 s / 3.8 s | 0 | 4 | 0.4 s / 1.2 s / 2.0 s |
+
+YOLOX S saw three of the four missed visits in one picture each, at 0.27 to 0.34. The fourth is a car with
+only its end in view at the edge of the picture.
+
+Most false events were not one-off mistakes. The same parked car, 14 by 8 of the detector's pixels, was
+found every few seconds for minutes. Counting looks alone still left 3 events at 3 looks, so an object
+must move as well.
+
+**A person doesn't have to move.** They also count once found in half of the looks for 3 s, which leaves 2 s of
+the recording's 5 s `pre_roll_sec`. One man at the bus stop is found from 88.6 s on and hardly moves. He counts
+at 91.6 s, and the recording starts before he was first seen. The rule brought back no event on the two
+clips without people. At the bus stop, D-FINE S takes a dark window with an awning for a person, 34 times in the first
+23 s and in five later spells. The first spell counts. In the later ones the window counts only while
+somebody passes it: a place where someone counted without ever moving, and then wasn't there in more than
+5 looks and for 10 s, has had its turn, until nothing was found there for 10 minutes. When nobody looked, because
+nothing moved, the place has not had its turn. So somebody who works in one spot counts again each time they move, after at
+most 3 s.
+
+**Parked cars close together look like one car that jumps.** The detector finds now one of them, now a part of one, now two as
+one, and each time the box is somewhere else. So where a vehicle was found in `confirm_looks` pictures without moving,
+a vehicle counts only when it goes on the same way: two steps within 2 s, or a little further in each of three pictures, and
+not to a place it was in before. This goes for everything but people, who count as before. It needs about 3 looks a second. With
+fewer a car is gone before its second step, so the first jump still counts there. Three boxes that happen to lie in a
+line can still pass for a car that drives by.
+
+Measured with `hw` `cuda`, 5 looks a second and `confirm_looks` 3, on the clips and films of
+[Who the motion gate sees](#who-the-motion-gate-sees), before / now:
+
+| | D-FINE S | YOLOX S |
+|---|---|---|
+| False events, eight clips of 5 minutes without people | 2 / 1 | 4 / 4 |
+| Visits recorded at the bus stop, of 36 | 36 / 36 | 36 / 36 |
+| Visits recorded in the car park, of 21 | 21 / 21 | 21 / 21 |
+| Vehicles recorded, of 22: clean, day, night, sub | 22 / 22 each | 22 / 22, 22 / 22, 21 / 21, 22 / 22 |
+| Vehicles recorded, of 22: far | 21 / 20 | 21 / 21 |
+
+The event that is gone was a truck reported now in one place and now in another, on the night clip with noise added. Of the 216
+times that a film is recorded before and now, the vehicle counts later in 40, by 3.8 s at most, except for one car.
+
+That car stands for 18 s and rolls in the last second. The old rule often counted it while it stood, because its box
+jumped to a part of the car and back. Now it can count up to 15 s later. **In one film it is no longer recorded**: at half size
+("far"), with D-FINE S. The detector never saw it roll there, and the jump that counted before came 9 s after the last look.
+
+**One visit at a time.** The clips are too busy to show what happens on an empty street. So each annotated person or
+vehicle was cut out along their boxes and laid over a picture of the empty scene, with 10 s of nothing
+before. Many of the 168 films are short: of the 69 of people who hardly move, 55 last less than 3.5 s, and
+no one can stand there for 3 s in those. "Recorded" counts the visits that start a recording.
+
+| | Films | Detector saw | Recorded with 1 | with 2 | with 3 | Longest delay with 3 |
+|---|---|---|---|---|---|---|
+| D-FINE S, person who moves | 35 | 33 | 33 | 32 | 32 | 2.2 s |
+| D-FINE S, person who hardly moves, 3.5 s or longer | 14 | 6 | 6 | 6 | 6 | 3.6 s |
+| D-FINE S, vehicle that moves | 22 | 22 | 22 | 22 | 22 | 2.4 s |
+| YOLOX S, person who moves | 35 | 22 | 22 | 21 | 21 | 4.4 s |
+| YOLOX S, person who hardly moves, 3.5 s or longer | 14 | 6 | 6 | 6 | 6 | 3.0 s |
+| YOLOX S, vehicle that moves | 22 | 22 | 20 | 18 | 19 | 3.4 s |
+
+With 5 s of pre-roll the first sight was on every recording. Where the detector saw someone late, up to 0.8 s of the
+start of the visit is missing, in 3 films, all with YOLOX S. D-FINE S lost one person it saw for the last 0.2 s only, and YOLOX S
+one it saw in a single picture. The empty scenes gave no event.
+
+These films were measured with `"motion": {"min_cells": 8}` for `decode_detect`, because the gate's default at the time
+opened for 9 of the 35 people who move. It has changed since:
+[Who the motion gate sees](#who-the-motion-gate-sees).
+
+- **3 is a good value for both detectors.** It misses no more than 2, and 2 let one false event through.
+  One event is little to go by.
+- **The extra looks cost** 77 more inferences on the dawn clip (309 instead of 232) and 208 at the bus stop (1310
+  instead of 1102) with D-FINE S and 3. For YOLOX S it was 82 instead of 60, and 1153 instead of 1077.
+
+### Who the motion gate sees
+
+2026-12-31, M4 Pro, `hw` `metal`, 5 looks a second, `confirm_looks` 3. The scripts that measured this are not in the
+repo.
+
+Until now the gate opened when 1/400 of the picture changed at once. A person 100 pixels high in 1080p
+who walks alone changes less than that. Now each group of touching cells that changed is looked at for itself. A
+group counts from 2 cells (3 in 1080p, 4 in 4K) when there was one near it in the look before, or at once when
+it is as large as the old limit. Near is 4 cells for a group as small as noise makes them, and 6 more for each cell
+that the smaller of the two is longer than 3. In both cases some of it must differ from the two pictures before, so a flash in a
+single picture doesn't count twice. Cells are 8 pixels in 1080p and 3 in 640x360.
+
+**Pictures.** The films are those of [False alarms](#false-alarms-and-confirm_looks): 71 visits cut out of two busy MEVA
+clips and laid over a picture of an empty scene. "Clean" has no noise. "Day" and "night" have camera noise added, and are
+H.264 at 2 Mbit/s in 1080p. "Far" is "day" with everything at half the size, so the middle one of the 35
+people is 1/22 of the picture high and the smallest 1/27. "Sub" is a 640x360 stream. The clips are the same four of
+5 minutes each. The two without people were also measured at a low bitrate, and with noise added.
+
+**Visits**, seen by the detector / recorded. Both detectors are in `decode_detect`.
+
+| Films | Moving people, of 35: D-FINE S before | now | YOLOX S before | now | Vehicles, of 22: D-FINE S before | now |
+|---|---|---|---|---|---|---|
+| Clean | 9 / 9 | 35 / 34 | 9 / 9 | 35 / 33 | 14 / 13 | 22 / 22 |
+| Day | 22 / 21 | 33 / 29 | 21 / 20 | 34 / 31 | 22 / 21 | 22 / 22 |
+| Night | 26 / 24 | 29 / 27 | 25 / 23 | 30 / 28 | 22 / 21 | 22 / 22 |
+| Far | 10 / 9 | 26 / 25 | 9 / 8 | 26 / 25 | 15 / 13 | 22 / 20 |
+| Sub | 20 / 16 | 31 / 28 | 17 / 17 | 32 / 28 | 22 / 20 | 22 / 22 |
+
+Noise helped the old gate: with it, a person and some specks elsewhere reached the limit together. The far people
+who are still missed are dark and walk in deep shadow, less than 25 grey levels from what is behind them. A lower
+`pixel_threshold` didn't find them.
+
+**What it costs**, D-FINE S. "Looks" is how many of the pictures the detector looked at, "inferences" how often it ran for
+each 100 pictures. It can run more than once for a picture with movement in several places. The processor time
+is for the 5 minutes, decoding included, and the mean of two runs with nothing else of ours running.
+
+| Clip | Looks before | now | Inferences before | now | Processor time before | now | False events before | now |
+|---|---|---|---|---|---|---|---|---|
+| Dawn, nobody | 16% | 7% | 21 | 9 | 12 s | 10 s | 0 | 0 |
+| Dawn, low bitrate | 19% | 6% | 29 | 11 | | | 0 | 2 |
+| Dawn, noise added | 50% | 8% | 58 | 12 | 18 s | 14 s | 1 | 0 |
+| Night, nobody | 19% | 7% | 19 | 9 | 13 s | 10 s | 0 | 0 |
+| Night, low bitrate | 9% | 4% | 10 | 6 | | | 0 | 0 |
+| Night, noise added | 14% | 3% | 25 | 6 | 13 s | 10 s | 2 | 0 |
+| Bus stop, busy | 73% | 92% | 87 | 200 | 21 s | 35 s | | |
+| Car park, busy | 50% | 91% | 63 | 138 | 18 s | 29 s | | |
+
+A quiet camera costs less than before, because noise spread over the picture no longer opens the gate. **A busy one costs about
+twice the inferences** and 60% more processor time. `"motion": {"max_regions": 3}` made no difference to that. YOLOX S had
+no false event before. Now it has one, at dawn: a car with its lights on that does drive past, 34 pixels wide.
+
+The detector now looks closely at small things, and takes some for people: a tree trunk 22 pixels high, a red bush.
+That is why nothing smaller than 1/36 of the picture counts with `confirm_looks`, except a person who has moved. It is
+the longer side of the box against the shorter side of the picture: 30 pixels in 1080p and 60 in 4K. Without the limit
+there were 12 events instead of 4 in the sixteen runs without people. It was chosen on these clips.
+
+A person at the end of a long drive can be smaller than that. In the same films with the 35 people at a third and a quarter
+of their size, recorded, when the limit held for people as well / with no limit for them / now:
+
+| Middle person, height | D-FINE S | YOLOX S |
+|---|---|---|
+| 1080p, 32 pixels | 11 / 19 / 19 | 11 / 21 / 21 |
+| 1080p, 24 pixels | 8 / 14 / 14 | 8 / 14 / 14 |
+| 4K, 65 pixels | 13 / 22 / 22 | 14 / 23 / 23 |
+| 4K, 49 pixels | 8 / 19 / 19 | 8 / 24 / 23 |
+
+With no limit for people D-FINE S had 4 false events and YOLOX S 5 in those runs. Now it is 2 and 2: what the detector takes for a very small person
+stands still. The rule costs somebody very small who only stands there, and up to twice the inferences on a clip with
+such things in it (dawn, YOLOX S: 306 instead of 137).
+
+**On CUDA** (RTX 5070 Ti, decoding on the GPU too) the gate finds the same. Moving people recorded, of 35, before / now, and the
+processor time for a clip of 5 minutes:
+
+| | Clean | Day | Night | Far | Sub | Dawn, time | Bus stop, time |
+|---|---|---|---|---|---|---|---|
+| `decode_detect`, D-FINE S | 9 / 34 | 21 / 29 | 23 / 28 | 9 / 25 | 19 / 28 | 2.1 s / 1.8 s | 4.4 s / 8.2 s |
+| `decode_detect`, YOLOX S | 9 / 33 | 22 / 30 | 23 / 27 | 9 / 25 | 20 / 28 | 1.4 s / 1.6 s | 2.9 s / 5.5 s |
+| `detect_onnx`, YOLOX S | 9 / 31 | 22 / 29 | 23 / 27 | 9 / 21 | 20 / 27 | 1.5 s / 1.5 s | 3.1 s / 5.7 s |
+
+False events in the eight clips without people: 1 / 1, 0 / 3 and 0 / 1. Of the 36 annotated visits at the bus stop 31 or 32 were recorded
+before, and all of them now.
+
+**At fewer looks a second** more has changed since the last one, on a quiet camera too. How often the gate opened, in
+percent of the looks, before / now, and how many of the 35 people in "day" opened it:
+
+| Looks a second | Dawn | Dawn, noise added | Night | People now |
+|---|---|---|---|---|
+| 5 | 16 / 7 | 50 / 9 | 19 / 7 | 34 |
+| 2 | 41 / 18 | 97 / 46 | 98 / 33 | 34 |
+| 1 | 45 / 25 | 100 / 77 | 99 / 36 | 34 |
+
+With a distance of 4 cells for all groups the numbers of the quiet clips are the same or up to 2 lower. But then a person
+100 pixels high in 1080p was missed walking at 1 look a second and running at 5. A runner at 1 look a second, or at 2 in
+4K, is still seen in some of the looks only.
+
+What that gives with `hw` `cuda` (RTX 5070 Ti) and `confirm_looks` 3, people of 35 that are recorded and false events on
+the eight clips of 5 minutes without people, before / now:
+
+| Looks a second | Day, D-FINE S | YOLOX S | Far, D-FINE S | YOLOX S | False events, D-FINE S | YOLOX S |
+|---|---|---|---|---|---|---|
+| 2 | 20 / 29 | 20 / 30 | 9 / 24 | 8 / 25 | 0 / 5 | 0 / 6 |
+| 1 | 20 / 24 | 16 / 24 | 8 / 18 | 8 / 20 | 1 / 17 | 0 / 3 |
+
+**At 1 look a second D-FINE S has many false events on a poor picture.** All 17 are on the four clips with noise added or
+at a low bitrate, and most are posts whose box jumps about. The old gate gave the detector the whole picture there, in which it
+doesn't see them, nor the people. Give a camera like that 5 looks a second.
+
+**`persist_frames` 3** is not needed with this gate. It halves the inferences on the quiet clips, but D-FINE S then recorded 28
+of the 35 people instead of 34 clean, 25 instead of 29 day and 22 instead of 25 far, the middle one 0.4 to 0.6 s later.
+
+**With nothing set** `decode_detect` used to compare every picture with the one before, 30 a second, and saw 13 of 35 people
+in "day" and 10 in "far". `max_fps` is now 5 by default, which gives 33 and 26.
+
+**Things that move and are nobody** still open the gate. On `school.G336` at night, a flag that waves in the light of a lamp
+kept it open for 63% of the pictures (40% before). It gave no false event with `confirm_looks` 3 (4 before), and 8 with 1
+(2 before). Draw an Inactive zone over such a place. Rain, snow and headlights were not
+measured.
+
+**`motion_gate`** uses the same rule, 5 times a second, unless `min_changed_pixels` is set. On 640x360 pictures with YOLOX S and
+`detect_onnx`, before / now, moving people recorded: 22 / 29 clean, 16 / 28 day, 20 / 23 night, 8 / 9 far. The gate does open for most
+of the far ones, but the detector gets the whole picture there, and a person is 16 pixels high in it. The six clips without
+people gave no event before or now. On four of them the processor time fell by about half, on the other two it rose by 20 and
+45%.
 
 ### Preprocess: NV12 → 640² letterboxed tensor
 
@@ -394,6 +611,9 @@ gate setting against both from the dump.
 
 zmc was in alarm for 1,570 of 2,392 seconds and matched the moving-object seconds closely (recall 95
 to 100% per clip; precision 100% except at night, 77%).
+
+The default changed on 2026-12-31 to one region per mover, with a smaller limit than here; see
+[Who the motion gate sees](#who-the-motion-gate-sees). "Default" below is the one of 2026-12-06.
 
 | Gate (threshold 25) | Motion seconds | zmc seconds also found | Also in zmc | Same as zmc | Same as moving objects |
 |---|---|---|---|---|---|

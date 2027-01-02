@@ -78,6 +78,15 @@ TEST(StillObjects, AClockThatRestartsStartsAgain) {
 }
 
 // At one look every two seconds, the time between looks is not an absence.
+TEST(StillObjects, StartsOverForAPictureOfAnotherSize) {
+    StillObjects still(1);
+    const std::vector<Box> parked = {{2, 0.6f, 100, 100, 60, 40}};
+    for (int i = 0; i < 20; ++i) still.seen(i * 0.2, parked, {"car"});
+    EXPECT_TRUE(still.seen(4, parked, {"car"})[0]);
+    still.start_over();
+    EXPECT_FALSE(still.seen(4.2, parked, {"car"})[0]);
+}
+
 TEST(StillObjects, WorksAtALowAnalysisRate) {
     StillObjects still(30, 2);
     bool last = false;

@@ -156,6 +156,20 @@ TEST(DetectOnnxPlugin, MarksWhatStaysPutWhenAsked) {
     for (const auto& o : events.back()["detections"]) EXPECT_TRUE(o.value("still", false)) << o;
 }
 
+// The toy finds the same two things in every picture, and they never move. Neither is a person.
+TEST(DetectOnnxPlugin, WhatIsSeenTooFewTimesIsTentative) {
+    Detector d;
+    ASSERT_TRUE(d.start({{"confirm_looks", 3}, {"class_names", {"cat", "dog", "bird", "cow"}}}));
+    for (int i = 0; i < 4; ++i) d.picture(i / 5.0);
+    d.picture(1, 7);   // another camera starts from nothing
+    const auto events = d.detections();
+    ASSERT_EQ(events.size(), 5u) << d.log;   // the boxes go out at once
+    for (size_t i = 0; i < events.size(); ++i) {
+        EXPECT_EQ(events[i].value("look_again", false), i < 2 || i == 4) << i;
+        for (const auto& o : events[i]["detections"]) EXPECT_EQ(o.value("tentative", false), true) << i << o;
+    }
+}
+
 // A motion_gate with probe_interval passes one picture on now and then.
 TEST(DetectOnnxPlugin, MarksWhatStaysPutInLooksFarApart) {
     Detector d;

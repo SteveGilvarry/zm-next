@@ -2,7 +2,7 @@
 // stays in VRAM, motion + crop + inference all run on the device.
 //
 // Drives the real decode_ffmpeg plugin in CUDA mode (emits ZM_HW_CUDA surfaces),
-// then per frame: on-GPU luma-diff motion (cuda_motion_bbox_cpudiff), full-frame GPU
+// then per frame: on-GPU luma-diff motion (cuda_luma_grid), full-frame GPU
 // detect, and — when motion — a zero-copy ROI-crop GPU detect (cuda_infer_nv12
 // with a crop rect). Nothing but a tiny motion grid + the small output tensor
 // ever crosses PCIe; the frame itself never leaves the GPU.
@@ -11,7 +11,8 @@
 
 #include "zm_plugin.h"
 #include "detect_session.hpp"
-#include "detect_cuda.hpp"            // cuda_infer_nv12, cuda_motion_bbox_cpudiff, MotionRoi, Box
+#include "detect_cuda.hpp"            // cuda_infer_nv12, cuda_luma_grid, MotionRoi, Box
+#include "grid_motion.hpp"
 #include <onnxruntime_cxx_api.h>
 #ifdef BENCH_WITH_CUDA
 #include <cuda_runtime.h>
@@ -76,7 +77,8 @@ struct Ctx {
     int net = 640; float conf = 0.25f;
     int ds = 8, thr = 25, minchg = 0, maxRegions = 8;
     int only = 0;   // 0=all (compare), 1=full, 2=gated, 3=roi  (single-method for profiling)
-    std::vector<uint8_t> prev;
+    std::vector<uint8_t> grid;
+    zm::hw::GridMotion motion_gate;
     // stats
     int frames = 0, motion = 0, inf_full = 0, inf_gate = 0, inf_roi = 0;
     long det_full = 0, det_gate = 0, det_roi = 0, roi_only = 0, full_only = 0, matched = 0, total_regions = 0;
@@ -108,7 +110,12 @@ static void on_frame(void* vc, const void* buf, size_t size) {
         return;
     }
     auto tm = clk::now();
-    auto regions = zm::detect::cuda_motion_regions_cpudiff(yp, ypitch, w, h, c->prev, c->ds, c->thr, c->minchg, c->maxRegions);
+    zm::hw::GridMotion::Params gate;
+    gate.cell = c->ds; gate.threshold = c->thr; gate.min_cells = c->minchg; gate.per_mover = true;
+    zm::detect::cuda_luma_grid(yp, ypitch, w, h, c->ds, c->grid);
+    std::vector<zm::detect::MotionRoi> regions;
+    for (const auto& r : zm::hw::look_regions(c->motion_gate.compare(c->grid.data(), w, h, gate), c->net, w, h, c->maxRegions))
+        regions.push_back({true, r.x, r.y, r.w, r.h, 0});
     c->t_motion += ms(tm);
     ++c->frames;
     if (c->only == 2) {  // motion-gated full-frame inference (skip idle)
@@ -180,7 +187,7 @@ int main(int argc, char** argv) {
 
     Ctx ctx;
     ctx.ds = 8; ctx.thr = thr;
-    ctx.minchg = (minchg < 0) ? std::max(8, (s.w / ctx.ds) * (s.h / ctx.ds) / 400) : minchg;  // per-region
+    ctx.minchg = std::max(0, minchg);  // cells per mover, 0 = the gate's default
     ctx.only = only;
 
     Ort::Env env(ORT_LOGGING_LEVEL_ERROR, "gpuroi");

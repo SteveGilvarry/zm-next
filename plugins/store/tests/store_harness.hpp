@@ -94,6 +94,11 @@ inline json metadata(uint32_t stream, const Clip& clip, int streams = 1) {
             {"pix_fmt", (int)AV_PIX_FMT_YUV420P}, {"extradata", clip.extradata_b64}};
 }
 
+inline json sound_metadata(uint32_t stream, int rate = 8000) {
+    return {{"event", "StreamMetadata"}, {"media", "audio"}, {"stream_id", stream},
+            {"codec_id", (int)AV_CODEC_ID_PCM_ALAW}, {"sample_rate", rate}, {"channels", 1}};
+}
+
 struct ClipInfo {
     fs::path path;
     unsigned streams = 0;
@@ -173,11 +178,12 @@ public:
         ASSERT_NE(cb_, nullptr);
         cb_(user_, ev.dump().c_str());
     }
-    void packet(uint32_t stream, const Packet& p, int64_t pts_usec) {
+    void sound(uint32_t stream, int64_t pts_usec) { packet(stream, {std::vector<uint8_t>(320, 0xd5), true, 0}, pts_usec, ZM_FRAME_COMPRESSED_AUDIO); }
+    void packet(uint32_t stream, const Packet& p, int64_t pts_usec, uint32_t kind = ZM_FRAME_COMPRESSED) {
         std::vector<uint8_t> buf(sizeof(zm_frame_hdr_t) + p.data.size());
         zm_frame_hdr_t hdr{};
         hdr.stream_id = stream;
-        hdr.hw_type = ZM_FRAME_COMPRESSED;
+        hdr.hw_type = kind;
         hdr.bytes = static_cast<uint32_t>(p.data.size());
         hdr.flags = p.key ? 1u : 0u;
         hdr.pts_usec = static_cast<uint64_t>(pts_usec);

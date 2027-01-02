@@ -137,17 +137,30 @@ optional with the defaults shown. Common keys:
   frames/regions that moved), `motion_events` (false; with `roi_motion`, publish
   a `motion` event with `regions` and `zones` for each frame the gate fires on,
   so motion alone raises the alarm and triggers recording, as Modect does),
-  `max_fps` (0 = every frame; most frames per second to check, ZoneMinder's
-  AnalysisFPSLimit; every frame is still decoded), `still_after` (30; seconds an object must be seen in one place, such as a parked
+  `max_fps` (5; most frames per second to check, ZoneMinder's
+  AnalysisFPSLimit; 0 = every frame; every frame is still decoded), `still_after` (30; seconds an object must be seen in one place, such as a parked
   car, before its detections carry `"still": true`; a detection event in which
-  everything is still raises no alarm and starts no recording; 0 = off), `motion` (gate tunables, every key optional, omit to
-  keep the backend default): `downsample` (cell size px, 8), `pixel_threshold`
-  (per-cell luma diff, 25; Vulkan 18), `min_cells` (max(8, cells/400)),
-  `luma_jump` (suppress whole-scene exposure jumps above this, off; Metal and CPU),
-  `multi_region` (false; CUDA: one region per mover instead of one box around
-  everything that changed; `min_cells` then applies to each mover and defaults to max(2, cells/8000)), `max_regions` (cap on those regions, 8), `persist_frames` (1; consecutive
-  frames the gate must fire on before it counts; 3 drops the single-frame pulses
-  at H.264 keyframes), `self_tune` (false; the detector adjusts `min_cells`: up
+  everything is still raises no alarm and starts no recording; 0 = off),
+  `confirm_looks` (1 = everything counts at once; in how many pictures an object must be found, each
+  near where it was in the one before, and move, before it counts; a vehicle where one was found
+  parked must go on the same way, because the box can jump between parked cars; a person who stays counts after 3 s
+  without moving; something whose longer side is under 1/36 of the picture's shorter one, 30 pixels in
+  1080p and 60 in 4K, never counts, except a person who has moved; until then its detections carry
+  `"tentative": true` and are treated like still ones; when the movement stops before that, the same
+  place is looked at again; something that crosses the picture in fewer looks never counts, so with a
+  `max_fps` of 1 or 2 a fast car needs a lower number; 3 is a good value, see
+  [Performance](Performance.md#false-alarms-and-confirm_looks)), `motion` (gate tunables, every key optional, the same for
+  every backend): `multi_region` (true, unless `min_cells` is set and this is not; one region per
+  mover: a group of touching cells that changed, which counts when there was one near it in the look
+  before too, or at once when it is large. false: one box around everything that changed),
+  `min_cells` (with movers the size of one, 2 to 4 cells by picture size; for the one box the cells
+  that must change in the whole picture, max(8, cells/400); see
+  [Performance](Performance.md#who-the-motion-gate-sees)), `downsample` (cell size px, 8; with movers
+  height/120 in a picture below 960 lines), `pixel_threshold` (per-cell luma diff, 25),
+  `luma_jump` (ignore a picture whose mean brightness jumps by more than this, off),
+  `max_regions` (8; parts of a picture the detector looks at, each its own inference. Movers that are
+  close share one, and with too many the closest do), `persist_frames` (1; consecutive
+  frames the gate must fire on before it counts. A small mover needs two looks anyway), `self_tune` (false; the detector adjusts `min_cells`: up
   while the gate fires and inference finds nothing that moved, down when a
   full-frame inference every `probe_interval` (5) seconds of quiet finds
   something the gate missed; sets `persist_frames` to 3 unless given).
@@ -179,7 +192,8 @@ optional with the defaults shown. Common keys:
   packets and their `StreamMetadata`. Give it an id the capture does not use
   and name that id in a `store`'s `stream_filter` and in `worker_stream`.
   Required below a `privacy_mask`. -1 keeps the input's id, which the camera's
-  own stream also has), `output_audio` (false; with `output_stream_id`, sends the
+  own stream also has. While the encoder doesn't work, a `worker_degraded` event says so and
+  pictures are dropped; with -1 they go on as they came), `output_audio` (false; with `output_stream_id`, sends the
   encoded stream's sound out under that id too, so recordings and live view have
   sound. Stages below this one then get the sound under the new id only), `codec` (output: "h264" | "hevc"/"h265", default "h264"),
   `hwaccel` ("none" | "nvenc" | "videotoolbox" | "vaapi" | "qsv" | "amf") which
@@ -191,13 +205,16 @@ optional with the defaults shown. Common keys:
 
 ## Pre-filter / motion
 - **motion_gate** — `downscale` (4), `pixel_threshold` (20),
-  `min_changed_pixels` (50), `cooldown_frames` (15), `gate` (true),
-  `frame_width`/`frame_height`, `stream_filter`. In front of a detector, also set:
-  - `background_seconds` (0 = off; 2 suits most cameras): also compare each picture with an average
-    of about the last this many seconds. Against the picture before alone, someone small or slow
-    never opens the gate.
+  `min_changed_pixels` (0 = something that moves, however small a part of the picture, looked for 5
+  times a second; a number is how many samples must change in the whole picture), `cooldown_frames` (15), `gate` (true),
+  `frame_width`/`frame_height`, `stream_filter`, and:
+  - `background_seconds` (0 = off; only with a `min_changed_pixels` of your own): also compare each
+    picture with an average of about the last this many seconds. Against the picture before alone,
+    someone small or slow never opens the gate then.
   - `probe_interval` (0 = never; seconds): let a picture through this long after the last one, though
     nothing moved. Use it with the detector's `still_after`, or a parked car is reported each time.
+    With the detector's `confirm_looks` the gate also stays open for `cooldown_frames` when a
+    detection event says `"look_again": true`.
   - `motion_events` (true): false publishes no `motion` events, so movement alone raises no alarm and
     starts no recording.
 - **zones** — zone definitions (ZoneMinder-format: `coords`, `type`,
@@ -303,7 +320,7 @@ the log says which kind was found.
   `--cpuset-cpus` there.
   `max_fps` (0 = every picture; the most pictures looked at each second, per stream; the others are
   passed on and cost no inference), `still_after` (0 = off; as in `decode_detect`, whose default is
-  30) and `zones`, which take the same list and mean the same as in `decode_detect`, except that:
+  30), `confirm_looks` (1; as in `decode_detect`) and `zones`, which take the same list and mean the same as in `decode_detect`, except that:
   - pixels are those of the picture this stage gets (`frame_width` by `frame_height`), so `percent`
     is the safer unit;
   - a Preclusive zone and `min_pixel_threshold` need `roi_motion`, which only works on pictures kept
@@ -323,7 +340,8 @@ the log says which kind was found.
 - **detect_seg** — `model_path`, `input_size`, `conf_threshold`,
   `iou_threshold` (0.45), `mask_dim` (32), `num_classes`, `class_names`,
   `mask_format` ("polygon" | "none"), dims, `ep`, `stream_filter`. `zones` as in `detect_onnx`, by
-  the object's box and not its outline; Preclusive zones do nothing.
+  the object's box and not its outline; Preclusive zones do nothing. `confirm_looks` (1) as in
+  `decode_detect`.
 - **recognize_face** — `detector_model_path`, `embedder_model_path`,
   `gallery` (`[{name, embedding[]}]`), `match_threshold` (0.5), `conf_threshold`,
   `embed_size` (112), `embed_mean` (127.5), `embed_scale` (128), dims, `ep`.
@@ -562,12 +580,15 @@ model name.
   removed on 2026-09-13.
 - **store** — unified recorder. `mode` (`continuous` | `event` | `both`, default
   `continuous`), `root`, `monitor_id`, `stream_filter` (the one stream recorded;
-  empty = the largest; triggers from any stream count), `allow_unmasked`
+  empty = the largest; triggers from any stream count), `record_audio` (true; false leaves the sound
+  out of the recording; it still goes downstream, and an `audio_event` still triggers), `allow_unmasked`
   (false; see **privacy_mask**). Continuous: `max_secs` (300,
   segment rotation). `max_gap_secs` (10; a longer pause starts a new file). Event/both: `pre_roll_sec` (5), `post_roll_sec` (10),
   `trigger_types` (["motion","detection","audio_event","tracked_detection"]; a forced alarm from the worker's `trigger` command always records),
   `max_buffer_sec` (15). Each clip/segment is a ZM event assigned an id by zm-api
-  via the recording_opening → assign_recording → EventClip handshake.
+  via the recording_opening → assign_recording → EventClip handshake. recording_opening
+  carries `pre_roll_sec`, how much of the clip was recorded before that message, so the
+  clip starts that much earlier.
   A clip ends early, and the next starts at the following keyframe, when the
   camera's time jumps (more than 2 s back or `max_gap_secs` ahead), its picture size or codec
   changes, or the file can't be written. In the last case the EventClip carries

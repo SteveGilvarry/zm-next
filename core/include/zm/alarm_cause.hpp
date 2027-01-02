@@ -17,18 +17,26 @@
 
 namespace zm {
 
-// A detection event in which nothing moved: every object is marked `still` (a
-// parked car, seen because something else moved nearby). It isn't a trigger.
-inline bool is_still(const nlohmann::json& object) {
-    const auto it = object.is_object() ? object.find("still") : object.end();
+inline bool is_marked(const nlohmann::json& object, const char* mark) {
+    const auto it = object.is_object() ? object.find(mark) : object.end();
     return object.is_object() && it != object.end() && it->is_boolean() && it->get<bool>();
 }
+// A parked car, seen because something else moved nearby.
+inline bool is_still(const nlohmann::json& object) { return is_marked(object, "still"); }
+// Not seen often enough, or never seen to move, so it may not be there.
+inline bool is_tentative(const nlohmann::json& object) { return is_marked(object, "tentative"); }
+// Whether a detected object may raise an alarm.
+inline bool counts(const nlohmann::json& object) { return !is_still(object) && !is_tentative(object); }
+
+// A detection event in which nothing is known to have moved: no object counts. It
+// isn't a trigger.
 inline bool nothing_moved(const nlohmann::json& ev) {
     if (!ev.is_object()) return false;
-    const auto type = ev.find("type"), objects = ev.find("detections");
-    if (type == ev.end() || (*type != "detection" && *type != "tracked_detection")) return false;
+    const auto type = ev.find("type");
+    if (type == ev.end() || (*type != "detection" && *type != "tracked_detection" && *type != "segmentation")) return false;
+    const auto objects = ev.find(*type == "segmentation" ? "objects" : "detections");
     return objects != ev.end() && objects->is_array() && !objects->empty() &&
-           std::all_of(objects->begin(), objects->end(), is_still);
+           std::none_of(objects->begin(), objects->end(), counts);
 }
 
 class CauseSummary {
@@ -49,7 +57,7 @@ public:
             bool any = false;
             if (ev.contains("detections") && ev["detections"].is_array()) {
                 for (const auto& d : ev["detections"]) {
-                    if (!d.is_object() || is_still(d)) continue;
+                    if (!d.is_object() || !counts(d)) continue;
                     const std::string label = d.value("label", std::string());
                     if (label.empty()) continue;
                     any = true;

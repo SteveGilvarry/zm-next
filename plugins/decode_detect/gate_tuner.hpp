@@ -63,6 +63,9 @@ public:
     unsigned long long probes() const { return probes_; }
     unsigned long long held() const { return held_; }
 
+    // The picture has another size now, so no box can be compared with an earlier one.
+    void start_over() { seen_.clear(); }
+
     // Persistence: feed the gate's verdict for every frame; true once it has
     // fired on enough frames in a row.
     bool accept(bool fired) {

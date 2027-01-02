@@ -61,6 +61,7 @@ TEST(PipelineLoaderTest, DashReadsStdin) {
     ASSERT_EQ(p.size(), 2u);
     EXPECT_EQ(p[0].children, (std::vector<int>{1}));
     EXPECT_NE(p[0].config_json.find("\"username\":\"u\""), std::string::npos);
+    EXPECT_EQ(p[1].config_json, "{}");   // a plugin without a cfg takes its defaults
 }
 
 namespace {

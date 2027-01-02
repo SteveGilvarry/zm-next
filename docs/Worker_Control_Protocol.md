@@ -420,7 +420,7 @@ outage and then at most once a minute.
 | `0x0201` | state_changed | the alarm state changes (canonical, emitted by zm-next since 2026-12-05) | see "Trigger and alarm state" |
 | **`0x0401`** | worker_state | state changes | `state`, `pipeline_hash`, `reason` |
 | **`0x0402`** | stream_auth_failed | camera answered 401/403 | `stream_id`, `retry_in_sec` |
-| **`0x0403`** | worker_degraded | a dependency is down (the shared inference daemon, the GPU, a model) or a plugin did not start, and a stage is skipped | `component`, `effect`, `degraded`, `reason` |
+| **`0x0403`** | worker_degraded | a dependency is down (the shared inference daemon, the GPU, a model, the video encoder) or a plugin did not start, and a stage is skipped | `component`, `effect`, `degraded`, `reason` |
 
 **Auth backoff.** On 401/403 capture stops normal reconnect backoff and waits 60 s, doubling to 15
 min, publishing `stream_auth_failed` each time. A successful login, or (once built) a configure with
@@ -450,9 +450,12 @@ How the state moves:
 
 - A trigger event from a plugin raises ALARM. Triggers are the recorder's: the `store` node's
   `trigger_types`, or motion, detection, audio_event and tracked_detection when it sets none.
-- A detection event in which every object has `"still": true` is not a trigger, for the alarm or the
-  recorder. `decode_detect` marks an object once it has been seen in one place for `still_after`
-  seconds: a parked car is detected again whenever something moves near it.
+- A detection event in which every object has `"still": true` or `"tentative": true` is not a
+  trigger, for the alarm or the recorder. The detector marks an object still once it has been seen in
+  one place for `still_after` seconds: a parked car is detected again whenever something moves near
+  it. With `confirm_looks` above 1 it marks an object tentative until it has been found in that many
+  pictures and has moved, or is a person who has been there for 3 s. Something smaller than 1/36 of the
+  picture stays tentative, unless it is a person who has moved. The boxes go out at once either way.
 - 2 s after the last trigger the state drops to ALERT, and after the recorder's `post_roll_sec`
   (10 s without a `store` node) to IDLE. A trigger during ALERT returns to ALARM.
 

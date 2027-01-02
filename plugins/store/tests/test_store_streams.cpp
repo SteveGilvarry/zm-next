@@ -35,7 +35,81 @@ std::vector<ClipInfo> run_store(const std::string& filter, uint32_t trigger_stre
     return clips_under(root.path);
 }
 
+// Two seconds of picture and sound. Halfway through an audio_event triggers, and half a
+// second later the camera changes its sound codec. Returns the files written.
+std::vector<ClipInfo> run_with_sound(json cfg, const char* name) {
+    const Clip video = encode_clip(96, 64, 48);
+    TempRoot root(name);
+    cfg.update({{"root", root.path.generic_string()}, {"monitor_id", 7}, {"post_roll_sec", 5}});
+    StoreNode store(cfg);
+    store.event(sound_metadata(0));
+    store.event(metadata(0, video));
+    for (int n = 0; n < 48; ++n) {
+        if (n == 24) store.event({{"type", "audio_event"}, {"stream_id", 0}, {"label", "Dog"}});
+        if (n == 36) store.event(sound_metadata(0, 16000));
+        store.packet(0, video.packets[n], n * 40000LL);
+        store.sound(0, n * 40000LL + 1000);
+    }
+    store.stop();
+    EXPECT_TRUE(store.errors.empty());
+    return clips_under(root.path);
+}
+
 }  // namespace
+
+TEST(StoreStreams, RecordsTheSoundToo) {
+    for (const char* mode : {"event", "continuous"}) {
+        const auto clips = run_with_sound({{"mode", mode}}, "sound");
+        ASSERT_EQ(clips.size(), 2u) << mode;   // the new codec needs a new file
+        for (const auto& c : clips) EXPECT_EQ(c.streams, 2u) << mode;
+    }
+}
+
+TEST(StoreStreams, LeavesTheSoundOutWhenAsked) {
+    for (const char* mode : {"event", "continuous"}) {
+        const auto clips = run_with_sound({{"mode", mode}, {"record_audio", false}}, "no_sound");
+        ASSERT_EQ(clips.size(), 1u) << mode;   // the sound still triggers, and its codec doesn't matter
+        EXPECT_EQ(clips[0].streams, 1u) << mode;
+        EXPECT_EQ(clips[0].width, 96) << mode;
+        EXPECT_EQ(clips[0].packets, static_cast<int>(clips[0].pts_ms.size())) << mode;
+        EXPECT_GE(clips[0].packets, 24) << mode;
+    }
+}
+
+// The file starts before what triggered it. zm-api needs to know by how much, or the
+// event's times are wrong by that.
+TEST(StoreStreams, SaysHowMuchOfTheClipCameBefore) {
+    const Clip video = encode_clip(96, 64, 72);   // a keyframe every 12 pictures
+    TempRoot root("came_before");
+    StoreNode store({{"mode", "event"}, {"root", root.path.generic_string()}, {"monitor_id", 7},
+                     {"pre_roll_sec", 1}, {"post_roll_sec", 5}, {"max_buffer_sec", 3}});
+    store.event(metadata(0, video));
+    for (int n = 0; n < 72; ++n) {
+        if (n == 50) store.event({{"type", "motion"}, {"stream_id", 0}, {"score", 40}});
+        store.packet(0, video.packets[n], n * 40000LL);
+    }
+    store.stop();
+    const auto clips = clips_under(root.path);
+    ASSERT_EQ(clips.size(), 1u);
+    ASSERT_EQ(store.named("RecordingOpening").size(), 1u);
+    const json opening = store.named("RecordingOpening")[0];
+    ASSERT_TRUE(opening.contains("pre_roll_sec")) << opening;
+    // The last picture is number 71 and the newest at the trigger was 49.
+    const int before = clips[0].packets - (71 - 49) - 1;
+    EXPECT_GE(before, 25);
+    EXPECT_NEAR(opening["pre_roll_sec"].get<double>(), before * 0.04, 0.001);
+}
+
+TEST(StoreStreams, NothingCameBeforeAContinuousClip) {
+    const Clip video = encode_clip(96, 64, 24);
+    TempRoot root("continuous_start");
+    StoreNode store({{"root", root.path.generic_string()}, {"monitor_id", 7}});
+    store.event(metadata(0, video));
+    for (int n = 0; n < 24; ++n) store.packet(0, video.packets[n], n * 40000LL);
+    store.stop();
+    ASSERT_EQ(store.named("RecordingOpening").size(), 1u);
+    EXPECT_EQ(store.named("RecordingOpening")[0].value("pre_roll_sec", -1.0), 0.0);
+}
 
 // stream_filter [0]: motion found on the sub stream records the main stream.
 TEST(StoreStreams, TriggerOnSubStreamRecordsMainStream) {

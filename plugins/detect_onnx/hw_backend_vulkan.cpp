@@ -1,4 +1,5 @@
 #include "hw_backend.hpp"
+#include "grid_motion.hpp"
 
 // Vulkan HwBackend — the fully-GPU-resident path for AMD/Intel iGPUs and discrete
 // AMD, validated on the RADV iGPU (see bench/vk/). Unlike the VAAPI backend (which
@@ -31,6 +32,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <stdexcept>
 #include <string>
 #include <vector>
 #include <unistd.h>
@@ -77,7 +79,7 @@ struct VkCtx {
     VkPipeline pPipe=0; VkPipelineLayout pLayout=0; VkDescriptorSetLayout pDsl=0;
     VkDescriptorPool pool=0;
     // gate state buffers (prev grid, verdict, chw out)
-    VkBuffer prevB=0,verdB=0,chwB=0; VkDeviceMemory prevM=0,verdM=0,chwM=0; void* verdMap=0; void* chwMap=0;
+    VkBuffer prevB=0,verdB=0,chwB=0; VkDeviceMemory prevM=0,verdM=0,chwM=0; void* prevMap=0; void* verdMap=0; void* chwMap=0;
     int gw=0, gh=0, net=0;
 
     bool make_buf(VkDeviceSize sz, VkBuffer& b, VkDeviceMemory& m, void** map) {
@@ -87,6 +89,13 @@ struct VkCtx {
         a.memoryTypeIndex=mem_index(pd,r.memoryTypeBits,VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT|VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
         VKOK(vkAllocateMemory(dev,&a,nullptr,&m)); VKOK(vkBindBufferMemory(dev,b,m,0));
         if (map) VKOK(vkMapMemory(dev,m,0,sz,0,map)); return true;
+    }
+    // The buffer for the last picture's grid, for pictures of this size.
+    bool make_grid(int width, int height, int ds) {
+        if (prevB) vkDestroyBuffer(dev,prevB,nullptr);
+        if (prevM) vkFreeMemory(dev,prevM,nullptr);   // unmaps it too
+        prevB=0; prevM=0; prevMap=0; gw=width/ds; gh=height/ds;
+        return make_buf((VkDeviceSize)gw*gh*4,prevB,prevM,&prevMap);
     }
     VkPipeline make_pipe(const std::string& spvPath, VkDescriptorSetLayout dsl, uint32_t pcBytes, VkPipelineLayout& outLayout) {
         auto code=load_spv(spvPath); if (code.empty()) return 0;
@@ -115,7 +124,7 @@ struct VkCtx {
         VKOK(vkCreateDevice(pd,&dci,nullptr,&dev)); vkGetDeviceQueue(dev,qfi,0,&queue);
         fdProps=(PFN_vkGetMemoryFdPropertiesKHR)vkGetDeviceProcAddr(dev,"vkGetMemoryFdPropertiesKHR");
 
-        gw=width/ds; gh=height/ds; net=net_;
+        net=net_;
         VkSamplerCreateInfo s0{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO}; s0.magFilter=s0.minFilter=VK_FILTER_NEAREST; s0.addressModeU=s0.addressModeV=s0.addressModeW=VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE; vkCreateSampler(dev,&s0,nullptr,&nearest);
         VkSamplerCreateInfo s1=s0; s1.magFilter=s1.minFilter=VK_FILTER_LINEAR; vkCreateSampler(dev,&s1,nullptr,&linear);
 
@@ -132,7 +141,7 @@ struct VkCtx {
         VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO}; dp.maxSets=512; dp.poolSizeCount=2; dp.pPoolSizes=ps; dp.flags=VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT; vkCreateDescriptorPool(dev,&dp,nullptr,&pool);
         VkCommandPoolCreateInfo cp{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO}; cp.queueFamilyIndex=qfi; cp.flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT; vkCreateCommandPool(dev,&cp,nullptr,&cmdPool);
         VkCommandBufferAllocateInfo cb{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO}; cb.commandPool=cmdPool; cb.commandBufferCount=1; vkAllocateCommandBuffers(dev,&cb,&cmd);
-        if(!make_buf((VkDeviceSize)gw*gh*4,prevB,prevM,nullptr)) return false;
+        if(!make_grid(width,height,ds)) return false;
         if(!make_buf(5*4,verdB,verdM,&verdMap)) return false;
         if(!make_buf((VkDeviceSize)3*net*net*4,chwB,chwM,&chwMap)) return false;
         return true;
@@ -182,6 +191,11 @@ public:
     std::vector<Region> motion(const Surface& s) override {
         AVFrame* in=(AVFrame*)s.owner; if(!in) return {};
         if(!ensure_ctx(s.width,s.height)) return {};
+        if(const int ds=gate_.cell_for(s.height); !ctx_.prevMap||s.width/ds!=ctx_.gw||s.height/ds!=ctx_.gh) {
+            // The camera changed the size of its picture. Nothing to compare with yet.
+            hasPrev_=false; ds_=ds;
+            if(!ctx_.make_grid(s.width,s.height,ds)) throw std::runtime_error("no Vulkan memory for the motion grid");
+        }
         VADRMPRIMESurfaceDescriptor d; if(!export_surface(in,d)) return {};
         VkImage img; VkDeviceMemory mem; VkImageView view;
         bool ok=ctx_.import_plane(d,0,VK_FORMAT_R8_UNORM,s.width,s.height,img,mem,view);
@@ -191,11 +205,16 @@ public:
         int* v=(int*)ctx_.verdMap; v[0]=0; v[1]=ctx_.gw; v[2]=ctx_.gh; v[3]=-1; v[4]=-1;
         run_motion(img,view);
         vkDestroyImageView(ctx_.dev,view,nullptr); vkDestroyImage(ctx_.dev,img,nullptr); vkFreeMemory(ctx_.dev,mem,nullptr);
-        int cnt=v[0]; bool active = hasPrev_ && cnt>=minCells_; hasPrev_=true;
-        if(!active) return {};
-        Region r; r.x=v[1]*ds_; r.y=v[2]*ds_; r.w=std::min((v[3]+1)*ds_,s.width)-r.x; r.h=std::min((v[4]+1)*ds_,s.height)-r.y;
-        return { r };
+        hasPrev_=true;
+        // The shader leaves this picture's grid in the buffer, one uint per cell.
+        const uint32_t* cells=(const uint32_t*)ctx_.prevMap; grid_.resize((size_t)ctx_.gw*ctx_.gh);
+        for(size_t k=0;k<grid_.size();k++) grid_[k]=(uint8_t)cells[k];
+        auto gate=gate_; gate.cell=ds_;
+        return motion_.compare(grid_.data(),s.width,s.height,gate);
     }
+
+    bool motion_stats(MotionStats& out) const override { out=motion_.stats(); return out.cells>0; }
+    bool crops() const override { return false; }
 
     DeviceTensor preprocess(const Surface& s, Region /*crop*/) override {
         DeviceTensor t; t.net=net_; AVFrame* in=(AVFrame*)s.owner; if(!in||!ensure_ctx(s.width,s.height)) return t;
@@ -226,13 +245,9 @@ private:
         VASurfaceID s=(VASurfaceID)(uintptr_t)f->data[3]; vaSyncSurface(dpy,s);
         return vaExportSurfaceHandle(dpy,s,VA_SURFACE_ATTRIB_MEM_TYPE_DRM_PRIME_2,VA_EXPORT_SURFACE_READ_ONLY|VA_EXPORT_SURFACE_SEPARATE_LAYERS,&d)==VA_STATUS_SUCCESS;
     }
-    bool ensure_ctx(int w,int h){ if(ctxOK_) return true; const char* sd=std::getenv("ZM_VK_SHADER_DIR"); ctxOK_=ctx_.init(sd?sd:"bench/vk",w,h,ds_,net_); if(!minCellsSet_) minCells_=std::max(8,(w/ds_)*(h/ds_)/400); return ctxOK_; }
+    bool ensure_ctx(int w,int h){ if(ctxOK_) return true; const char* sd=std::getenv("ZM_VK_SHADER_DIR"); ctxOK_=ctx_.init(sd?sd:"bench/vk",w,h,ds_=gate_.cell_for(h),net_); return ctxOK_; }
 public:
-    void set_motion_params(const MotionParams& p) override {
-        if (p.downsample > 0)      ds_ = p.downsample;
-        if (p.pixel_threshold > 0) thr_ = p.pixel_threshold;
-        if (p.min_cells > 0)     { minCells_ = p.min_cells; minCellsSet_ = true; }
-    }
+    void set_motion_params(const MotionParams& p) override { gate_.set(p); }
 private:
 
     void run_motion(VkImage img, VkImageView view){
@@ -243,7 +258,7 @@ private:
         w[1].dstSet=set;w[1].dstBinding=1;w[1].descriptorCount=1;w[1].descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;w[1].pBufferInfo=&b1;
         w[2].dstSet=set;w[2].dstBinding=2;w[2].descriptorCount=1;w[2].descriptorType=VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;w[2].pBufferInfo=&b2;
         vkUpdateDescriptorSets(ctx_.dev,3,w,0,0);
-        int pc[7]={ctx_.net? (ctx_.gw*ds_):0, 0, ds_, ctx_.gw, ctx_.gh, thr_, hasPrev_?1:0};
+        int pc[7]={ctx_.net? (ctx_.gw*ds_):0, 0, ds_, ctx_.gw, ctx_.gh, gate_.threshold, hasPrev_?1:0};
         pc[0]=ctx_.gw*ds_; pc[1]=ctx_.gh*ds_; // w,h
         dispatch(ctx_.mPipe,ctx_.mLayout,set,pc,sizeof(pc),(ctx_.gw+15)/16,(ctx_.gh+15)/16,img);
         vkFreeDescriptorSets(ctx_.dev,ctx_.pool,1,&set);
@@ -274,9 +289,10 @@ private:
         VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO}; si.commandBufferCount=1; si.pCommandBuffers=&ctx_.cmd; vkQueueSubmit(ctx_.queue,1,&si,VK_NULL_HANDLE); vkQueueWaitIdle(ctx_.queue);
     }
 
-    VkCtx ctx_; bool ctxOK_=false, modelOK_=false, hasPrev_=false, minCellsSet_=false;
+    VkCtx ctx_; bool ctxOK_=false, modelOK_=false, hasPrev_=false;
     NcnnYolo ncnnYolo_;
-    int net_=640, ds_=8, thr_=18, minCells_=8;
+    int net_=640, ds_=8;
+    GridMotion::Params gate_; GridMotion motion_; std::vector<uint8_t> grid_;
 };
 
 }  // namespace

@@ -16,6 +16,7 @@
 // could move to core/ when a non-detect on-device plugin needs it too.)
 
 #include "detect_postprocess.hpp"        // zm::detect::Box, Letterbox
+#include <algorithm>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -57,17 +58,15 @@ struct DeviceTensor {
 // Motion-gate tunables, the same across backends. 0 = keep the backend's default.
 // The gate downsamples luma into a grid of `downsample`-px cells, diffs each cell
 // against the previous frame, and fires when at least `min_cells` cells moved by
-// more than `pixel_threshold`. Defaults: 8 px cells, threshold 25 (Vulkan 18),
-// min_cells = max(8, cells/400), luma_jump off, 8 regions.
+// more than `pixel_threshold`. Defaults: threshold 25, luma_jump off, default_cell()
+// and, for min_cells, ../common/movers.hpp. grid_motion.hpp does the comparing.
 struct MotionParams {
     int downsample = 0;       // grid cell size in source pixels
     int pixel_threshold = 0;  // per-cell |luma diff| that counts as changed
     int min_cells = 0;        // changed cells needed before the gate fires
     int luma_jump = 0;        // suppress a frame whose mean luma jumps by more than this (exposure change)
-    int max_regions = 0;      // cap for the multi-region path
-    int regions = 0;          // 1 = one region per mover instead of one merged box (CUDA); there
-                              // min_cells is the size a single mover needs, not the frame total,
-                              // and defaults to default_mover_cells()
+    int regions = 0;          // 1 = one region per mover instead of one merged box; there min_cells is
+                              // the size a single mover needs, not the frame total
 };
 
 // What the gate measured on the last motion() call. hist[d] counts the grid
@@ -79,11 +78,8 @@ struct MotionStats {
     unsigned int hist[kBins] = {};
 };
 
-// Default min_cells for the one-box gate and for the per-mover gate. The second
-// is what agreed best with zmc and with moving objects on 4K road footage
-// (docs/Performance.md): 16 cells at 3840x2160 with 8 px cells.
-inline int default_gate_cells(int cells) { return cells / 400 > 8 ? cells / 400 : 8; }
-inline int default_mover_cells(int cells) { return cells / 8000 > 2 ? cells / 8000 : 2; }
+// Default cell size: 8 pixels, and less in a small picture for movers, where a person is small too.
+inline int default_cell(int height, bool per_mover) { return per_mover ? std::clamp(height / 120, 2, 8) : 8; }
 
 class HwBackend {
 public:
@@ -119,6 +115,9 @@ public:
     // Statistics from the last motion() call, for a caller that tunes the gate.
     // False when the backend does not measure them.
     virtual bool motion_stats(MotionStats&) const { return false; }
+
+    // Whether preprocess() can take a part of the picture. False: it always takes all of it.
+    virtual bool crops() const { return true; }
 
     // Preprocess a (crop of a) surface into a device CHW tensor, RGB 0..1: infer()
     // converts it to whatever the model wants. crop {0,0,0,0} =

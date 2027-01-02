@@ -3,7 +3,7 @@
   "title": "detect_seg",
   "description": "Runs a YOLO segmentation ONNX model on decoded frames and publishes the outline of each object.",
   "x-plugin-kind": "detect_seg",
-  "x-plugin-version": "1.1.0",
+  "x-plugin-version": "1.2.1",
   "x-ui": {
     "label": "Object outlines",
     "group": "detect",
@@ -47,6 +47,15 @@
       "minimum": 0,
       "maximum": 1,
       "description": "How sure the model must be before an object counts."
+    },
+    "confirm_looks": {
+      "type": "integer",
+      "title": "Pictures before an object counts",
+      "default": 1,
+      "minimum": 1,
+      "maximum": 10,
+      "description": "An object must be found in this many pictures to raise an alarm or start a recording. It must also move, or be a person who stays for 3 seconds. Of very small things, only people who move count. 1 counts everything.",
+      "$comment": "As decode_detect's confirm_looks. Looks in which an object must have been found, each near where it was in the one before, up to 3 times its own size away at one look a second. Something that crosses the picture in fewer looks never counts. It must also have moved, both sides of it or its top and bottom. Where a vehicle was found parked, a vehicle must also go on the same way: a box that jumps between parked cars, or to a part of one, has not moved. That needs about 3 looks a second or more, and with fewer the first jump counts. A person also counts without that, once found in half of the looks for 3 seconds; when that happens in one place again and again and nobody was seen to move there, only the first counts. Something whose longer side is under 1/36 of the picture's shorter one (30 pixels in 1080p, 60 in 4K) never counts, except a person who has moved. Until then its detections are marked tentative, and raise no alarm and start no recording. The boxes are published at once either way."
     },
     "zones": {
       "type": "array",
@@ -250,11 +259,13 @@
     "frame_h",
     "frame_w",
     "label",
+    "look_again",
     "mask",
     "objects",
     "polygon",
     "pts_usec",
     "stream_id",
-    "min_pixel_threshold"
+    "min_pixel_threshold",
+    "tentative"
   ]
 }

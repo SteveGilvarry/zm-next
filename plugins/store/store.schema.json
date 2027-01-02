@@ -3,7 +3,7 @@
   "title": "store",
   "description": "Records compressed media to disk as continuous segments, event clips, or both, and registers each file as a ZoneMinder event with zm-api.",
   "x-plugin-kind": "store",
-  "x-plugin-version": "1.0.0",
+  "x-plugin-version": "1.1.0",
   "x-ui": {
     "label": "Recording",
     "group": "record",
@@ -31,6 +31,12 @@
       "description": "Only matters in a pipeline that has a privacy_mask: configure rejects this node unless it sits below the mask or this is true. Set it to keep an unmasked copy on purpose.",
       "default": false,
       "x-advanced": true
+    },
+    "record_audio": {
+      "type": "boolean",
+      "title": "Record sound",
+      "description": "Turn this off to leave the sound out of the recording. Live view keeps it.",
+      "default": true
     },
     "mode": {
       "type": "string",

@@ -189,17 +189,20 @@ TEST(StoreFaults, LeavesNoEmptyDirectoryWhenTheClipMoves) {
 }
 #endif
 
-// A parked car seen because something else moved is no reason to record.
-TEST(StoreFaults, StillObjectsDoNotStartAClip) {
+// A parked car seen because something else moved is no reason to record, nor is
+// something the detector isn't sure of.
+class StoreMarked : public ::testing::TestWithParam<const char*> {};
+INSTANTIATE_TEST_SUITE_P(Marks, StoreMarked, ::testing::Values("still", "tentative"));
+TEST_P(StoreMarked, ObjectsDoNotStartAClip) {
     const Clip clip = encode_clip(96, 64, 48);
-    TempRoot root("still");
+    TempRoot root(GetParam());
     StoreNode store({{"mode", "event"}, {"root", root.path.generic_string()}, {"monitor_id", 7}});
     store.event(metadata(0, clip));
     for (int n = 0; n < 24; ++n) store.packet(0, clip.packets[n], n * kFrame);
-    json car = {{"label", "car"}, {"confidence", 0.9}, {"still", true}};
+    json car = {{"label", "car"}, {"confidence", 0.9}, {GetParam(), true}};
     store.event({{"type", "detection"}, {"detections", {car}}});
     EXPECT_TRUE(store.named("RecordingOpening").empty());
-    car.erase("still");
+    car.erase(GetParam());
     store.event({{"type", "detection"}, {"detections", {car}}});
     EXPECT_EQ(store.named("RecordingOpening").size(), 1u);
 }

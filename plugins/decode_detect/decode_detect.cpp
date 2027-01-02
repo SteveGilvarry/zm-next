@@ -8,7 +8,7 @@
 // hundreds of MB to save it a percent or so of one core.
 //
 // Config: model_path, model_format("auto"), input_size(640), conf_threshold(0.25), roi_motion(false),
-//         motion{downsample, pixel_threshold, min_cells, luma_jump, max_regions}
+//         motion{downsample, pixel_threshold, min_cells, luma_jump, multi_region, max_regions}
 //         (gate tunables, see zm::hw::MotionParams; omitted = backend default),
 //         zones([{name, type, points, units, min_pixel_threshold}], see zone_filter.hpp),
 //         class_names([labels by class id], default COCO-80),
@@ -17,10 +17,12 @@
 
 #include "zm_plugin.h"
 #include "detect_run.hpp"
+#include "grid_motion.hpp"
 #include "hw_backend.hpp"
 #include "zone_filter.hpp"
 #include "gate_tuner.hpp"
 #include "pace.hpp"
+#include "confirm_objects.hpp"
 #include "still_objects.hpp"
 #include "stream_choice.hpp"
 #include "zm/platform.hpp"
@@ -95,9 +97,13 @@ struct Ctx {
     zm::gate::Tuner tuner;
     zm::gate::Pace pace;   // max_fps
     zm::gate::StillObjects still{kStillAfter};   // parked cars and the like
+    zm::gate::ConfirmObjects confirm;            // what has been seen too few times to count
+    bool lookedOnce = false;
+    int width = 0, height = 0;   // of the picture before; all of the above is in its pixels
     zm::hw::FaultPolicy faults;
     int cfgCells = 0, cfgDownsample = 0, baseCells = 0;
-    bool multiRegion = false;
+    bool scaled = false;   // the gate has its min_cells from the tuner
+    int maxRegions = 8;          // looks for one frame
     FILE* gateDump = nullptr;   // ZM_GATE_DUMP: per-frame gate histogram and detections, for tuning work
 };
 constexpr uint64_t kStatsEvery = 250;
@@ -133,18 +139,24 @@ std::vector<zm::gate::Box> tunerBoxes(const std::vector<zm::hw::Detection>& dets
 }
 
 // Boxes and regions are in the decoded surface's pixels (`w`x`h`), published as
-// frame_w/frame_h so a consumer can scale them onto another stream.
-void publish(Ctx* c, const zm_frame_hdr_t* hdr, const std::vector<zm::hw::Detection>& dets, int w, int h) {
-    if (dets.empty() || !c->host || !c->host->publish_evt) return;
+// frame_w/frame_h so a consumer can scale them onto another stream. Call it for the
+// looks that found nothing too. `parts`: where it looked; none = everywhere.
+void publish(Ctx* c, const zm_frame_hdr_t* hdr, const std::vector<zm::hw::Detection>& dets, int w, int h,
+             const std::vector<zm::gate::Box>& parts) {
     std::vector<std::string> labels;
     for (const auto& d : dets) labels.push_back(className(c, d.class_id));
-    const auto still = c->still.seen(static_cast<double>(hdr->pts_usec) / 1e6, tunerBoxes(dets), labels);
+    const double now = static_cast<double>(hdr->pts_usec) / 1e6;
+    const auto boxes = tunerBoxes(dets);
+    const auto still = dets.empty() ? std::vector<bool>() : c->still.seen(now, boxes, labels);
+    const auto tentative = c->confirm.tentative(now, boxes, labels, static_cast<float>(std::max(w, h)) / static_cast<float>(c->net), still, parts, static_cast<float>(std::min(w, h)));
+    if (dets.empty() || !c->host || !c->host->publish_evt) return;
     json arr = json::array();
     for (size_t i = 0; i < dets.size(); ++i) {
         const auto& d = dets[i];
         json o = {{"label", labels[i]}, {"confidence", d.confidence},
                   {"bbox", {d.x, d.y, d.w, d.h}}, {"class_id", d.class_id}};
         if (still[i]) o["still"] = true;
+        if (tentative[i]) o["tentative"] = true;
         if (!c->zones.empty()) o["zones"] = c->zones.names({d.x, d.y, d.w, d.h});
         arr.push_back(std::move(o));
     }
@@ -194,6 +206,7 @@ void applyGateScale(Ctx* c, double scale) {
     zm::hw::MotionParams p;
     p.min_cells = std::max(1, static_cast<int>(std::lround(c->baseCells * scale)));
     c->be->set_motion_params(p);
+    c->scaled = true;
     ZM_LOG_INFO("decode_detect: gate self-tune: min_cells %d (x%.2f)", p.min_cells, scale);
 }
 
@@ -219,6 +232,18 @@ void onFault(Ctx* c, const std::string& why) {
     std::_Exit(70);
 }
 
+// The camera changed the size of its picture, so nothing is where it was.
+void startOver(Ctx* c, int width, int height) {
+    if (c->width) ZM_LOG_INFO("decode_detect: the picture is %dx%d now, it was %dx%d", width, height, c->width, c->height);
+    c->width = width;
+    c->height = height;
+    c->tuner.start_over();
+    c->still.start_over();
+    c->confirm.start_over();
+    c->lookedOnce = false;
+    c->baseCells = 0;
+}
+
 // Called by the internal decoder for each decoded surface — SYNCHRONOUS, same
 // thread as on_frame(), so the GPU surface is valid for the whole detect.
 void detectFrame(Ctx* c, const void* buf, size_t size) {
@@ -234,19 +259,23 @@ void detectFrame(Ctx* c, const void* buf, size_t size) {
     if (!held) return;
     const zm::hw::Surface& s = held.get();
     const int sw = s.width, sh = s.height;  // the surface is released before publish
-    std::vector<zm::hw::Detection> dets;
+    std::vector<zm::hw::Detection> dets, more;   // `more`: found while looking again for something
+    std::vector<zm::gate::Box> parts;            // of the picture that were looked at; none = all of it
     c->framesIn++;
     zm_frame_analysed(c->host, c->hostCtx);
     const bool zoned = !c->zones.empty();
     if (zoned) c->zones.resolve(s.width, s.height);
     const double now = static_cast<double>(hdr->pts_usec) / 1e6;
     bool fired = false, probed = false;
+    if (sw != c->width || sh != c->height) startOver(c, sw, sh);
     if (c->roiMotion) {
         if (c->baseCells == 0) {
-            const int ds = c->cfgDownsample > 0 ? c->cfgDownsample : 8;
+            const bool movers = c->motion.regions > 0;
+            const int ds = c->cfgDownsample > 0 ? c->cfgDownsample : zm::hw::default_cell(s.height, movers);
             const int cells = (s.width / ds) * (s.height / ds);
             c->baseCells = c->cfgCells > 0 ? c->cfgCells
-                         : c->multiRegion ? zm::hw::default_mover_cells(cells) : zm::hw::default_gate_cells(cells);
+                         : movers ? zm::motion::default_mover_cells(cells) : zm::motion::default_gate_cells(cells);
+            if (c->scaled) applyGateScale(c, c->tuner.scale());
         }
         auto regions = be.motion(s);
         if (!c->tuner.accept(!regions.empty())) regions.clear();
@@ -257,32 +286,41 @@ void detectFrame(Ctx* c, const void* buf, size_t size) {
         }
         if (c->motionEvents && !regions.empty()) publishMotion(c, hdr, regions, sw, sh);
         fired = !regions.empty();
-        for (const auto& r : regions) {
-            auto d = zm::hw::detect(be, s, r, c->conf, c->classes);
+        const auto look = [&](int x, int y, int rw, int rh, std::vector<zm::hw::Detection>& into) {
+            const auto d = zm::hw::detect(be, s, {x, y, rw, rh}, c->conf, c->classes);
             c->infers++;
-            dets.insert(dets.end(), d.begin(), d.end());
-        }
-        if (!fired && c->tuner.probe_due(now)) {
-            // The gate is quiet: look at the whole frame for what it may have missed.
-            dets = zm::hw::detect(be, s, {}, c->conf, c->classes);
-            c->infers++;
-            probed = true;
-        }
+            into.insert(into.end(), d.begin(), d.end());
+            parts.push_back({-1, 0, static_cast<float>(x), static_cast<float>(y), static_cast<float>(rw), static_cast<float>(rh)});
+        };
+        if (fired && !be.crops()) regions = {{0, 0, 0, 0}};
+        else regions = zm::hw::look_regions(regions, c->net, sw, sh, c->maxRegions);
+        for (const auto& r : regions) look(r.x, r.y, r.w, r.h, dets);
+        // The gate doesn't fire for somebody who stands there already.
+        if (!fired && !c->lookedOnce && c->confirm.on()) look(0, 0, 0, 0, more);
+        for (const auto& p : c->confirm.look_again(parts))
+            look(static_cast<int>(p.x), static_cast<int>(p.y), static_cast<int>(p.w), static_cast<int>(p.h), more);
+        probed = parts.empty() && c->tuner.probe_due(now);
+        // The gate is quiet: look at the whole frame for what it may have missed.
+        if (probed) look(0, 0, 0, 0, dets);
+        c->lookedOnce = c->lookedOnce || !parts.empty();
     } else {
         if (c->gateDump) be.motion(s);   // statistics only; every frame is still inferred
         dets = zm::hw::detect(be, s, {}, c->conf, c->classes);
         c->infers++;
     }
     held.release();
-    if ((fired || probed || !c->roiMotion) && c->faults.worked()) publishDegraded(c, false, "detection works again");
+    const bool looked = !parts.empty() || !c->roiMotion;
+    if (looked && c->faults.worked()) publishDegraded(c, false, "detection works again");
     if (c->gateDump) dumpGate(c, hdr, dets);
     if (zoned) {
         // A region or a full frame can hold objects outside the zones.
-        const size_t before = dets.size();
-        dets.erase(std::remove_if(dets.begin(), dets.end(), [c](const zm::hw::Detection& d) {
-                       return !c->zones.counts({d.x, d.y, d.w, d.h});
-                   }), dets.end());
-        c->zoneDets += before - dets.size();
+        for (auto* found : {&dets, &more}) {
+            const size_t before = found->size();
+            found->erase(std::remove_if(found->begin(), found->end(), [c](const zm::hw::Detection& d) {
+                             return !c->zones.counts({d.x, d.y, d.w, d.h});
+                         }), found->end());
+            c->zoneDets += before - found->size();
+        }
     }
     if (fired) {
         if (auto scale = c->tuner.fired(now, tunerBoxes(dets))) applyGateScale(c, *scale);
@@ -291,9 +329,13 @@ void detectFrame(Ctx* c, const void* buf, size_t size) {
         if (r.scale) applyGateScale(c, *r.scale);
         if (!r.moved) dets.clear();   // fixtures only: nothing to report
     }
+    if (!more.empty()) {   // two parts of the picture can hold the same object
+        dets.insert(dets.end(), more.begin(), more.end());
+        dets = zm::detect::merge_overlapping(dets, 0.5f);
+    }
     c->dets += dets.size();
     if (c->framesIn % kStatsEvery == 0) logStats(c, "periodic");
-    publish(c, hdr, dets, sw, sh);
+    if (looked) publish(c, hdr, dets, sw, sh, parts);
 }
 
 void on_decoded(void* vc, const void* buf, size_t size) {
@@ -415,10 +457,10 @@ void openBackend(Ctx* c, const std::string& hw) {
     }
 
     ZM_LOG_INFO("decode_detect: fused decode+detect via %s backend (hwaccel=%s, roi_motion=%d, "
-                "motion{ds=%d thr=%d min_cells=%d luma_jump=%d max_regions=%d}; 0 = backend default; "
+                "motion{ds=%d thr=%d min_cells=%d luma_jump=%d; 0 = default} multi_region=%d max_regions=%d "
                 "persist_frames=%d self_tune=%d)",
                 chosen.c_str(), decHwaccel.c_str(), static_cast<int>(c->roiMotion),
-                c->motion.downsample, c->motion.pixel_threshold, c->motion.min_cells, c->motion.luma_jump, c->motion.max_regions,
+                c->motion.downsample, c->motion.pixel_threshold, c->motion.min_cells, c->motion.luma_jump, c->motion.regions, c->maxRegions,
                 c->tuner.config().persist_frames, static_cast<int>(c->tuner.config().teach));
 }
 
@@ -460,6 +502,7 @@ int start(zm_plugin_t* plugin, zm_host_api_t* host, void* host_ctx, const char* 
     zm::hw::MotionParams& mp = c->motion;
     // Beside the executable, like every other plugin, so the worker's working
     // directory does not matter.
+    mp.regions = 1;
     c->decPath = zm::plugins_dir() + "/decode_ffmpeg/decode_ffmpeg" ZM_PLUGIN_EXT;
     try {
         auto j = json::parse(json_cfg ? json_cfg : "{}");
@@ -469,17 +512,18 @@ int start(zm_plugin_t* plugin, zm_host_api_t* host, void* host_ctx, const char* 
         c->conf = j.value("conf_threshold", 0.25f);
         c->roiMotion = j.value("roi_motion", false);
         c->motionEvents = j.value("motion_events", false);
-        c->pace = zm::gate::Pace(j.value("max_fps", 0.0));
+        c->pace = zm::gate::Pace(j.value("max_fps", 5.0));
         c->still = zm::gate::StillObjects(j.value("still_after", kStillAfter), c->pace.period());
+        c->confirm = zm::gate::ConfirmObjects(j.value("confirm_looks", 1), c->pace.period());
         if (j.contains("motion") && j["motion"].is_object()) {
             const auto& m = j["motion"];
             mp.downsample      = m.value("downsample", 0);
             mp.pixel_threshold = m.value("pixel_threshold", 0);
             mp.min_cells       = m.value("min_cells", 0);
             mp.luma_jump       = m.value("luma_jump", 0);
-            mp.max_regions     = m.value("max_regions", 0);
-            mp.regions         = m.value("multi_region", false) ? 1 : 0;
-            c->multiRegion     = mp.regions > 0;
+            // Somebody who chose min_cells alone chose it for the one box.
+            mp.regions         = m.value("multi_region", mp.min_cells == 0) ? 1 : 0;
+            if (const int n = m.value("max_regions", 0); n > 0) c->maxRegions = n;
             zm::gate::Config tc;
             tc.teach = m.value("self_tune", false);
             tc.persist_frames = std::max(1, m.value("persist_frames", tc.teach ? 3 : 1));

@@ -1,14 +1,16 @@
 // test_encode_ffmpeg_plugin.cpp - the built plugin on small pictures: what happens to
-// the camera's sound.
+// the camera's sound, and when the encoder can't start.
 #include "../../common/tests/loaded_plugin.hpp"
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <climits>
 #include <cstring>
 
 extern "C" {
 #include <libavcodec/avcodec.h>
+#include <libavutil/mem.h>
 }
 
 namespace {
@@ -161,4 +163,58 @@ TEST(EncodeFfmpeg, IgnoresOddEvents) {
     e.sound(0, 10);
     EXPECT_EQ(e.announced(), (Names{"video 0"}));
     EXPECT_EQ(e.sounds(kOut), (Times{10}));
+}
+
+// Nobody below knows the pictures that aren't encoded, so without this a recording is
+// just missing.
+TEST(EncodeFfmpeg, SaysOnceThatTheEncoderDoesNotStart) {
+    NEEDS_X264();
+    Encoder e;
+    ASSERT_TRUE(e.start({{"output_stream_id", kOut}}));
+    av_max_alloc(64);   // no memory for it
+    for (int i = 0; i < 5; ++i) e.picture(0, i * 40);
+    av_max_alloc(INT_MAX);
+    ASSERT_EQ(e.published.size(), 1u);
+    EXPECT_FALSE(e.published[0].value("reason", "").empty());
+    e.published[0].erase("reason");
+    EXPECT_EQ(e.published[0], (json{{"type", "worker_degraded"}, {"component", "encode_ffmpeg"},
+                                    {"effect", "video_not_encoded"}, {"degraded", true}}));
+    EXPECT_EQ(e.forwarded, 0u);
+    e.picture(0, 200);   // it tries again with each picture
+    ASSERT_EQ(e.published.size(), 3u);
+    EXPECT_EQ(e.published[1].value("event", ""), "StreamMetadata");
+    EXPECT_EQ(e.published[2].value("degraded", true), false);
+    EXPECT_EQ(e.forwarded, 1u);
+}
+
+// A hardware encoder can lose its session at any time.
+TEST(EncodeFfmpeg, StartsTheEncoderAgainWhenItStopsWorking) {
+    NEEDS_X264();
+    Encoder e;
+    ASSERT_TRUE(e.start({{"output_stream_id", kOut}, {"gop", 1000}}));
+    for (int i = 0; i < 10; ++i) e.picture(0, i * 40);
+    ASSERT_EQ(e.forwarded, 10u);
+    av_max_alloc(64);
+    for (int i = 10; i < 30; ++i) e.picture(0, i * 40);
+    av_max_alloc(INT_MAX);
+    ASSERT_EQ(e.published.size(), 2u) << e.log;   // the first is the StreamMetadata
+    EXPECT_EQ(e.published[1].value("degraded", false), true);
+    e.sent.clear();
+    for (int i = 30; i < 40; ++i) e.picture(0, i * 40);
+    ASSERT_EQ(e.sent.size(), 10u) << e.log;
+    EXPECT_EQ(e.sent[0].flags & 1u, 1u) << "a new encoder starts with a keyframe";
+    EXPECT_EQ(e.sent[0].pts_usec, 1200000u);
+    ASSERT_EQ(e.published.size(), 3u) << e.log;   // no second StreamMetadata: a recording goes on
+    EXPECT_EQ(e.published[2].value("degraded", true), false);
+}
+
+// Without an id of its own, the pictures go on as they came.
+TEST(EncodeFfmpeg, PassesThePicturesOnWhenTheEncoderDoesNotStart) {
+    Encoder e;
+    ASSERT_TRUE(e.start(json::object()));
+    av_max_alloc(64);
+    for (int i = 0; i < 3; ++i) e.picture(0, i * 40);
+    av_max_alloc(INT_MAX);
+    EXPECT_EQ(e.published.size(), 1u);
+    EXPECT_EQ(e.forwarded, 3u);
 }

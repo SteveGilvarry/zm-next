@@ -2,12 +2,14 @@
 //
 // Diffs downsampled luma between frames and, when "gate" is enabled, only forwards
 // frames downstream while motion is active (plus a cooldown), and one now and then
-// while it is not ("probe_interval"). Placed before an
+// while it is not ("probe_interval"). It also stays open when a detector below has seen
+// something it isn't sure of and asks for another look (`look_again`). Placed before an
 // expensive stage (e.g. detect_onnx) it means YOLO only runs when something moves.
 // It is a pass-through PROCESS plugin: GPU-surface frames and unknown formats are
 // forwarded untouched (gating needs CPU luma).
 
 #include "motion_diff.hpp"
+#include "../decode_detect/pace.hpp"
 
 #include <zm_plugin.h>
 #include <nlohmann/json.hpp>
@@ -15,11 +17,18 @@
 #include <string>
 #include <vector>
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
+#include <cstring>
 
 using json = nlohmann::json;
 
 namespace {
+
+// How to find something that moves; measured in docs/Performance.md. Between two pictures
+// of 30 a second, somebody small or far away changes too little.
+constexpr double kLooks = 5;    // a second
+constexpr int kMoverCells = 3;  // samples, of which this gate takes fewer than decode_detect
 
 struct MotionGateCtx {
     zm_host_api_t* host = nullptr;
@@ -30,7 +39,7 @@ struct MotionGateCtx {
     int frameHeight = 0;
     int step = 4;                 // downscale factor
     int pixelThreshold = 20;      // per-sample luma delta to count as "changed"
-    int minChanged = 50;          // changed samples needed to declare motion
+    int minChanged = 0;           // changed samples needed anywhere to declare motion; 0 = something that moves
     int cooldownFrames = 15;      // keep the gate open this long after last motion
     bool gate = true;             // hard-gate downstream (drop static frames)
     bool motionEvents = true;     // publish a "motion" event for each frame that moved
@@ -39,9 +48,14 @@ struct MotionGateCtx {
 
     // State.
     zm::motiongate::Reference reference;
+    zm::gate::Pace pace;          // of the looks for something that moves
+    zm::motion::Movers movers;
     double lastPassed = -1;       // when a frame last went downstream, in seconds; -1 = none yet
     uint64_t frameCount = 0;
     uint64_t gateOpenUntil = 0;   // forward while frameCount <= this
+    // Set on the detector's thread. Leaked on stop, as an event may still be on its way in.
+    std::atomic<bool>* lookAgain = new std::atomic<bool>(false);
+    void* sub = nullptr;
 };
 
 void forwardFrame(MotionGateCtx* ctx, const void* buf, size_t size) {
@@ -58,6 +72,14 @@ bool fmt_from_hw_type(uint32_t hw_type, zm::motiongate::PixFmt& out) {
     }
 }
 
+// A detector below has found something in too few pictures to be sure of it. That was
+// often the last picture before the gate shut, or one let through while nothing moves.
+void on_event(void* user, const char* text) {
+    if (!text || !std::strstr(text, "\"look_again\"")) return;   // cheap: this hears every event
+    const auto ev = json::parse(text, nullptr, false);
+    if (ev.is_object() && ev.value("look_again", json()) == true) *static_cast<std::atomic<bool>*>(user) = true;
+}
+
 int motion_gate_start(zm_plugin_t* plugin, zm_host_api_t* host, void* host_ctx,
                       const char* json_cfg) {
     auto* ctx = new MotionGateCtx();
@@ -70,12 +92,13 @@ int motion_gate_start(zm_plugin_t* plugin, zm_host_api_t* host, void* host_ctx,
         ctx->frameHeight = j.value("frame_height", 0);
         ctx->step = std::max(1, j.value("downscale", 4));
         ctx->pixelThreshold = j.value("pixel_threshold", 20);
-        ctx->minChanged = j.value("min_changed_pixels", 50);
+        ctx->minChanged = j.value("min_changed_pixels", 0);
         ctx->cooldownFrames = j.value("cooldown_frames", 15);
         ctx->gate = j.value("gate", true);
         ctx->motionEvents = j.value("motion_events", true);
         ctx->probeInterval = j.value("probe_interval", 0.0);
-        ctx->reference = zm::motiongate::Reference(j.value("background_seconds", 0.0));
+        ctx->reference = zm::motiongate::Reference(ctx->minChanged > 0 ? j.value("background_seconds", 0.0) : 0);
+        ctx->pace = zm::gate::Pace(ctx->minChanged > 0 ? 0 : kLooks);
         if (j.contains("stream_filter") && j["stream_filter"].is_array())
             for (const auto& s : j["stream_filter"]) ctx->streamFilter.push_back(s.get<int>());
     } catch (const std::exception& e) {
@@ -84,13 +107,16 @@ int motion_gate_start(zm_plugin_t* plugin, zm_host_api_t* host, void* host_ctx,
     ZM_LOG_INFO("motion_gate: gate=%d downscale=%d pixel_thr=%d min_changed=%d cooldown=%d",
                 ctx->gate ? 1 : 0, ctx->step, ctx->pixelThreshold, ctx->minChanged,
                 ctx->cooldownFrames);
+    if (ctx->gate && host && host->subscribe_evt) ctx->sub = host->subscribe_evt(host_ctx, on_event, ctx->lookAgain);
     plugin->instance = ctx;
     return 0;
 }
 
 void motion_gate_stop(zm_plugin_t* plugin) {
     if (!plugin || !plugin->instance) return;
-    delete static_cast<MotionGateCtx*>(plugin->instance);
+    auto* ctx = static_cast<MotionGateCtx*>(plugin->instance);
+    if (ctx->sub && ctx->host->unsubscribe_evt) ctx->host->unsubscribe_evt(ctx->hostCtx, ctx->sub);
+    delete ctx;
     plugin->instance = nullptr;
 }
 
@@ -119,24 +145,30 @@ void motion_gate_on_frame(zm_plugin_t* plugin, const void* buf, size_t size) {
     }
 
     zm_frame_analysed(ctx->host, ctx->hostCtx);
-    const uint8_t* payload = static_cast<const uint8_t*>(buf) + sizeof(zm_frame_hdr_t);
-    std::vector<uint8_t> cur;
-    int dw = 0, dh = 0;
-    zm::motiongate::downsample_luma(payload, fmt, w, h, ctx->step, cur, dw, dh);
-
     const double now = static_cast<double>(hdr->pts_usec) / 1e6;
-    const int changed = ctx->reference.changed(cur, ctx->pixelThreshold, now);
-    if (changed >= 0 && changed >= ctx->minChanged) {
-        ctx->gateOpenUntil = ctx->frameCount + static_cast<uint64_t>(ctx->cooldownFrames);
-        if (ctx->motionEvents && ctx->host && ctx->host->publish_evt) {
-            json evt;
-            evt["type"] = "motion";
-            evt["stream_id"] = hdr->stream_id;
-            evt["changed"] = changed;
-            evt["pts_usec"] = hdr->pts_usec;
-            ctx->host->publish_evt(ctx->hostCtx, evt.dump().c_str());
+    if (ctx->pace.due(now)) {
+        const uint8_t* payload = static_cast<const uint8_t*>(buf) + sizeof(zm_frame_hdr_t);
+        std::vector<uint8_t> cur;
+        int dw = 0, dh = 0;
+        zm::motiongate::downsample_luma(payload, fmt, w, h, ctx->step, cur, dw, dh);
+        const int changed = ctx->reference.changed(cur, ctx->pixelThreshold, now);
+        const bool moved = ctx->minChanged > 0 ? changed >= ctx->minChanged
+                                               : !ctx->movers.find(ctx->reference.mask(), dw, dh, kMoverCells).empty();
+        if (moved) {
+            ctx->gateOpenUntil = ctx->frameCount + static_cast<uint64_t>(ctx->cooldownFrames);
+            if (ctx->motionEvents && ctx->host && ctx->host->publish_evt) {
+                json evt;
+                evt["type"] = "motion";
+                evt["stream_id"] = hdr->stream_id;
+                evt["changed"] = changed;
+                evt["pts_usec"] = hdr->pts_usec;
+                ctx->host->publish_evt(ctx->hostCtx, evt.dump().c_str());
+            }
         }
     }
+
+    if (ctx->lookAgain->exchange(false))
+        ctx->gateOpenUntil = std::max(ctx->gateOpenUntil, ctx->frameCount + static_cast<uint64_t>(ctx->cooldownFrames));
 
     bool open = !ctx->gate || (ctx->frameCount <= ctx->gateOpenUntil);
     ++ctx->frameCount;

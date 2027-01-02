@@ -17,7 +17,7 @@ class StageRunner;  // per-stage thread + bounded drop-queue
 // Manages dynamic loading and lifecycle of C plugins for a pipeline
 struct PluginConfig {
     std::string path;
-    std::string config_json;
+    std::string config_json = "{}";   // for a node without a cfg
     // Indices (into the flattened pipeline vector) of this node's downstream
     // children, i.e. the plugins its output frames feed. Preserves the JSON tree
     // topology so the engine can route frames stage-to-stage instead of fanning
