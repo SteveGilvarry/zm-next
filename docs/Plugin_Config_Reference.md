@@ -105,7 +105,8 @@ optional with the defaults shown. Common keys:
   0x0101/0x0102/0x0105/0x0106) on transitions and `stream_auth_failed` (0x0402)
   per rejected login. (`retry_delay_ms` is parsed but the backoff above governs.)
 - **capture_file** — `path` (required), `stream_id` (0), `loop` (true),
-  `realtime` (true).
+  `realtime` (true), `forward_audio` (true). When it stops reading it publishes `input_ended` with the
+  number of video `frames` it sent and an `error`, empty at the end of the file.
 
 ## Decode / Encode (codec + hardware configurable)
 - **decode_ffmpeg** — input codec is **auto-detected** from the capture plugin's
@@ -122,6 +123,8 @@ optional with the defaults shown. Common keys:
   `hwaccel` "none", as descriptors instead. Those are only valid inside the decoder's own `on_frame` call, so don't
   set it in a pipeline (a queued child reads a freed frame); `decode_detect` sets
   it for its internal decoder. For zero-copy detection use `decode_detect`.
+  `flush_on_stop` (false) passes on the pictures the decoder still holds when it stops, for work on a
+  recording.
 - **decode_detect** — fused hardware decode + on-GPU motion gate + detect in one
   synchronous stage (see `docs/GPU_Pipeline.md`). `model_path`, `model_format` ("auto") and
   `input_size` (640) as under [Detector models](#detector-models),
@@ -216,7 +219,9 @@ optional with the defaults shown. Common keys:
   skipped or missed detections), `person_region` ("body" | "head"; head masks
   the top `head_fraction`, 0.3, of person boxes). Logs `privacy_mask stats`
   (frames/masked/boxes) every 500 frames and on stop. A frame the detectors
-  miss for longer than `hold_ms` passes unmasked.
+  miss for longer than `hold_ms` passes unmasked. `plan` names a file with the
+  boxes to cover on each frame of a recording; a frame the file leaves out is
+  covered whole. `zm-redact` writes it, see `docs/Redacted_Export.md`.
 
   **Prefer masks drawn by the camera** (`docs/ONVIF_Integration.md`): every
   stream then arrives masked and nothing here has to decode or encode. Use this
@@ -264,6 +269,7 @@ the log says which kind was found.
   `yolox_imagenet`, which looks the same as `yolox` from outside.
 - `input_size` must be the size the model was exported for. A mismatch stops the model from loading
   and the log gives the right number. `tools/fetch_detectors.sh` lists it for each model it makes.
+  The Linux packages have the script in `/usr/share/zm-next`.
 - `conf_threshold` depends on the kind of model. The default of 0.25 suits YOLO26 and YOLOX S. Use about
   0.5 for D-FINE and YOLOX Tiny and 0.4 for RF-DETR, which otherwise report many things that aren't
   there. The measurements are under [Detector models](Performance.md#detector-models).
@@ -278,7 +284,8 @@ the log says which kind was found.
 - **detect_onnx** — `model_path`, `model_format` ("auto") and `input_size` (640) as under
   [Detector models](#detector-models), `conf_threshold` (0.25),
   `class_filter`, `class_names` (COCO-80), `frame_width`/`frame_height`, `ep`,
-  `stream_filter`. ReID (appearance embedding for the tracker): `reid` (false);
+  `stream_filter`. `tiles` (1): 2 also looks at four overlapping parts of the picture, which finds
+  smaller objects and takes five times as long (host memory frames only). `threads` (1) per look. ReID (appearance embedding for the tracker): `reid` (false);
   `reid_model_path` (optional OSNet-style ONNX — when set, emits a learned
   embedding per box, else falls back to an HSV colour histogram),
   `reid_input_w` (128) / `reid_input_h` (256).
@@ -530,12 +537,12 @@ model name.
   `continuous`), `root`, `monitor_id`, `stream_filter` (the one stream recorded;
   empty = the largest; triggers from any stream count), `allow_unmasked`
   (false; see **privacy_mask**). Continuous: `max_secs` (300,
-  segment rotation). Event/both: `pre_roll_sec` (5), `post_roll_sec` (10),
+  segment rotation). `max_gap_secs` (10; a longer pause starts a new file). Event/both: `pre_roll_sec` (5), `post_roll_sec` (10),
   `trigger_types` (["motion","detection","audio_event","tracked_detection"]; a forced alarm from the worker's `trigger` command always records),
   `max_buffer_sec` (15). Each clip/segment is a ZM event assigned an id by zm-api
   via the recording_opening → assign_recording → EventClip handshake.
   A clip ends early, and the next starts at the following keyframe, when the
-  camera's time jumps (more than 2 s back or 10 s ahead), its picture size or codec
+  camera's time jumps (more than 2 s back or `max_gap_secs` ahead), its picture size or codec
   changes, or the file can't be written. In the last case the EventClip carries
   `error`, a `recording_failed` event (`path`, `error`, `retry_in_sec`) says that
   nothing is being saved, and recording is tried again every 5 s.

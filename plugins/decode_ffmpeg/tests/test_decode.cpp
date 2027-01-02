@@ -23,7 +23,11 @@ static std::mutex out_mtx;
 static std::map<uint32_t, std::vector<uint64_t>> frames_by_stream;   // FNV-1a hash of each decoded frame, per stream_id
 
 static void stub_log(void*, zm_log_level_t lvl, const char* msg) { printf("[%d] %s\n", lvl, msg); }
-static void stub_publish_evt(void*, const char* json) { printf("Event: %s\n", json); }
+static std::vector<std::string> published;
+static void stub_publish_evt(void*, const char* json) {
+    printf("Event: %s\n", json);
+    published.push_back(json);
+}
 static void stub_on_frame(void*, const void* frame, size_t sz) {
     if (sz < sizeof(zm_frame_hdr_t)) return;
     const zm_frame_hdr_t* hdr = (const zm_frame_hdr_t*)frame;
@@ -113,10 +117,11 @@ TEST(DecodeFfmpeg, DecodesSampleH264) {
 
 // Loads the plugin, starts it with `config`, feeds each (stream_id, packet) in
 // order as a compressed frame, stops it, and returns decoded frames per stream.
-// `events` reach the plugin before the first packet.
+// `events` reach the plugin before the first packet. The first `hidden` packets are
+// marked as not to be shown.
 static std::map<uint32_t, std::vector<uint64_t>> decode_with(const std::string& config,
                                            const std::vector<std::pair<uint32_t, const std::vector<uint8_t>*>>& feed,
-                                           const std::vector<std::string>& events = {}) {
+                                           const std::vector<std::string>& events = {}, size_t hidden = 0) {
     static void (*event_cb)(void*, const char*);
     static void* event_user;
     event_cb = nullptr;
@@ -146,10 +151,12 @@ static std::map<uint32_t, std::vector<uint64_t>> decode_with(const std::string& 
     for (const auto& e : events)
         if (event_cb) event_cb(event_user, e.c_str());
     for (const auto& [stream, pkt] : feed) {
+        const bool hide = hidden > 0 && hidden--;
         std::vector<uint8_t> buf(sizeof(zm_frame_hdr_t) + pkt->size());
         auto* hdr = reinterpret_cast<zm_frame_hdr_t*>(buf.data());
         memset(hdr, 0, sizeof(zm_frame_hdr_t));
         hdr->stream_id = stream;
+        hdr->flags = hide ? ZM_FLAG_HIDDEN : 0u;
         hdr->hw_type = ZM_FRAME_COMPRESSED;
         hdr->bytes = static_cast<uint32_t>(pkt->size());
         memcpy(buf.data() + sizeof(zm_frame_hdr_t), pkt->data(), pkt->size());
@@ -275,6 +282,40 @@ TEST(DecodeFfmpeg, DecodesOneStreamPerNode) {
     EXPECT_EQ(named.count(1), 0u);
     ASSERT_TRUE(named.count(0));
     EXPECT_EQ(named.at(0), alone0.at(0));
+}
+
+// Decoder threads hold pictures back. A recording must not lose its last ones.
+TEST(DecodeFfmpeg, FlushOnStopSendsTheLastPictures) {
+    const auto clip = encode_clip(0, 24);
+    std::vector<std::pair<uint32_t, const std::vector<uint8_t>*>> feed;
+    for (const auto& p : clip) feed.push_back({0, &p});
+    const std::string config = R"({"threads":4,"codec":"mpeg4","stream_filter":[0])";
+    const auto all = decode_with(config + R"(,"flush_on_stop":true})", feed);
+    ASSERT_TRUE(all.count(0));
+    EXPECT_EQ(all.at(0).size(), 24u);
+    EXPECT_LT(decode_with(config + "}", feed).at(0).size(), 24u);
+}
+
+// A file cut without encoding keeps the pictures from before the cut, because later ones need them.
+TEST(DecodeFfmpeg, HiddenPacketsAreDecodedButNotShown) {
+    const auto clip = encode_clip(0, 24);
+    std::vector<std::pair<uint32_t, const std::vector<uint8_t>*>> feed;
+    for (const auto& p : clip) feed.push_back({0, &p});
+    const std::string config = R"({"threads":1,"codec":"mpeg4","stream_filter":[0],"flush_on_stop":true})";
+    const auto all = decode_with(config, feed).at(0), shown = decode_with(config, feed, {}, 5).at(0);
+    ASSERT_EQ(all.size(), 24u);
+    EXPECT_EQ(shown, std::vector<uint64_t>(all.begin() + 5, all.end()));
+}
+
+// The size a node hands on can stay the same while the recording's changes.
+TEST(DecodeFfmpeg, SaysTheSizeBeforeScaling) {
+    const auto clip = encode_clip(0, 3);
+    published.clear();
+    decode_with(R"({"threads":1,"codec":"mpeg4","stream_filter":[0],"flush_on_stop":true,"scale":"32x32"})",
+                {{0, &clip[0]}, {0, &clip[1]}});
+    ASSERT_EQ(published.size(), 1u);
+    EXPECT_NE(published[0].find(R"("width":32,"height":32)"), std::string::npos) << published[0];
+    EXPECT_NE(published[0].find(R"("source_width":64,"source_height":48,"turned":false)"), std::string::npos) << published[0];
 }
 
 // With gpu_output and no hardware decoder, the consumer gets the decoder's own

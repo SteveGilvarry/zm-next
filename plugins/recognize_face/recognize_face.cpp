@@ -27,6 +27,7 @@
 
 #include <array>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 #include <cstdint>
@@ -148,10 +149,11 @@ std::vector<float> runEmbedder(RecognizeFaceCtx* ctx, const uint8_t* rgb) {
 }
 
 // Run the detector on a w x h RGB24 frame, returning source-pixel face boxes.
-std::vector<zm::detect::Box> runDetector(RecognizeFaceCtx* ctx, const uint8_t* rgb,
+// Nothing when it could not look.
+std::optional<std::vector<zm::detect::Box>> runDetector(RecognizeFaceCtx* ctx, const uint8_t* rgb,
                                          int w, int h) {
     std::vector<zm::detect::Box> boxes;
-    if (!ctx->detector) return boxes;
+    if (!ctx->detector) return std::nullopt;
     try {
         const int net = ctx->net;
         zm::detect::Letterbox lb = zm::detect::compute_letterbox(w, h, net);
@@ -182,7 +184,7 @@ std::vector<zm::detect::Box> runDetector(RecognizeFaceCtx* ctx, const uint8_t* r
                             "detector NMS-free)");
                 ctx->warnedUnsupportedShape = true;
             }
-            return boxes;
+            return std::nullopt;
         }
 
         int num = 0;
@@ -192,6 +194,7 @@ std::vector<zm::detect::Box> runDetector(RecognizeFaceCtx* ctx, const uint8_t* r
         boxes = zm::detect::decode_nms_free(out, num, lb, ctx->confThreshold, {});
     } catch (const std::exception& e) {
         ZM_LOG_ERROR("recognize_face: detector inference error: %s", e.what());
+        return std::nullopt;
     }
     return boxes;
 }
@@ -347,7 +350,9 @@ static void recognize_face_on_frame(zm_plugin_t* plugin, const void* buf, size_t
     }
 
     // Stage 1: detect faces.
-    std::vector<zm::detect::Box> faces = runDetector(ctx, payload, w, h);
+    const auto found = runDetector(ctx, payload, w, h);
+    if (found) zm_frame_analysed(ctx->host, ctx->hostCtx);
+    const std::vector<zm::detect::Box> faces = found.value_or(std::vector<zm::detect::Box>{});
 
     if (!faces.empty()) {
         json facesJson = json::array();

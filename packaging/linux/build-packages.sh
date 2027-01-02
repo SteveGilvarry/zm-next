@@ -22,7 +22,7 @@
 #
 # Everything installs under /usr/lib/zm-next, the tree zm-core expects:
 #
-#   zm-core  wl_dump
+#   zm-core  wl_dump  zm-redact
 #   lib/                    ONNX Runtime, found through RUNPATH only
 #   plugins/<kind>/         one folder per plugin
 #   plugins-third-party/    for packages from other authors
@@ -215,7 +215,7 @@ mkdir -p "$core/$tree/plugins" "$core/$tree/plugins-third-party" "$core/usr/bin"
          "$ai/$tree/lib" "$ai/$tree/plugins" "$OUT" "$WORK"
 
 step "stage"
-install -m 0755 "$BUILD/zm-core" "$BUILD/wl_dump" "$core/$tree/"
+install -m 0755 "$BUILD/zm-core" "$BUILD/wl_dump" "$BUILD/zm-redact" "$core/$tree/"
 # zm-core finds its plugins beside the real file, so a link on PATH works.
 ln -s ../lib/zm-next/zm-core "$core/usr/bin/zm-core"
 # For zm-api up to 3.0.0-alpha.3, which reads this list and not `zm-core --catalog`.
@@ -253,13 +253,14 @@ for dir in "$BUILD"/plugins/*/; do
 done
 [ -n "$kinds" ] || fail "no plugins in $BUILD/plugins"
 echo "plugins:$kinds"
-# audio_detect's model is not in the package. This downloads it.
+# No models are in the package. These download them.
 install -D -m 0755 "$SRC/tools/fetch_ced.py" "$ai/usr/share/zm-next/fetch_ced.py"
+install -m 0755 "$SRC/tools/fetch_detectors.sh" "$ai/usr/share/zm-next/fetch_detectors.sh"
 
 # No binary may look for a library in the build machine. ONNX Runtime is found
 # from the plugin's own folder; everything else is the system's.
-strip --strip-unneeded "$core/$tree/zm-core" "$core/$tree/wl_dump"
-patchelf --remove-rpath "$core/$tree/zm-core" "$core/$tree/wl_dump"
+strip --strip-unneeded "$core/$tree/zm-core" "$core/$tree/wl_dump" "$core/$tree/zm-redact"
+patchelf --remove-rpath "$core/$tree/zm-core" "$core/$tree/wl_dump" "$core/$tree/zm-redact"
 for so in "$core/$tree"/plugins/*/*.so "$ai/$tree"/plugins/*/*.so; do
     strip --strip-unneeded "$so"
     patchelf --set-rpath '$ORIGIN:$ORIGIN/../../lib' "$so"
@@ -308,8 +309,8 @@ REQ=([core]=""
      [ai]="zm-next>=$VERSION zm-next-plugin-abi-$ABI"
      [dev]="cmake>=3.19 python3")
 PROV=([core]="zm-next-plugin-abi-$ABI" [ai]="" [dev]="")
-# For fetch_ced.py, which nothing else in the package needs.
-REC=([core]="zm-next-plugins-ai" [ai]="python3 ca-certificates" [dev]="")
+# For the download scripts. Nothing else in the package needs them.
+REC=([core]="zm-next-plugins-ai" [ai]="python3 ca-certificates curl git" [dev]="")
 SUMMARY=([core]="plugin-based video pipeline engine for ZoneMinder"
          [ai]="object, face, plate and sound detection plugins for zm-next"
          [dev]="build zm-next plugins outside the zm-next tree")
@@ -319,8 +320,8 @@ plugins that need no ONNX Runtime. It uses the system's FFmpeg.
 
 It provides zm-next-plugin-abi-$ABI, which every plugin package depends on."
       [ai]="The zm-next plugins that run ONNX models on the CPU, with ONNX Runtime.
-Models are not included. /usr/share/zm-next/fetch_ced.py downloads one that
-recognises sounds."
+Models are not included. In /usr/share/zm-next, fetch_detectors.sh downloads
+object detectors and fetch_ced.py a model that recognises sounds."
       [dev]="The plugin interface header, find_package(zm-next) with zm_plugin(),
 the schema checker and a template plugin. Built for plugin ABI $ABI.
 The guide is /usr/share/zm-next/sdk/README.md.")
@@ -345,8 +346,9 @@ detector. It needs no NVIDIA library itself."
     DESC[ai]="The zm-next plugins that run ONNX models, built for NVIDIA GPUs: decode
 on NVDEC and detection on the GPU in decode_detect, the shared inference
 daemon zm-infer, and ONNX Runtime's GPU release. It takes the place of
-zm-next-plugins-ai. Models are not included. /usr/share/zm-next/fetch_ced.py
-downloads one that recognises sounds.
+zm-next-plugins-ai. Models are not included. In /usr/share/zm-next,
+fetch_detectors.sh downloads object detectors and fetch_ced.py a model that
+recognises sounds.
 
 The CUDA 12 and cuDNN 9 libraries come from NVIDIA's repository. The NVIDIA
 driver has to be installed already (in a container, the host gives it)."

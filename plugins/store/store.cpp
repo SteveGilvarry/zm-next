@@ -100,10 +100,9 @@ struct AudioParams {
     }
 };
 
-// Video timestamps that move further than this between two packets are a new
+// Video timestamps that move back further than this between two packets are a new
 // timeline (camera reconnected or its clock was set), not a slow frame.
 constexpr int64_t kMaxStepBackUsec = 2000000;
-constexpr int64_t kMaxGapUsec = 10000000;
 // After a failed write or open, stream time before the next try.
 constexpr int64_t kRetryUsec = 5000000;
 // How far decode order may run ahead of display order (B-frames).
@@ -127,6 +126,7 @@ struct StoreState {
     std::string root;
     int monitor_id = 0;
     int max_secs = 300;                   // continuous: segment rotation length
+    int64_t max_gap_usec = 10000000;      // a longer pause between two packets is a new timeline too
     int pre_roll_sec = 5;                 // event: seconds before the trigger
     int post_roll_sec = 10;               // event: seconds after the last trigger
     int max_buffer_sec = 15;              // event: rolling-buffer cap
@@ -498,7 +498,7 @@ bool write_packet(StoreState* st, uint32_t hw_type, bool keyframe,
     const int64_t rel = pts_usec - st->start_ts;
     if (rel < 0) return true;
     // Audio from another timeline: the video packet that follows ends the clip.
-    if (audio && (pts_usec > st->last_pts + kMaxGapUsec || pts_usec < st->last_pts - kMaxGapUsec)) return true;
+    if (audio && (pts_usec > st->last_pts + st->max_gap_usec || pts_usec < st->last_pts - st->max_gap_usec)) return true;
 
     // Packets come in decode order carrying display times, which go up and down
     // when there are B-frames. The muxer also wants a decode time that never goes
@@ -977,7 +977,7 @@ void drive_event(StoreState* st, const zm_frame_hdr_t* hdr) {
 void follow_timeline(StoreState* st, int64_t pts) {
     const int64_t step = pts - st->newest_pts;
     if (st->have_newest) {
-        if (step >= -kMaxStepBackUsec && step <= kMaxGapUsec) {
+        if (step >= -kMaxStepBackUsec && step <= st->max_gap_usec) {
             st->newest_pts = std::max(st->newest_pts, pts);
             return;
         }
@@ -1100,6 +1100,7 @@ int handle_start(zm_plugin_t* plugin, zm_host_api_t* host, void* host_ctx,
         if (j.value("allow_unmasked", false))
             slog(st, ZM_LOG_WARN, "store: allow_unmasked is set; this node may record video no privacy mask touched");
         st->max_secs = j.value("max_secs", 300);
+        st->max_gap_usec = j.value("max_gap_secs", int64_t{10}) * 1000000;
         st->pre_roll_sec = j.value("pre_roll_sec", 5);
         st->post_roll_sec = j.value("post_roll_sec", 10);
         st->max_buffer_sec = j.value("max_buffer_sec", 15);

@@ -157,6 +157,7 @@ if [ -n "$cpu_core" ] && [ -n "$cpu_ai" ]; then
           "and they take the place of the CPU packages"
 fi
 check '[ "$(readlink -f /usr/bin/zm-core)" = "$TREE/zm-core" ]' "zm-core is on PATH"
+check '"$TREE/zm-redact" --help > /dev/null' "zm-redact is beside zm-core and starts"
 check 'grep -q "APP_ZMNEXT__WORKER__BINARY=$TREE/zm-core" /usr/lib/systemd/system/zm-api.service.d/20-zm-next.conf' \
       "the zm-api drop-in names the worker"
 check '[ -d "$TREE/plugins-third-party" ]' "plugins-third-party exists"
@@ -257,9 +258,11 @@ configure() {   # <pipeline json> [limit, default 10]
 }
 CLIP="$SRC/packaging/windows/smoke.mp4"   # 128x96, 2 s
 
-step "the sound model's download script"
+step "the models' download scripts"
 check 'owns "$AI" | grep -qx /usr/share/zm-next/fetch_ced.py' "$AI has it"
 check '/usr/share/zm-next/fetch_ced.py --help > /dev/null' "and it starts"
+check 'owns "$AI" | grep -qx /usr/share/zm-next/fetch_detectors.sh' "$AI has the detectors' script"
+check '{ /usr/share/zm-next/fetch_detectors.sh || true; } | grep yolox_s > /dev/null' "and it lists the models"
 
 step "a worker runs a pipeline"
 out="$(configure "{\"name\":\"t\",\"root\":true,\"plugins\":[{\"id\":\"in\",\"kind\":\"capture_file\",\"cfg\":{\"path\":\"$CLIP\"},

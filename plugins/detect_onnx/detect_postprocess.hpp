@@ -6,10 +6,12 @@
 #include <cstdint>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <optional>
 
 namespace zm::detect {
 
@@ -238,6 +240,114 @@ inline std::vector<Box> decode_grid(const float* out, int net, int columns, cons
         }
     }
     return merge_overlapping(std::move(boxes), iou_thr);
+}
+
+// Part of a picture that the model looks at on its own.
+struct Tile {
+    int x = 0, y = 0, w = 0, h = 0;
+};
+
+// The whole picture and, for n > 1, n by n parts of it. Each part is a quarter
+// larger than its share, so a person on a seam fits in one of them. Shrinking a
+// 4K picture to the model's input leaves distant people too small to find.
+inline std::vector<Tile> tiles_of(int w, int h, int n) {
+    std::vector<Tile> tiles{{0, 0, w, h}};
+    if (n < 2) return tiles;
+    const int tw = std::min(w, w * 5 / (4 * n)), th = std::min(h, h * 5 / (4 * n));
+    for (int row = 0; row < n; ++row)
+        for (int col = 0; col < n; ++col)
+            tiles.push_back({(w - tw) * col / (n - 1), (h - th) * row / (n - 1), tw, th});
+    return tiles;
+}
+
+// What one tile showed, in whole-picture pixels.
+struct TileBoxes {
+    Tile tile;
+    std::vector<Box> boxes;
+};
+
+// The boxes of a w x h picture from looks at several tiles of it. Looks of two
+// tiles at one thing become one box that holds both. A box that a seam cuts
+// joins the box that holds nearly all of it.
+inline std::vector<Box> join_tiles(const std::vector<TileBoxes>& looks, int w, int h) {
+    struct Entry { Box box; size_t tile; bool cut; };
+    std::vector<Entry> all;
+    for (size_t i = 0; i < looks.size(); ++i) {
+        const Tile& t = looks[i].tile;
+        const float edge = 2.0f;
+        for (const auto& b : looks[i].boxes)
+            all.push_back({b, i, (t.x > 0 && b.x <= t.x + edge) || (t.y > 0 && b.y <= t.y + edge) ||
+                                 (t.x + t.w < w && b.x + b.w >= t.x + t.w - edge) ||
+                                 (t.y + t.h < h && b.y + b.h >= t.y + t.h - edge)});
+    }
+    std::stable_sort(all.begin(), all.end(), [](const Entry& a, const Entry& b) { return !a.cut && b.cut; });
+    std::vector<Entry> kept;
+    for (const auto& e : all) {
+        const Box& b = e.box;
+        Entry* same = nullptr;
+        float best = 0.5f;
+        for (auto& k : kept) {
+            if (k.box.class_id != b.class_id || k.tile == e.tile) continue;
+            const float ix = std::max(0.f, std::min(b.x + b.w, k.box.x + k.box.w) - std::max(b.x, k.box.x));
+            const float iy = std::max(0.f, std::min(b.y + b.h, k.box.y + k.box.h) - std::max(b.y, k.box.y));
+            const float inter = ix * iy, uni = b.w * b.h + k.box.w * k.box.h - inter;
+            float share = uni > 0 ? inter / uni : 0;
+            if (e.cut && inter > 0.8f * b.w * b.h) share = std::max(share, 0.51f);
+            if (share > best) { best = share; same = &k; }
+        }
+        if (!same) { kept.push_back(e); continue; }
+        Box& k = same->box;
+        const float x1 = std::max(b.x + b.w, k.x + k.w), y1 = std::max(b.y + b.h, k.y + k.h);
+        k.x = std::min(b.x, k.x);
+        k.y = std::min(b.y, k.y);
+        k.w = x1 - k.x;
+        k.h = y1 - k.y;
+        k.confidence = std::max(b.confidence, k.confidence);
+    }
+    std::vector<Box> boxes;
+    for (const auto& k : kept) boxes.push_back(k.box);
+    return boxes;
+}
+
+// Look at a w x h RGB24 picture and, for n > 1, at n by n parts of it. `infer` runs
+// the model on one letterboxed look (3*net*net floats in 0..1) and gives the boxes in
+// that look's own pixels, or nothing if it failed. `complete` is false if any look did.
+struct TiledBoxes {
+    std::vector<Box> boxes;
+    bool complete = true;
+};
+template <class Infer>
+TiledBoxes detect_tiled(const uint8_t* rgb, int w, int h, int n, int net, std::vector<uint8_t>& part, std::vector<float>& chw,
+                        Infer&& infer) {
+    TiledBoxes out;
+    std::vector<TileBoxes> looks;
+    chw.resize(static_cast<size_t>(3) * net * net);
+    for (const Tile& t : tiles_of(w, h, n)) {
+        const uint8_t* px = rgb;
+        if (t.w != w || t.h != h) {
+            const size_t row = static_cast<size_t>(t.w) * 3;
+            part.resize(row * t.h);
+            for (int y = 0; y < t.h; ++y) {
+                const uint8_t* from = rgb + (static_cast<size_t>(t.y + y) * w + t.x) * 3;
+                std::copy(from, from + row, part.data() + row * y);
+            }
+            px = part.data();
+        }
+        const Letterbox lb = compute_letterbox(t.w, t.h, net);
+        letterbox_rgb_to_chw(px, lb, chw.data());
+        std::optional<std::vector<Box>> found = infer(static_cast<const float*>(chw.data()), lb);
+        if (!found) {
+            out.complete = false;
+            continue;
+        }
+        for (Box& b : *found) {
+            b.x += static_cast<float>(t.x);
+            b.y += static_cast<float>(t.y);
+        }
+        looks.push_back({t, std::move(*found)});
+    }
+    out.boxes = join_tiles(looks, w, h);
+    return out;
 }
 
 } // namespace zm::detect

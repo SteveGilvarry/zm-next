@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstring>
 #include <filesystem>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -151,6 +152,34 @@ TEST(PluginManagerTest, CountsCapturedAndAnalysedFrames) {
     const auto r = link.frameRates().take(1, 0);
     EXPECT_DOUBLE_EQ(r.capture, 5);
     EXPECT_DOUBLE_EQ(r.analysis, 5);
+}
+
+// Offline every frame is worked off, a stage's last output still reaches the
+// stages below it, and the caller learns which frames each stage checked.
+TEST(PluginManagerTest, OfflineLosesNoFrameAndSaysWhichWereChecked) {
+    PluginManager pm;
+    std::mutex mutex;
+    std::vector<uint64_t> checked;
+    int seen = 0;
+    pm.setOffline([&](size_t stage, const zm_frame_hdr_t&) {
+                      std::lock_guard<std::mutex> lock(mutex);
+                      seen += stage == 1;
+                  },
+                  [&](size_t stage, const zm_frame_hdr_t& hdr) {
+                      std::lock_guard<std::mutex> lock(mutex);
+                      if (stage == 1) checked.push_back(hdr.pts_usec);
+                  });
+    auto slow = fixture("process", R"({"flush":3,"sleep_ms":1})", {2});
+    slow.queue_depth = 1;
+    ASSERT_TRUE(pm.loadPipeline({fixture("input", R"({"frames":300})", {1}), slow, fixture("store", "{}")}));
+    ASSERT_TRUE(pm.startAll());
+    pm.stopAll();
+    EXPECT_EQ(count(pm, 1, "fixture_frames"), 300);
+    EXPECT_EQ(count(pm, 2, "fixture_frames"), 3) << "what a stage sends as it stops was lost";
+    EXPECT_EQ(seen, 300);
+    ASSERT_EQ(checked.size(), 300u);
+    EXPECT_EQ(checked.front(), 0u);
+    EXPECT_EQ(checked.back(), 299u);
 }
 
 // Every plugin that looks for motion counts the pictures it looks at, moving or not.

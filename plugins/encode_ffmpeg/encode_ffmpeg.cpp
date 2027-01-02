@@ -233,6 +233,10 @@ static int ensure_encoder(EncoderCtx* ctx, int width, int height,
         ctx->codec_ctx->framerate = AVRational{ctx->fps, 1};
     } else {
         ctx->codec_ctx->time_base = AVRational{1, 1000000};
+        // Without this x264 takes the clock for a million frames a second, gives
+        // each a millionth of the bitrate, and the picture is flat grey. The real
+        // rate comes from the frames' times; this is only where it starts.
+        ctx->codec_ctx->framerate = AVRational{25, 1};
     }
     ctx->time_base = ctx->codec_ctx->time_base;
 

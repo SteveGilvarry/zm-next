@@ -179,6 +179,13 @@ bool PluginManager::startAll(std::string* error) {
         runners_[i] = std::make_unique<StageRunner>(&pipeline_[i].plugin, static_cast<size_t>(depth));
         runners_[i]->setName(nameOf(i));
         if (link_) runners_[i]->setRates(&link_->frameRates());
+        if (offline_) {
+            runners_[i]->setLossless();
+            const auto told = [i](const Watch& w) {
+                return w ? StageRunner::Told([&w, i](const zm_frame_hdr_t& hdr) { w(i, hdr); }) : StageRunner::Told();
+            };
+            runners_[i]->setWatch(told(seen_), told(checked_));
+        }
     }
     // Resolve a node's downstream child runners from the tree topology.
     auto childRunnersOf = [&](size_t i) {
@@ -245,6 +252,18 @@ void PluginManager::stopAll() {
     if (captureThread_) {
         captureThread_->stop();
         captureThread_.reset();
+    }
+    if (offline_) {
+        // The loader puts a parent before its children.
+        for (size_t i = 0; i < runners_.size(); ++i) {
+            if (!runners_[i]) continue;
+            runners_[i]->finish();
+            auto& inst = pipeline_[i];
+            if (inst.started && inst.plugin.stop) inst.plugin.stop(&inst.plugin);
+            inst.started = false;
+        }
+        runners_.clear();
+        return;
     }
     // Stop the stage threads (join) so no plugin on_frame is in flight, then stop
     // the plugins. The input plugin was already stopped by the capture thread.

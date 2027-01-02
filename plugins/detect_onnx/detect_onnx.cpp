@@ -28,6 +28,7 @@
 
 #include <array>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -111,6 +112,10 @@ struct DetectOnnxCtx {
     std::unique_ptr<Ort::Session> reidSession;
     std::string reidInputName, reidOutputName;
     bool reidReady = false;
+    int threads = 1;                    // processor threads for one look
+    int tiles = 1;                      // CPU path: also look at tiles x tiles parts
+    std::vector<uint8_t> tileRgb;       // one part's pixels
+    std::vector<float> input;           // CPU path: the picture in 0..1, letterboxed
     std::vector<int> classFilter;       // empty = all
     std::vector<int> streamFilter;      // empty = all
     std::vector<std::string> classNames; // empty = use COCO-80
@@ -140,7 +145,6 @@ struct DetectOnnxCtx {
     std::string inferEndpoint;
     int gpuId = 0;                     // the daemon's GPU (informational, from zm-api)
     std::unique_ptr<zm::infer::RemoteInferClient> remote;
-    std::vector<float> remoteInput;    // CPU path tensor
 #ifdef ZMP_WITH_CUDA
     void* remoteHost = nullptr;        // pinned staging for the CUDA path's device-to-host copy
     int d2hFails = 0;                  // failed staging copies in a row
@@ -164,6 +168,15 @@ void forwardFrame(DetectOnnxCtx* ctx, const void* buf, size_t size) {
     if (ctx && ctx->host && ctx->host->on_frame) {
         ctx->host->on_frame(ctx->hostCtx, buf, size);
     }
+}
+
+// Tell the pipeline which kind of model this stage reads, or why it has none.
+void publishLoaded(DetectOnnxCtx* ctx, const std::string& format, const std::string& error) {
+    if (!ctx->host || !ctx->host->publish_evt) return;
+    json e = {{"type", "detector_loaded"}, {"plugin", "detect_onnx"}};
+    if (error.empty()) e["model_format"] = format;
+    else e["error"] = error;
+    ctx->host->publish_evt(ctx->hostCtx, e.dump(-1, ' ', false, json::error_handler_t::replace).c_str());
 }
 
 } // namespace
@@ -193,6 +206,8 @@ static int detect_onnx_start(zm_plugin_t* plugin, zm_host_api_t* host, void* hos
             ctx->reidH = j.value("reid_input_h", 256);
             ctx->ep = j.value("ep", std::string("cpu"));
             ctx->openvinoDevice = j.value("openvino_device", std::string("GPU"));
+            ctx->threads = std::max(0, j.value("threads", 1));
+            ctx->tiles = std::clamp(j.value("tiles", 1), 1, 4);
             if (j.contains("class_filter") && j["class_filter"].is_array())
                 ctx->classFilter = j["class_filter"].get<std::vector<int>>();
             if (j.contains("stream_filter") && j["stream_filter"].is_array())
@@ -218,7 +233,7 @@ static int detect_onnx_start(zm_plugin_t* plugin, zm_host_api_t* host, void* hos
     // Create the ONNX Runtime environment and session options.
     try {
         ctx->env = std::make_unique<Ort::Env>(ORT_LOGGING_LEVEL_WARNING, "detect_onnx");
-        ctx->sessionOptions.SetIntraOpNumThreads(1);
+        ctx->sessionOptions.SetIntraOpNumThreads(ctx->threads);
         ctx->sessionOptions.SetGraphOptimizationLevel(ORT_ENABLE_ALL);
     } catch (const std::exception& e) {
         ZM_LOG_ERROR("detect_onnx: failed to init ORT env: %s", e.what());
@@ -342,10 +357,12 @@ static int detect_onnx_start(zm_plugin_t* plugin, zm_host_api_t* host, void* hos
             ctx->model = zm::detect::identify(*ctx->session, ctx->net, ctx->modelFormat);
             ZM_LOG_INFO("detect_onnx: loaded model '%s' (%s net=%d ep=%s)", ctx->modelPath.c_str(),
                         zm::detect::family_name(ctx->model.family), ctx->net, ctx->ep.c_str());
+            publishLoaded(ctx, zm::detect::family_name(ctx->model.family), "");
         } catch (const std::exception& e) {
             ZM_LOG_ERROR("detect_onnx: failed to load model '%s': %s (running as pass-through)",
                          ctx->modelPath.c_str(), e.what());
             ctx->session.reset();
+            publishLoaded(ctx, "", e.what());
         }
     } else if (!ctx->engineReady && !ctx->remote) {
         ZM_LOG_WARN("detect_onnx: no model_path configured; running as pass-through");
@@ -707,32 +724,26 @@ static void detect_onnx_on_frame(zm_plugin_t* plugin, const void* buf, size_t si
         return;
     }
 
-    zm_frame_analysed(ctx->host, ctx->hostCtx);
-    try {
-        const int net = ctx->net;
-        zm::detect::Letterbox lb = zm::detect::compute_letterbox(w, h, net);
-
-        if (ctx->remote) {
-            // zm-infer returns decoded boxes in source pixels; a down or late
-            // daemon gives none for this frame.
-            ctx->remoteInput.resize(static_cast<size_t>(3) * net * net);
-            zm::detect::letterbox_rgb_to_chw(payload, lb, ctx->remoteInput.data());
-            std::vector<zm::detect::Box> boxes;
-            if (auto r = ctx->remote->infer(ctx->remoteInput.data(), lb, ctx->confThreshold, ctx->classFilter))
-                boxes = std::move(*r);
-            publishBoxes(ctx, hdr, boxes, w, h, payload);
-            forwardFrame(ctx, buf, size);
-            return;
+    using Boxes = std::optional<std::vector<zm::detect::Box>>;
+    const auto infer = [ctx](const float* chw, const zm::detect::Letterbox& lb) -> Boxes {
+        // zm-infer returns decoded boxes in source pixels; a down or late daemon gives none.
+        if (ctx->remote) return ctx->remote->infer(chw, lb, ctx->confThreshold, ctx->classFilter);
+        try {
+            return zm::detect::run_on_host(*ctx->session, ctx->model, chw, lb, ctx->confThreshold, ctx->classFilter,
+                                           ctx->normalised);
+        } catch (const std::exception& e) {
+            ZM_LOG_ERROR("detect_onnx: inference error: %s", e.what());
+            return std::nullopt;
         }
-
-        std::vector<float> input(static_cast<size_t>(3) * net * net);
-        zm::detect::letterbox_rgb_to_chw(payload, lb, input.data());
-
-        const auto boxes = zm::detect::run_on_host(*ctx->session, ctx->model, input.data(), lb,
-                                                   ctx->confThreshold, ctx->classFilter, ctx->normalised);
-        publishBoxes(ctx, hdr, boxes, w, h, payload);
+    };
+    try {
+        const auto found = zm::detect::detect_tiled(payload, w, h, ctx->tiles, ctx->net, ctx->tileRgb, ctx->input, infer);
+        // Count the frame only once the model has seen all of it: whoever asks which
+        // frames were checked must not be told of one that failed.
+        if (found.complete) zm_frame_analysed(ctx->host, ctx->hostCtx);
+        publishBoxes(ctx, hdr, found.boxes, w, h, payload);
     } catch (const std::exception& e) {
-        ZM_LOG_ERROR("detect_onnx: inference error: %s", e.what());
+        ZM_LOG_ERROR("detect_onnx: %s", e.what());
     }
 
     forwardFrame(ctx, buf, size);

@@ -57,3 +57,12 @@ target_link_libraries(test_mask_start PRIVATE GTest::gtest_main ${CMAKE_DL_LIBS}
 set_target_properties(test_mask_start PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 add_dependencies(test_mask_start privacy_mask)
 add_test(NAME PrivacyMaskStartTest COMMAND $<TARGET_FILE:test_mask_start>)
+
+# Masking a recording by a plan.
+add_executable(test_mask_plan tests/test_mask_plan.cpp)
+target_include_directories(test_mask_plan PRIVATE ${CMAKE_SOURCE_DIR}/core/include)
+target_compile_definitions(test_mask_plan PRIVATE TEST_CMAKE_BINARY_DIR="${CMAKE_BINARY_DIR}")
+target_link_libraries(test_mask_plan PRIVATE GTest::gtest_main ${CMAKE_DL_LIBS})
+set_target_properties(test_mask_plan PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+add_dependencies(test_mask_plan privacy_mask)
+add_test(NAME PrivacyMaskPlanTest COMMAND $<TARGET_FILE:test_mask_plan>)

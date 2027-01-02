@@ -210,6 +210,32 @@ if(NOT WIN32)
     target_compile_features(zm_infer_probe PRIVATE cxx_std_17)
 endif()
 
+# zm-redact: a copy of a recording with people, faces, plates or vehicles covered.
+# zm-api runs it as a job. See docs/Redacted_Export.md. Not built on Windows yet.
+if(NOT WIN32)
+    pkg_check_modules(SWSCALE REQUIRED libswscale)
+    add_executable(zm-redact src/zm-redact.cpp src/redact/recording.cpp)
+    target_include_directories(zm-redact PRIVATE src plugins/common plugins/overlay plugins/privacy_mask
+                               ${ZM_FFMPEG_INCLUDES} ${Boost_INCLUDE_DIRS})
+    target_link_directories(zm-redact PRIVATE ${ZM_FFMPEG_LIBDIRS} ${SWSCALE_LIBRARY_DIRS})
+    target_link_libraries(zm-redact PRIVATE zmcore nlohmann_json::nlohmann_json ${ZM_FFMPEG_LIBS} ${SWSCALE_LIBRARIES}
+                          ${CMAKE_DL_LIBS})
+    target_compile_options(zm-redact PRIVATE -Wall -Werror)
+endif()
+
+# What to cover on each frame (plain maths).
+add_executable(test_redact_plan src/redact/tests/test_redact_plan.cpp)
+target_link_libraries(test_redact_plan PRIVATE GTest::gtest_main)
+target_compile_features(test_redact_plan PRIVATE cxx_std_20)
+add_test(NAME RedactPlanTest COMMAND $<TARGET_FILE:test_redact_plan>)
+
+# The check of a finished copy, and what a model file says its classes are.
+add_executable(test_redact_check src/redact/tests/test_redact_check.cpp)
+target_include_directories(test_redact_check PRIVATE plugins/privacy_mask)
+target_link_libraries(test_redact_check PRIVATE GTest::gtest_main nlohmann_json::nlohmann_json)
+target_compile_features(test_redact_check PRIVATE cxx_std_20)
+add_test(NAME RedactCheckTest COMMAND $<TARGET_FILE:test_redact_check>)
+
 # wl_dump: live worker-socket probe — connects as a canonical consumer and prints
 # every framed message (Hello / Media / Keyframe / Stats / Event / Bye).
 add_executable(wl_dump tools/wl_dump.cpp)
@@ -242,6 +268,11 @@ if(NOT WIN32)
         add_test(NAME CatalogCliTest
                  COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/integration/catalog_cli.py ${CMAKE_BINARY_DIR})
         set_tests_properties(CatalogCliTest PROPERTIES TIMEOUT 120)
+
+        # A redacted copy of a made-up recording, from file to file.
+        add_test(NAME RedactExportTest
+                 COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/integration/redact_export.py ${CMAKE_BINARY_DIR})
+        set_tests_properties(RedactExportTest PROPERTIES TIMEOUT 300)
     endif()
 endif()
 

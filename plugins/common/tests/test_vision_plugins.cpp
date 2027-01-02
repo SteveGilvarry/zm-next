@@ -3,14 +3,11 @@
 #include <gtest/gtest.h>
 
 #include "fake_vision_server.hpp"
-#include "zm/dl_compat.hpp"
-#include "zm_plugin.h"
+#include "loaded_plugin.hpp"
 
 #include <chrono>
 #include <cstdlib>
-#include <filesystem>
 
-namespace fs = std::filesystem;
 using json = nlohmann::json;
 using Clock = std::chrono::steady_clock;
 
@@ -19,46 +16,11 @@ namespace {
 constexpr int kW = 64, kH = 48;
 const std::string kKey = "sk-test-0123456789abcdef";
 
-struct Loaded {
-    void* handle = nullptr;
-    zm_plugin_t plugin{};
-    zm_host_api_t host{};
-    void (*cb)(void*, const char*) = nullptr;
-    void* user = nullptr;
-    std::mutex m;
-    std::vector<json> published;
-    std::string log;
-    int warnings = 0;
-    int forwarded = 0;
-
-    static Loaded* self(void* hc) { return static_cast<Loaded*>(hc); }
-
+struct Loaded : LoadedPlugin {
     bool load(const std::string& kind, const json& cfg) {
-        const fs::path p = fs::path(TEST_CMAKE_BINARY_DIR) / "plugins" / kind / (kind + ZM_PLUGIN_EXT);
-        handle = zm_dlopen(p.string().c_str());
-        if (!handle) return false;
-        auto init = (void (*)(zm_plugin_t*))zm_dlsym(handle, "zm_plugin_init");
-        if (!init) return false;
-        init(&plugin);
-        host.log = [](void* hc, zm_log_level_t level, const char* msg) {
-            std::lock_guard<std::mutex> lk(self(hc)->m);
-            if (level >= ZM_LOG_WARN) ++self(hc)->warnings;
-            self(hc)->log += std::string(msg) + "\n";
-        };
-        host.publish_evt = [](void* hc, const char* ev) {
-            std::lock_guard<std::mutex> lk(self(hc)->m);
-            self(hc)->published.push_back(json::parse(ev));
-        };
-        host.on_frame = [](void* hc, const void*, size_t) { ++self(hc)->forwarded; };
-        host.subscribe_evt = [](void* hc, void (*cb)(void*, const char*), void* user) -> void* {
-            self(hc)->cb = cb;
-            self(hc)->user = user;
-            return hc;
-        };
-        host.unsubscribe_evt = [](void* hc, void*) { self(hc)->cb = nullptr; };
         json full = {{"frame_width", kW}, {"frame_height", kH}, {"api_key", kKey}, {"model", "some-model"}};
         full.update(cfg);
-        return plugin.start(&plugin, &host, this, full.dump().c_str()) == 0 && cb;
+        return LoadedPlugin::load(kind, full) && cb;
     }
     // Returns how long the plugin held the pipeline thread.
     double frame(uint64_t pts) {
@@ -72,7 +34,6 @@ struct Loaded {
         plugin.on_frame(&plugin, buf.data(), buf.size());
         return std::chrono::duration<double>(Clock::now() - t).count();
     }
-    void send(const json& ev) { cb(user, ev.dump().c_str()); }
     void alert(int track) {
         send({{"type", "alert"}, {"stream_id", 1}, {"pts_usec", 1}, {"track_id", track}, {"label", "person"},
               {"reason", "new"}, {"bbox", {10, 10, 10, 20}}});
@@ -90,9 +51,7 @@ struct Loaded {
     }
     double stop() {
         const auto t = Clock::now();
-        plugin.stop(&plugin);
-        zm_dlclose(handle);
-        handle = nullptr;
+        LoadedPlugin::stop();
         return std::chrono::duration<double>(Clock::now() - t).count();
     }
     ~Loaded() {

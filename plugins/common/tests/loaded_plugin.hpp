@@ -17,9 +17,10 @@ struct LoadedPlugin {
     zm_host_api_t host{};
     void (*cb)(void*, const char*) = nullptr;   // set while the plugin listens for events
     void* user = nullptr;
-    std::mutex m;   // take it to read the next three while the plugin has threads running
+    std::mutex m;   // take it to read the next four while the plugin has threads running
     std::vector<nlohmann::json> published;
     std::string log;
+    int warnings = 0;   // and errors
     std::size_t forwarded = 0;
 
     LoadedPlugin() = default;
@@ -34,8 +35,9 @@ struct LoadedPlugin {
         const auto init = reinterpret_cast<void (*)(zm_plugin_t*)>(zm_dlsym(handle, "zm_plugin_init"));
         if (!init) return false;
         init(&plugin);
-        host.log = [](void* h, zm_log_level_t, const char* text) {
+        host.log = [](void* h, zm_log_level_t level, const char* text) {
             std::lock_guard<std::mutex> lk(self(h)->m);
+            if (level >= ZM_LOG_WARN) ++self(h)->warnings;
             self(h)->log += std::string(text) + "\n";
         };
         host.publish_evt = [](void* h, const char* event) {

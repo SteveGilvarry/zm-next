@@ -4,7 +4,7 @@
 // regions so they are masked everywhere downstream — in recording, live
 // streaming and any later analysis alike.
 //
-// Two kinds of region, usable together:
+// Two kinds of region for live video, usable together:
 //   - static  `regions`: fixed polygons (windows, a neighbour's property, a
 //             public footpath). Place AFTER decode and BEFORE detect/encode so
 //             detection never sees them either.
@@ -14,6 +14,10 @@
 //             (and before encode/store/output): detectors publish their event
 //             before forwarding the frame, so the boxes for frame N are already
 //             here when frame N arrives. See dynamic_mask.hpp.
+//
+// And for a recording, not a camera:
+//   - `plan`: a file that says what to cover on each frame, worked out by
+//             zm-redact from a first pass over the whole recording. See mask_plan.hpp.
 //
 // It masks uncompressed CPU frames (RGB24, GRAYSCALE, YUV420P) matching the
 // optional stream filter. Compressed packets and other streams are forwarded
@@ -37,13 +41,16 @@
 
 #include "dynamic_mask.hpp"
 #include "frame_size.hpp"
+#include "mask_plan.hpp"
 #include "mask_util.hpp"
 
 #include <zm_plugin.h>
 #include <nlohmann/json.hpp>
 
 #include <atomic>
+#include <fstream>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -110,6 +117,7 @@ struct PrivacyMaskCtx {
     bool percent = false;                      // regions are 0-100 of the frame
     bool blackOnMismatch = true;               // unknown frame size: black the frame, don't pass it
     DynamicState* dyn = nullptr;               // null = dynamic masking off
+    std::optional<zm::privacy::MaskPlan> plan; // what to cover on each frame of a recording
     SizeState* sizes = nullptr;
 
     // Regions in pixels of the last frame size seen (on_frame thread only).
@@ -177,18 +185,18 @@ FrameKind classify(uint32_t hw_type, zm::privacy::Layout& layout) {
 
 // Mask one plane of `channels` bytes per pixel. `fill` is what black means on
 // this plane: 0 for RGB, gray and luma, 128 for chroma.
-void maskPlane(const PrivacyMaskCtx* ctx, uint8_t* px, int w, int h, int channels,
+void maskPlane(MaskMode mode, uint8_t* px, int w, int h, int channels,
                const std::vector<zm::privacy::Rect>& rects,
                const std::vector<std::vector<zm::privacy::Pt>>& polys, int blurSize, uint8_t fill) {
     for (const auto& r : rects) {
-        switch (ctx->mode) {
+        switch (mode) {
             case MaskMode::Black:    zm::privacy::black_rect(px, w, h, channels, r, fill); break;
             case MaskMode::Pixelate: zm::privacy::pixelate_rect(px, w, h, channels, r, blurSize); break;
             case MaskMode::Blur:     zm::privacy::blur_rect(px, w, h, channels, r, blurSize); break;
         }
     }
     for (const auto& poly : polys) {
-        switch (ctx->mode) {
+        switch (mode) {
             case MaskMode::Black:    zm::privacy::black_region(px, w, h, channels, poly, fill); break;
             case MaskMode::Pixelate: zm::privacy::pixelate_region(px, w, h, channels, poly, blurSize); break;
             case MaskMode::Blur:     zm::privacy::blur_region(px, w, h, channels, poly, blurSize); break;
@@ -251,6 +259,12 @@ int privacy_mask_start(zm_plugin_t* plugin, zm_host_api_t* host, void* host_ctx,
             st->personHead = d.value("person_region", std::string("body")) == "head";
             st->headFraction = d.value("head_fraction", st->headFraction);
             ctx->dyn = st;
+        }
+        if (const auto file = j.value("plan", std::string()); !file.empty()) {
+            std::ifstream in(file);
+            if (!in) throw std::runtime_error("the plan can't be opened");
+            ctx->plan = zm::privacy::MaskPlan::read(in);
+            ctx->blackOnMismatch = true;   // a planned frame never passes as it is
         }
     } catch (const std::exception& e) {
         // No instance: the core stops the pipeline, and no frame passes here.
@@ -321,7 +335,7 @@ void privacy_mask_on_frame(zm_plugin_t* plugin, const void* buf, size_t size) {
 
     zm::privacy::Layout layout = zm::privacy::Layout::Rgb24;
     const FrameKind kind = classify(hdr->hw_type, layout);
-    if (kind == FrameKind::Compressed || (ctx->regions.empty() && !ctx->dyn)) {
+    if (kind == FrameKind::Compressed || (ctx->regions.empty() && !ctx->dyn && !ctx->plan)) {
         forwardFrame(ctx, buf, size);  // audio and compressed video pass; or nothing to do
         return;
     }
@@ -373,8 +387,23 @@ void privacy_mask_on_frame(zm_plugin_t* plugin, const void* buf, size_t size) {
             ctx->fittedRegions.push_back(ctx->percent ? zm::privacy::percent_to_pixels(poly, fs) : poly);
     }
 
-    // Boxes for this frame, if dynamic masking is on.
     std::vector<zm::privacy::Rect> rects;
+    MaskMode mode = ctx->mode;
+    // In a copy of a recording, `mode` is for what was found. Fixed regions are black.
+    const MaskMode regionMode = ctx->plan ? MaskMode::Black : ctx->mode;
+    if (ctx->plan) {
+        const auto& cover = ctx->plan->at(hdr->pts_usec);
+        if (cover.all) {
+            mode = MaskMode::Black;
+            rects = {{0, 0, w, h}};
+        } else {
+            for (const auto& b : cover.boxes) {
+                const auto r = zm::privacy::expand_clamp(zm::privacy::fit_to_frame(b, w, h), 0, w, h);
+                if (r.valid()) rects.push_back(r);
+            }
+        }
+    }
+    // Boxes for this frame, if dynamic masking is on.
     if (ctx->dyn) {
         ctx->framesSeen++;
         std::vector<zm::privacy::Box> boxes;
@@ -407,13 +436,17 @@ void privacy_mask_on_frame(zm_plugin_t* plugin, const void* buf, size_t size) {
         std::vector<std::vector<zm::privacy::Pt>> halfPolys;
         for (const auto& poly : ctx->fittedRegions) halfPolys.push_back(zm::privacy::halve(poly));
         const int halfBlur = std::max(1, ctx->blurSize / 2);
-        maskPlane(ctx, px, w, h, 1, rects, ctx->fittedRegions, ctx->blurSize, 0);
+        maskPlane(mode, px, w, h, 1, rects, {}, ctx->blurSize, 0);
+        maskPlane(regionMode, px, w, h, 1, {}, ctx->fittedRegions, ctx->blurSize, 0);
         uint8_t* u = px + static_cast<size_t>(w) * h;
-        maskPlane(ctx, u, cw, chh, 1, halfRects, halfPolys, halfBlur, 128);
-        maskPlane(ctx, u + static_cast<size_t>(cw) * chh, cw, chh, 1, halfRects, halfPolys, halfBlur, 128);
+        for (uint8_t* plane : {u, u + static_cast<size_t>(cw) * chh}) {
+            maskPlane(mode, plane, cw, chh, 1, halfRects, {}, halfBlur, 128);
+            maskPlane(regionMode, plane, cw, chh, 1, {}, halfPolys, halfBlur, 128);
+        }
     } else {
-        maskPlane(ctx, px, w, h, layout == zm::privacy::Layout::Gray ? 1 : 3, rects, ctx->fittedRegions,
-                  ctx->blurSize, 0);
+        const int channels = layout == zm::privacy::Layout::Gray ? 1 : 3;
+        maskPlane(mode, px, w, h, channels, rects, {}, ctx->blurSize, 0);
+        maskPlane(regionMode, px, w, h, channels, {}, ctx->fittedRegions, ctx->blurSize, 0);
     }
 
     forwardFrame(ctx, copy.data(), copy.size());
